@@ -166,6 +166,64 @@ public class ScreensSectionTests : IDisposable
         Assert.Equal([0, 5], c.SelectedMonitors);
     }
 
+    private static string EditAxaml => File.ReadAllText(SettingsViewModelTests.RepoFile("src/RdpManager.Linux/Dialogs/ConnectionEditWindow.axaml"));
+
+    [Fact]
+    public void La_sezione_Schermi_sta_in_cima_alla_colonna_destra_con_i_testi_nuovi()
+    {
+        var axaml = EditAxaml;
+        int right = axaml.IndexOf("x:Name=\"RightColumn\"", StringComparison.Ordinal);
+        int screens = axaml.IndexOf("Name=\"SecSchermi\"", StringComparison.Ordinal);
+        Assert.True(right > 0 && screens > right);
+        // Nella colonna destra «Schermi» è la prima sezione, prima di Immagine e Risorse.
+        Assert.DoesNotContain("Classes=\"section", axaml[right..screens]);
+        Assert.True(screens < axaml.IndexOf("Name=\"SecImmagine\"", StringComparison.Ordinal));
+        Assert.True(screens < axaml.IndexOf("Name=\"SecRisorse\"", StringComparison.Ordinal));
+        Assert.Contains("Classes=\"section highlight\"", axaml[screens..(screens + 80)]);
+        int single = axaml.IndexOf("Content=\"Un solo schermo\"", StringComparison.Ordinal);
+        int all = axaml.IndexOf("Content=\"Estendi su tutti gli schermi\"", StringComparison.Ordinal);
+        int chosen = axaml.IndexOf("Content=\"Scegli quali schermi\"", StringComparison.Ordinal);
+        Assert.True(screens < single && single < all && all < chosen);
+        // Ogni opzione ha la sua nota grigia sotto.
+        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(axaml[single..(chosen + 200)], "Classes=\"optionNote\"").Count);
+        Assert.DoesNotContain("Content=\"Tutti gli schermi\"", axaml);
+        // OK e Annulla fuori dal riquadro che scorre: si vedono sempre.
+        Assert.True(axaml.IndexOf("Content=\"OK\"", StringComparison.Ordinal) < axaml.IndexOf("<ScrollViewer", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Ogni_sezione_della_finestra_e_in_una_delle_disposizioni()
+    {
+        var axaml = EditAxaml;
+        var names = System.Text.RegularExpressions.Regex.Matches(axaml, "<Border Name=\"(Sec\\w+)\"").Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(8, names.Count);
+        Assert.Equal(names.Order(), RdpManager.Linux.Dialogs.ConnectionEditLayout.Narrow.Order());
+        Assert.Equal(names.Order(), RdpManager.Linux.Dialogs.ConnectionEditLayout.WideLeft.Concat(RdpManager.Linux.Dialogs.ConnectionEditLayout.WideRight).Order());
+        // Nel file le sezioni stanno già nella disposizione larga.
+        var wide = RdpManager.Linux.Dialogs.ConnectionEditLayout.WideLeft.Concat(RdpManager.Linux.Dialogs.ConnectionEditLayout.WideRight).ToList();
+        Assert.Equal(wide, names);
+    }
+
+    [Fact]
+    public void Larga_due_colonne_con_Schermi_in_cima_a_destra_stretta_Schermi_seconda()
+    {
+        var (left, right) = RdpManager.Linux.Dialogs.ConnectionEditLayout.Arrange(940);
+        Assert.Equal("SecConnessione", left[0]);
+        Assert.Equal("SecSchermi", right[0]);
+        var (narrow, none) = RdpManager.Linux.Dialogs.ConnectionEditLayout.Arrange(500);
+        Assert.Empty(none);
+        Assert.Equal(["SecConnessione", "SecSchermi"], narrow.Take(2));
+    }
+
+    [Fact]
+    public void Il_riepilogo_dice_quanti_schermi_ci_sono()
+    {
+        var vm = new ConnectionEditViewModel(new ConnectionsDocument(), Conn(MonitorMode.Single), false);
+        Assert.Equal("Rilevati 3 schermi: DP-1 (principale), HDMI-1, DP-2.", vm.ScreensSummary);
+        Assert.Equal("Rilevato un solo schermo: DP-1 (1920×1080).", ConnectionEditViewModel.DescribeScreens([Screen("DP-1", 0, true)]));
+        Assert.Contains("non sono stati rilevati", ConnectionEditViewModel.DescribeScreens([]));
+    }
+
     [Fact]
     public void Senza_schermi_rilevati_l_elenco_ha_una_nota()
     {

@@ -48,6 +48,36 @@
     <Setter Property="TextWrapping" Value="Wrap" />
     <Setter Property="MaxWidth" Value="340" />
   </Style>
+  <!--
+    Sezione di un modulo lungo (es. «Modifica connessione»): riquadro chiaro con bordo sottile, titolo in colore d'accento
+    e 12 di spazio sotto. «highlight» mette in evidenza la sezione più importante con il bordo sinistro d'accento.
+  -->
+  <Style Selector="Border.section">
+    <Setter Property="Background" Value="{DynamicResource AppInputBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AppBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="Padding" Value="14,10,14,12" />
+    <Setter Property="Margin" Value="0,0,0,12" />
+  </Style>
+  <Style Selector="Border.section.highlight">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppAccentBrush}" />
+    <Setter Property="BorderThickness" Value="4,1,1,1" />
+  </Style>
+  <Style Selector="TextBlock.sectionTitle">
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource AppAccentTextBrush}" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Margin" Value="0,0,0,2" />
+  </Style>
+  <!-- Nota grigia sotto un'opzione (casella o pulsante di scelta): rientrata come il testo dell'opzione. -->
+  <Style Selector="TextBlock.optionNote">
+    <Setter Property="Foreground" Value="{DynamicResource AppMutedBrush}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+    <Setter Property="Margin" Value="28,0,0,6" />
+  </Style>
   <Style Selector="TextBlock.pageTitle">
     <Setter Property="FontSize" Value="21" />
     <Setter Property="FontWeight" Value="Bold" />
