@@ -57,6 +57,22 @@ public static class MonitorLayout
     public static Rectangle VirtualBounds(IEnumerable<ScreenInfo> screens) =>
         screens.Select(s => s.Bounds).DefaultIfEmpty(Rectangle.Empty).Aggregate(Rectangle.Union);
 
+    /// <summary>Rettangolo che unisce le aree di lavoro (senza barre delle applicazioni) di tutti gli schermi.</summary>
+    public static Rectangle WorkingBounds(IEnumerable<ScreenInfo> screens) =>
+        screens.Select(s => s.WorkingArea).DefaultIfEmpty(Rectangle.Empty).Aggregate(Rectangle.Union);
+
+    /// <summary>
+    /// Finestra estesa su tutti gli schermi: a schermo intero l'insieme degli schermi interi, in finestra quello delle
+    /// aree di lavoro. Con un solo schermo (o nessuno) null: non c'è niente da estendere.
+    /// </summary>
+    public static Rectangle? ExtendedBounds(IReadOnlyList<ScreenInfo> screens, bool fullScreen)
+    {
+        ArgumentNullException.ThrowIfNull(screens);
+        if (screens.Count < 2)
+            return null;
+        return fullScreen ? VirtualBounds(screens) : WorkingBounds(screens);
+    }
+
     /// <summary>
     /// Sposta una finestra da uno schermo all'altro mantenendo la posizione relativa e la dimensione percepita
     /// (scalata col rapporto dei DPI), poi la fa stare nell'area di lavoro di destinazione.
