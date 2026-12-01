@@ -65,6 +65,12 @@ public sealed class AppSettings
     /// <summary>Nome di dispositivo del monitor scelto (Screen.DeviceName, es. "\.\DISPLAY2"); null = principale.</summary>
     public string? PreferredMonitor { get; set; }
 
+    /// <summary>
+    /// La finestra del programma (e con lei la sessione) copre tutti gli schermi: in finestra l'insieme delle aree di
+    /// lavoro, a schermo intero l'insieme degli schermi interi. Vale solo per questo PC (non si esporta).
+    /// </summary>
+    public bool ExtendAcrossScreens { get; set; }
+
     public SidebarMode SidebarMode { get; set; } = SidebarMode.Pinned;
 
     /// <summary>Come il dito agisce dentro la sessione remota: tocco al PC remoto o dito che fa da mouse (dalla 1.9.1).</summary>
@@ -189,6 +195,7 @@ public sealed class AppSettings
     {
         var copy = Clone();
         copy.PreferredMonitor = null;
+        copy.ExtendAcrossScreens = false;
         copy.OpenSessions = [];
         copy.ReopenOnceAfterUpdate = false;
         copy.LockPin = null; // il PIN non esce mai dal PC
