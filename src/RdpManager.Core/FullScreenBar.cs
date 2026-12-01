@@ -60,6 +60,8 @@ public enum SessionBarAction
     TouchMode,
     /// <summary>Nasconde la barra (dalla 1.9.1): col dito non c'è il bordo del mouse per richiuderla.</summary>
     HideBar,
+    /// <summary>Estende il programma (e la sessione) su tutti gli schermi, o lo riporta a uno (dalla 1.20).</summary>
+    ExtendScreens,
 }
 
 /// <summary>Aspetto delle sessioni nella sezione «Sessioni connesse».</summary>
@@ -230,6 +232,7 @@ public sealed class FullScreenBarSettings
         SessionBarAction.RightClick => "Clic destro",
         SessionBarAction.TouchMode => "Tocco: remoto / mouse",
         SessionBarAction.HideBar => "Nascondi la barra",
+        SessionBarAction.ExtendScreens => "Estendi su tutti gli schermi",
         _ => action.ToString(),
     };
 

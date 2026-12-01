@@ -108,6 +108,7 @@ public sealed partial class MainForm : Form
         InitV14();
         InitTouch();
         InitSync();
+        InitScreens();
         MstscLauncher.CleanupOldFiles();
 
         Load += (_, _) => PlaceOnPreferredMonitor();
