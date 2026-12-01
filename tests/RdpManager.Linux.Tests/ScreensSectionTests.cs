@@ -181,12 +181,15 @@ public class ScreensSectionTests : IDisposable
         Assert.True(screens < axaml.IndexOf("Name=\"SecRisorse\"", StringComparison.Ordinal));
         Assert.Contains("Classes=\"section highlight\"", axaml[screens..(screens + 80)]);
         int single = axaml.IndexOf("Content=\"Un solo schermo\"", StringComparison.Ordinal);
-        int all = axaml.IndexOf("Content=\"Estendi su tutti gli schermi\"", StringComparison.Ordinal);
+        int all = axaml.IndexOf("Content=\"Tutti gli schermi, a schermo intero\"", StringComparison.Ordinal);
         int chosen = axaml.IndexOf("Content=\"Scegli quali schermi\"", StringComparison.Ordinal);
         Assert.True(screens < single && single < all && all < chosen);
         // Ogni opzione ha la sua nota grigia sotto.
         Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(axaml[single..(chosen + 200)], "Classes=\"optionNote\"").Count);
         Assert.DoesNotContain("Content=\"Tutti gli schermi\"", axaml);
+        // /multimon dà al PC remoto schermi separati (un unico desktop sarebbe /span); la finestra non si allarga più.
+        Assert.DoesNotContain("unico desktop", axaml);
+        Assert.DoesNotContain("Estendi", axaml);
         // OK e Annulla fuori dal riquadro che scorre: si vedono sempre.
         Assert.True(axaml.IndexOf("Content=\"OK\"", StringComparison.Ordinal) < axaml.IndexOf("<ScrollViewer", StringComparison.Ordinal));
     }

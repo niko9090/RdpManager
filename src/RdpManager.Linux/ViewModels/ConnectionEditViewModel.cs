@@ -154,7 +154,7 @@ public sealed class ConnectionEditViewModel : ViewModelBase
         set { if (value) MonitorMode = MonitorMode.Single; }
     }
 
-    /// <summary>Opzione «Estendi su tutti gli schermi» (FreeRDP con /multimon, in una finestra sua).</summary>
+    /// <summary>Opzione «Tutti gli schermi, a schermo intero» (FreeRDP con /f /multimon: il PC remoto vede gli schermi separati).</summary>
     public bool AllScreens
     {
         get => _monitorMode == MonitorMode.All;
@@ -173,7 +173,7 @@ public sealed class ConnectionEditViewModel : ViewModelBase
 
     /// <summary>Nota sotto l'elenco quando non si vede nessuno schermo, null altrimenti.</summary>
     public string? ScreensNote => Screens.Count == 0
-        ? "Gli schermi non sono stati rilevati: scegli «Un solo schermo» o «Estendi su tutti gli schermi»."
+        ? "Gli schermi non sono stati rilevati: scegli «Un solo schermo» o «Tutti gli schermi, a schermo intero»."
         : null;
 
     /// <summary>Riga in cima alla sezione «Schermi»: quanti schermi sono collegati ora, e quali.</summary>
@@ -190,9 +190,15 @@ public sealed class ConnectionEditViewModel : ViewModelBase
             : $"Rilevati {screens.Count} schermi: {names}.";
     }
 
-    private List<ScreenChoice> BuildScreens(RdpConnection connection)
+    private static List<ScreenChoice> BuildScreens(RdpConnection connection) => BuildScreenChoices(connection, ScreenProvider.All());
+
+    /// <summary>
+    /// Gli schermi rilevati (nell'ordine di <see cref="ScreenProvider.All"/>), spuntati se la connessione li ha scelti
+    /// (per nome del dispositivo, o per posizione se il nome manca), più quelli scelti e non più collegati (spuntati).
+    /// La usano la finestra di modifica e il menu Schermi della finestra principale.
+    /// </summary>
+    public static List<ScreenChoice> BuildScreenChoices(RdpConnection connection, IReadOnlyList<ScreenInfo> detected)
     {
-        var detected = ScreenProvider.All();
         var saved = connection.SelectedMonitors;
         var devices = connection.SelectedMonitorDevices;
         var used = new bool[saved.Length];
@@ -222,6 +228,14 @@ public sealed class ConnectionEditViewModel : ViewModelBase
             list.Add(new ScreenChoice(saved[k], dev ?? "", $"Schermo {saved[k] + 1}{(dev is null ? "" : ": " + dev)} (non collegato)", false) { IsChecked = true });
         }
         return list;
+    }
+
+    /// <summary>Scrive nella connessione gli schermi spuntati: indici (ordinati) e, alla stessa posizione, i nomi dei dispositivi.</summary>
+    public static void SaveChosenScreens(RdpConnection target, IEnumerable<ScreenChoice> screens)
+    {
+        var chosen = screens.Where(s => s.IsChecked).OrderBy(s => s.Index).ToList();
+        target.SelectedMonitors = chosen.Select(s => s.Index).ToArray();
+        target.SelectedMonitorDevices = chosen.Select(s => s.Device).ToArray();
     }
 
     /// <summary>«Mostra» la password mentre la si scrive.</summary>
@@ -352,7 +366,7 @@ public sealed class ConnectionEditViewModel : ViewModelBase
                 || !int.TryParse(DesktopHeight.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out height) || height < 200))
             return Fail("Larghezza e altezza devono essere numeri (almeno 320 x 200).");
         if (MonitorMode == MonitorMode.Selected && !Screens.Any(s => s.IsChecked))
-            return Fail("Spunta almeno uno schermo, oppure scegli «Un solo schermo» o «Estendi su tutti gli schermi».");
+            return Fail("Spunta almeno uno schermo, oppure scegli «Un solo schermo» o «Tutti gli schermi, a schermo intero».");
         var mac = "";
         if (MacAddress.Trim().Length > 0 && !WakeOnLan.TryNormalizeMac(MacAddress, out mac))
             return Fail("L'indirizzo MAC non è valido (esempio: AA:BB:CC:DD:EE:FF).");
@@ -382,11 +396,7 @@ public sealed class ConnectionEditViewModel : ViewModelBase
         _target.InheritFolderResolution = InheritFolderResolution;
         _target.MonitorMode = MonitorMode;
         if (MonitorMode == MonitorMode.Selected)
-        {
-            var chosen = Screens.Where(s => s.IsChecked).OrderBy(s => s.Index).ToList();
-            _target.SelectedMonitors = chosen.Select(s => s.Index).ToArray();
-            _target.SelectedMonitorDevices = chosen.Select(s => s.Device).ToArray();
-        }
+            SaveChosenScreens(_target, Screens);
         _target.AutoReconnectMaxAttempts = attempts;
         _target.Color = color;
         if (_gatewayTouched)
