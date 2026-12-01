@@ -1,5 +1,14 @@
 # Novità di RdpManager
 
+## 1.20.0 (01/12/2026)
+
+**Più schermi ben visibili e programma esteso su tutti gli schermi**
+- Nuovo pulsante **«Schermi»** in alto a destra nella finestra principale (con il numero degli schermi collegati) e nella barra di ogni sessione, subito dopo «Schermo intero». Dentro: «Estendi il programma su tutti gli schermi», la scelta rapida degli schermi della connessione (un solo schermo, tutti, scegli quali) e i monitor per lo schermo intero.
+- **Estendi su tutti gli schermi** (anche *Visualizza › Estendi su tutti gli schermi*, Maiusc+F11, e un pulsante nella barra a schermo intero): la finestra del programma copre tutti gli schermi, a schermo intero anche le barre delle applicazioni, e la sessione remota si allarga con lei senza riconnettere. La scelta resta salvata su questo PC; con un solo schermo la voce è spenta e dice perché, e scollegando uno schermo la finestra torna com'era.
+- **Schermo intero su più schermi (come mstsc)**, dal menu «Schermi» della sessione: il PC remoto vede ogni schermo come un monitor suo, con la barra delle applicazioni e le finestre ingrandite sul singolo schermo. Se la connessione era partita su uno schermo solo, la sessione si riconnette e poi entra a schermo intero da sola.
+- **Finestra della connessione rifatta**: riquadri con titolo, su due colonne. A sinistra Connessione, Accesso, Elenco e altro; a destra **Schermi** in cima, con una striscia colorata, poi Immagine e Risorse. Gli schermi si vedono in un disegno in proporzione: quelli usati dalla sessione sono colorati e si scelgono anche cliccandoli. Sotto il disegno una frase dice cosa succederà (es. «si estende sugli schermi 1 e 2: 4480×1440»), e ogni scelta ha una spiegazione. Campi allineati, etichette uguali, tema chiaro e scuro. Sugli schermi piccoli diventa una colonna sola, con «Schermi» subito dopo «Connessione».
+- Linux: stessa finestra della connessione a riquadri con «Schermi» in evidenza e menu «Schermi» in alto con «Estendi su tutti gli schermi» e la scelta rapida per la connessione. Con più schermi FreeRDP apre la sua finestra a schermo intero (`/multimon`).
+
 ## 1.19.10 (26/11/2026)
 
 **Nomi della Plancia sincronizzati e visibili nella sessione**
