@@ -129,6 +129,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         ConnectCommand.RaiseCanExecuteChanged();
         FavoriteCommand.RaiseCanExecuteChanged();
         RaiseBlockASelectionCommands();
+        RaiseScreens();
     }
 
     public SessionTabViewModel? SelectedTab
@@ -136,8 +137,10 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         get => _selectedTab;
         set
         {
-            if (Set(ref _selectedTab, value))
-                CloseCurrentTabCommand.RaiseCanExecuteChanged();
+            if (!Set(ref _selectedTab, value))
+                return;
+            CloseCurrentTabCommand.RaiseCanExecuteChanged();
+            RaiseScreens();
         }
     }
 
@@ -328,18 +331,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         if (SelectedNode is not { IsSection: false } node || HasMultiSelection)
             return;
         if (node.Connection is { } c)
-        {
-            // Si modifica una copia: l'originale cambia solo se la conferma riesce.
-            var copy = c.Clone();
-            var editor = new ConnectionEditViewModel(Document, copy, isNew: false);
-            if (!await _dialogs.EditConnectionAsync(editor))
-                return;
-            int index = Document.Connections.IndexOf(c);
-            Document.Connections[index] = copy;
-            Save();
-            RebuildTree();
-            SelectedNode = Flatten(Roots).FirstOrDefault(n => n.Connection == copy);
-        }
+            await EditConnectionAsync(c);
         else
         {
             var name = await _dialogs.PromptAsync("Rinomina cartella", "Nuovo nome", node.Title);
@@ -354,6 +346,26 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             Save();
             RebuildTree();
         }
+    }
+
+    /// <summary>Apre la modifica della connessione (anche dal menu Schermi); falso se è stata annullata.</summary>
+    public async Task<bool> EditConnectionAsync(RdpConnection c)
+    {
+        if (IsLocked)
+            return false;
+        // Si modifica una copia: l'originale cambia solo se la conferma riesce.
+        var copy = c.Clone();
+        var editor = new ConnectionEditViewModel(Document, copy, isNew: false);
+        if (!await _dialogs.EditConnectionAsync(editor))
+            return false;
+        int index = Document.Connections.IndexOf(c);
+        if (index < 0)
+            return false;
+        Document.Connections[index] = copy;
+        Save();
+        RebuildTree();
+        SelectedNode = Flatten(Roots).FirstOrDefault(n => n.Connection == copy);
+        return true;
     }
 
     public void DuplicateSelected()
