@@ -975,20 +975,18 @@ Per chi gestisce il server: `pwsh server/crea-config-client.ps1` legge `config/l
   monitor; viene ricordato e all'avvio la finestra si apre lì. Se il monitor non è più collegato si
   usa il principale. *Sposta la finestra sul monitor successivo* cambia monitor anche a schermo
   intero.
-- **Schermi della connessione** (dalla 1.19): nella modifica della connessione la sezione *Schermi*
-  offre tre scelte: *un solo schermo*, *tutti gli schermi* o *scegli quali* (con l'elenco degli
-  schermi collegati; gli scelti si ritrovano per nome). A schermo intero la sessione si estende
-  sugli schermi scelti come un unico desktop remoto; con *Apri con mstsc* usa la modalità
-  multimonitor di Windows (`use multimon`); su Linux FreeRDP riceve `/monitors`. Le connessioni con
-  il vecchio *Usa tutti i monitor* passano da sole a *tutti gli schermi*.
-- **Pulsante «Schermi»** (dalla 1.20): in alto a destra nella finestra principale e nella barra di
-  ogni sessione. *Estendi il programma su tutti gli schermi* (anche Maiusc+F11 o la barra a schermo
-  intero) fa coprire alla finestra tutti gli schermi, e la sessione «adatta alla finestra» si allarga
-  senza riconnettere; la scelta resta salvata su questo PC. *Schermo intero su più schermi (come
-  mstsc)* usa lo schermo intero del controllo di Desktop remoto: il PC remoto vede gli schermi
-  separati (se serve la sessione si riconnette). Dallo stesso menu si cambia al volo la scelta
-  degli schermi della connessione. Nella finestra della connessione la sezione *Schermi* sta in alto
-  a destra, con il disegno degli schermi da cliccare.
+- **Schermi della connessione** (dalla 1.19, rivisti nella 1.20.1): ogni connessione sceglie i suoi
+  schermi nella sezione *Schermi* della sua finestra (in alto a destra, con il disegno degli schermi
+  da cliccare) o dal pulsante **«Schermi»** in alto a destra e nella barra della sessione:
+  *un solo schermo* (la sessione sta nella scheda; F11 la porta a schermo intero su uno schermo),
+  *tutti gli schermi, a schermo intero* oppure *solo gli schermi scelti, a schermo intero*. Con più
+  schermi la sessione si apre direttamente a **schermo intero vero**, come mstsc: il PC remoto vede
+  un monitor per ogni schermo, con la sua barra delle applicazioni e le finestre ingrandite sul
+  singolo schermo. Si esce dalla barra in alto della sessione; F11 o «Schermo intero» ci rientrano.
+  Cambiando gli schermi dal pulsante, la sessione aperta si riconnette con la scelta nuova. La
+  finestra del programma non si allarga mai. Con *Apri con mstsc* valgono `use multimon` e
+  `selectedmonitors`; su Linux FreeRDP riceve `/multimon` e `/monitors`. Le connessioni con il
+  vecchio *Usa tutti i monitor* passano da sole a *tutti gli schermi*.
 - **Dimensione e DPI**: con «Adatta alla finestra» il desktop remoto segue la dimensione della scheda
   e la scala del monitor (100 %, 125 %, 150 %…), anche spostando la finestra su un monitor diverso,
   senza riconnettere, se il PC remoto lo permette (Windows 8.1/Server 2012 R2 e successivi);

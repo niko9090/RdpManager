@@ -250,7 +250,7 @@ internal sealed class FullScreenSideBar : Panel
                         SessionBarAction.RightClick => "Il prossimo tocco sulla sessione vale come clic destro",
                         SessionBarAction.TouchMode => "Passa dal tocco al PC remoto al dito che fa da mouse (e viceversa)",
                         SessionBarAction.HideBar => "Nasconde la barra (si richiama dalla linguetta sul bordo)",
-                        SessionBarAction.ExtendScreens => content.MultipleMonitors ? "Il programma e la sessione coprono tutti gli schermi (di nuovo: uno solo)" : "C'è un solo monitor",
+                        SessionBarAction.ExtendScreens => content.MultipleMonitors ? "Schermo intero vero su più schermi: il PC remoto vede un monitor per schermo" : "C'è un solo monitor",
                         _ => content.MultipleMonitors ? "Schermo intero sul monitor successivo" : "C'è un solo monitor",
                     });
                     b.Suppress = () => PanActive;
