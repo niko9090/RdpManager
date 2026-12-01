@@ -163,15 +163,15 @@
                 <TextBlock Classes="sectionTitle" Text="Schermi" />
                 <Button Grid.Column="1" Classes="help">
                   <Button.Flyout>
-                    <Flyout><TextBlock Classes="helpText" Text="Un solo schermo: la sessione sta in una scheda o finestra. Tutti gli schermi, o quelli che scegli: la sessione va a schermo intero in una finestra separata e occupa quegli schermi come un unico desktop. Se uno schermo scelto non è più collegato si usano gli altri, o tutti se non ne resta nessuno. Anche il menu Schermi, in alto nella finestra principale, cambia questa scelta." /></Flyout>
+                    <Flyout><TextBlock Classes="helpText" Text="Un solo schermo: la sessione sta in una scheda o finestra. Tutti gli schermi, o quelli che scegli: la sessione va a schermo intero (FreeRDP /f /multimon) e il PC remoto vede quegli schermi separati, uno per uno, come se fossero collegati a lui. Se uno schermo scelto non è più collegato si usano gli altri, o tutti se non ne resta nessuno. Anche il menu Schermi, in alto nella finestra principale, cambia questa scelta." /></Flyout>
                   </Button.Flyout>
                 </Button>
               </Grid>
               <TextBlock Classes="note" Text="{Binding ScreensSummary}" />
               <RadioButton GroupName="schermi" Content="Un solo schermo" IsChecked="{Binding SingleScreen}" />
-              <TextBlock Classes="optionNote" Text="La sessione sta nella scheda e segue la finestra: se allarghi la finestra su più schermi (menu Schermi › Estendi su tutti gli schermi), si allarga con lei." />
-              <RadioButton GroupName="schermi" Content="Estendi su tutti gli schermi" IsChecked="{Binding AllScreens}" />
-              <TextBlock Classes="optionNote" Text="FreeRDP apre la sessione a schermo intero in una finestra sua, che copre tutti gli schermi come un unico desktop (non sta nella scheda)." />
+              <TextBlock Classes="optionNote" Text="La sessione sta nella scheda della finestra principale e ne segue la misura." />
+              <RadioButton GroupName="schermi" Content="Tutti gli schermi, a schermo intero" IsChecked="{Binding AllScreens}" />
+              <TextBlock Classes="optionNote" Text="Schermo intero su tutti gli schermi, fuori dalla scheda: il PC remoto vede ogni schermo separato." />
               <RadioButton GroupName="schermi" Content="Scegli quali schermi" IsChecked="{Binding ChosenScreens}" />
               <TextBlock Classes="optionNote" Text="Come sopra, ma solo sugli schermi che spunti qui sotto." />
               <ItemsControl ItemsSource="{Binding Screens}" IsVisible="{Binding ChosenScreens}" Margin="28,0,0,0">

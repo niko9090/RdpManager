@@ -97,22 +97,22 @@
         <MenuItem Header="Ordina le connessioni per _nome" Command="{Binding SortByNameCommand}" />
       </MenuItem>
       <!--
-        Schermi: in vista nella barra in alto. Estendere la finestra su tutti gli schermi (con lei le sessioni in scheda) e
-        la scelta rapida degli schermi della connessione selezionata (MainWindowViewModel.Screens.cs).
+        Schermi: in vista nella barra in alto. Gli schermi PER CONNESSIONE (quella selezionata o della scheda attiva): più
+        schermi vuol dire schermo intero vero (FreeRDP /f /multimon, schermi separati per il PC remoto), mai una finestra
+        allargata (MainWindowViewModel.Screens.cs). Le voci «Schermo N» le crea MainMenu.axaml.cs fra i due separatori.
       -->
-      <MenuItem Header="Sc_hermi" x:Name="ScreensMenu" ToolTip.Tip="Più schermi: estendi la finestra e scegli gli schermi della connessione">
-        <MenuItem Header="_Estendi su tutti gli schermi" ToggleType="CheckBox" IsChecked="{Binding ExtendAcrossScreens, Mode=OneWay}"
-                  Command="{Binding ExtendAcrossScreensCommand}" ToolTip.Tip="{Binding ExtendAcrossScreensTip}"
-                  ToolTip.ShowOnDisabled="True" />
+      <MenuItem Header="Sc_hermi" x:Name="ScreensMenu" ToolTip.Tip="Su quali schermi si apre la connessione selezionata">
+        <MenuItem Header="{Binding ScreensTargetHeader}" IsEnabled="False" />
         <MenuItem Header="{Binding ScreensInfo}" IsEnabled="False" />
         <Separator />
-        <MenuItem Header="{Binding ScreensTargetHeader}" IsEnabled="False" />
-        <MenuItem Header="_Un solo schermo" ToggleType="Radio" GroupName="schermiConnessione"
+        <MenuItem Header="_Un solo schermo (nella scheda)" ToggleType="Radio" GroupName="schermiConnessione"
                   IsChecked="{Binding ScreensTargetSingle, Mode=OneWay}" Command="{Binding ScreensSingleCommand}"
                   ToolTip.Tip="{Binding ScreensSingleTip}" />
-        <MenuItem Header="_Tutti gli schermi" ToggleType="Radio" GroupName="schermiConnessione"
+        <MenuItem Header="_Tutti gli schermi, a schermo intero" ToggleType="Radio" GroupName="schermiConnessione"
                   IsChecked="{Binding ScreensTargetAll, Mode=OneWay}" Command="{Binding ScreensAllCommand}"
                   ToolTip.Tip="{Binding ScreensAllTip}" />
+        <Separator x:Name="ScreensMonitorsStart" />
+        <Separator x:Name="ScreensMonitorsEnd" />
         <MenuItem Header="_Impostazioni schermi…" Command="{Binding ScreensSettingsCommand}"
                   ToolTip.Tip="Apre la modifica della connessione: la sezione «Schermi» è in alto, con la scelta degli schermi uno per uno." />
         <Separator />

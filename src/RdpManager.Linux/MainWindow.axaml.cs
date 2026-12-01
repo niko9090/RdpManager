@@ -16,10 +16,6 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<SessionTabViewModel, Window> _detached = [];
     private readonly TouchGestureRecognizer _touch = new();
     private WindowState _stateBeforeFullScreen = WindowState.Normal;
-    private PixelPoint? _extendRestorePosition;
-    private Avalonia.Size _extendRestoreSize;
-    private WindowState _extendRestoreState = WindowState.Normal;
-    private bool _extendedFullScreen;
     private double _sidebarWidth = WindowSidebar.DefaultWidth;
     private bool _closing;
 
@@ -65,9 +61,8 @@ public sealed partial class MainWindow : Window
             vm.FocusSearchRequested += (_, _) => { SearchBox.Focus(); SearchBox.SelectAll(); };
             vm.FullScreenChanged += (_, on) => ApplyFullScreen(vm, on);
             vm.MoveToNextMonitorRequested += (_, _) => MoveToNextMonitor(vm);
-            vm.ExtendAcrossScreensChanged += (_, on) => ApplyExtend(vm, on);
             if (Screens is { } screens)
-                screens.Changed += (_, _) => OnScreensChanged(vm);
+                screens.Changed += (_, _) => vm.RaiseScreens();
             vm.MonitorRequested += (_, name) => MoveToMonitor(vm, name);
             vm.DetachRequested += (_, tab) => ToggleDetach(vm, tab);
             vm.LayoutChanged += (_, _) => ApplyLayout(vm);
@@ -86,9 +81,6 @@ public sealed partial class MainWindow : Window
                 UpdateCurrentMonitor();
                 if (vm.Document.Settings.PreferredMonitor is { } preferred)
                     MoveToMonitor(vm, preferred);
-                // «Estendi su tutti gli schermi» salvata: si riapplica all'avvio (con un solo schermo non succede niente).
-                if (vm.ExtendAcrossScreens)
-                    ApplyExtend(vm, true);
                 vm.RaiseScreens();
             };
             ApplyLayout(vm);
@@ -115,22 +107,6 @@ public sealed partial class MainWindow : Window
 
     private void ApplyFullScreen(MainWindowViewModel vm, bool on)
     {
-        if (on && vm.ExtendedWindowBounds(fullScreen: true) is { } all)
-        {
-            // Estesa: lo schermo intero di Avalonia ne copre uno solo, quindi la finestra senza bordi copre tutti gli schermi.
-            _extendedFullScreen = true;
-            PlaceOn(all, borderless: true);
-            return;
-        }
-        if (!on && _extendedFullScreen)
-        {
-            _extendedFullScreen = false;
-            if (vm.ExtendedWindowBounds(fullScreen: false) is { } work)
-                PlaceOn(work, borderless: false);
-            else
-                RestoreFromExtend(vm);
-            return;
-        }
         if (on)
         {
             _stateBeforeFullScreen = WindowState == WindowState.FullScreen ? WindowState.Normal : WindowState;
@@ -143,76 +119,6 @@ public sealed partial class MainWindow : Window
         }
         else
             WindowState = _stateBeforeFullScreen == WindowState.FullScreen ? WindowState.Normal : _stateBeforeFullScreen;
-    }
-
-    // --- Estendi su tutti gli schermi (menu Schermi) ---
-
-    /// <summary>Accende (copre l'unione delle aree di lavoro, o degli schermi interi a schermo intero) o spegne l'estensione.</summary>
-    private void ApplyExtend(MainWindowViewModel vm, bool on)
-    {
-        if (!on)
-        {
-            RestoreFromExtend(vm);
-            return;
-        }
-        if (vm.ExtendedWindowBounds(vm.IsFullScreen) is not { } target)
-            return;
-        if (_extendRestorePosition is null)
-        {
-            // La misura «di prima», da finestra normale: da ingrandita o a schermo intero si torna allo stato di allora.
-            _extendRestoreState = WindowState is WindowState.FullScreen or WindowState.Minimized ? WindowState.Normal : WindowState;
-            if (WindowState != WindowState.Normal)
-                WindowState = WindowState.Normal;
-            _extendRestorePosition = Position;
-            _extendRestoreSize = ClientSize;
-        }
-        _extendedFullScreen = vm.IsFullScreen;
-        PlaceOn(target, borderless: vm.IsFullScreen);
-    }
-
-    /// <summary>Riporta la finestra alla misura e allo stato che aveva prima dell'estensione.</summary>
-    private void RestoreFromExtend(MainWindowViewModel vm)
-    {
-        _extendedFullScreen = false;
-        SystemDecorations = SystemDecorations.Full;
-        if (_extendRestorePosition is { } position)
-        {
-            WindowState = WindowState.Normal;
-            Position = position;
-            Width = _extendRestoreSize.Width;
-            Height = _extendRestoreSize.Height;
-            _extendRestorePosition = null;
-            if (_extendRestoreState != WindowState.Normal)
-                WindowState = _extendRestoreState;
-        }
-        if (vm.IsFullScreen)
-            WindowState = WindowState.FullScreen;
-    }
-
-    /// <summary>Mette la finestra sul rettangolo (pixel veri); con il bordo, la misura del bordo e del titolo si toglie.</summary>
-    private void PlaceOn(Rectangle r, bool borderless)
-    {
-        WindowState = WindowState.Normal;
-        SystemDecorations = borderless ? SystemDecorations.None : SystemDecorations.Full;
-        var scale = DesktopScaling > 0 ? DesktopScaling : 1;
-        var frame = FrameSize ?? ClientSize;
-        double extraW = borderless ? 0 : Math.Max(0, frame.Width - ClientSize.Width);
-        double extraH = borderless ? 0 : Math.Max(0, frame.Height - ClientSize.Height);
-        Position = new PixelPoint(r.X, r.Y);
-        Width = Math.Max(MinWidth, r.Width / scale - extraW);
-        Height = Math.Max(MinHeight, r.Height / scale - extraH);
-    }
-
-    /// <summary>Uno schermo collegato o scollegato: la finestra estesa si adatta, o torna com'era se resta un solo schermo.</summary>
-    private void OnScreensChanged(MainWindowViewModel vm)
-    {
-        vm.RaiseScreens();
-        if (!vm.ExtendAcrossScreens)
-            return;
-        if (vm.ExtendedWindowBounds(vm.IsFullScreen) is not null)
-            ApplyExtend(vm, true);
-        else
-            RestoreFromExtend(vm);
     }
 
     private Rectangle WindowRectangle() =>
@@ -232,9 +138,6 @@ public sealed partial class MainWindow : Window
             vm.ShowNotice("C'è un solo monitor collegato.");
             return;
         }
-        // Una finestra estesa sta già su tutti gli schermi: per spostarla su uno solo, prima torna alla misura di prima.
-        if (vm.ExtendAcrossScreens)
-            vm.SetExtendAcrossScreens(false);
         var ordered = MonitorLayout.Ordered(screens);
         var next = MonitorLayout.NextScreen(ordered, MonitorLayout.ScreenOf(ordered, WindowRectangle()));
         if (next is not null)

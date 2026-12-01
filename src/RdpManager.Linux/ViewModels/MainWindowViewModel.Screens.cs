@@ -1,25 +1,20 @@
-using System.Drawing;
+using System.Globalization;
 using RdpManager.Core;
 using RdpManager.Linux.Features;
 
 namespace RdpManager.Linux.ViewModels;
 
-// Menu «Schermi» in alto nella finestra principale: estendere la finestra (e con lei le sessioni in scheda) su tutti gli
-// schermi, e la scelta rapida degli schermi per la connessione selezionata. La finestra la sposta MainWindow
-// (ExtendAcrossScreensChanged, ExtendedWindowBounds); qui stanno lo stato, i testi e il salvataggio, provabili senza interfaccia.
+/// <summary>Una voce «Schermo N · LxA» del menu Schermi: lo schermo collegato e se la connessione lo usa.</summary>
+public sealed record ScreenMenuEntry(int Index, string Device, string Text, bool IsChecked);
+
+// Menu «Schermi» in alto nella finestra principale: gli schermi PER CONNESSIONE (quella selezionata o quella della scheda
+// attiva). Più schermi vuol dire sempre schermo intero vero (FreeRDP /f /multimon): il PC remoto vede ogni schermo separato.
+// La finestra del programma non si allarga mai. Qui stanno lo stato, i testi e il salvataggio, provabili senza interfaccia;
+// le voci dei singoli schermi le crea MainMenu all'apertura del menu (ScreensTargetMonitors, ToggleTargetMonitor).
 public sealed partial class MainWindowViewModel
 {
-    /// <summary>«Estendi su tutti gli schermi» è stata accesa (true) o spenta (false): la finestra si allarga o torna com'era.</summary>
-    public event EventHandler<bool>? ExtendAcrossScreensChanged;
-
     /// <summary>Quanti schermi sono collegati ora.</summary>
     public int ScreenCount => ScreenProvider.All().Count;
-
-    /// <summary>Si può estendere solo con almeno due schermi.</summary>
-    public bool CanExtendAcrossScreens => ScreenCount >= 2;
-
-    /// <summary>La finestra copre tutti gli schermi (salvato in <see cref="AppSettings.ExtendAcrossScreens"/>, solo per questo PC).</summary>
-    public bool ExtendAcrossScreens => Document.Settings.ExtendAcrossScreens;
 
     /// <summary>Riga informativa del menu: quanti schermi ci sono.</summary>
     public string ScreensInfo => ScreenCount switch
@@ -29,92 +24,77 @@ public sealed partial class MainWindowViewModel
         var n => $"Schermi collegati: {n}",
     };
 
-    /// <summary>Suggerimento della voce «Estendi su tutti gli schermi»: spiega perché è spenta con un solo schermo.</summary>
-    public string ExtendAcrossScreensTip =>
-        !CanExtendAcrossScreens && !ExtendAcrossScreens
-            ? "C'è un solo schermo collegato: per estendere la finestra collega almeno un secondo schermo."
-            : ExtendAcrossScreens
-                ? "La finestra copre tutti gli schermi. Scegli di nuovo per tornare alla misura di prima."
-                : "La finestra del programma si allarga su tutti gli schermi (l'unione delle loro aree di lavoro; a schermo intero, " +
-                  "gli schermi interi). Le sessioni in scheda («Un solo schermo») si allargano con lei; quelle con «Tutti gli schermi» " +
-                  "FreeRDP le apre comunque a schermo intero in una finestra sua (/multimon).";
-
-    /// <summary>Menu Schermi, «Estendi su tutti gli schermi» (attiva/disattiva).</summary>
-    public RelayCommand ExtendAcrossScreensCommand =>
-        Cmd(() => SetExtendAcrossScreens(!ExtendAcrossScreens), () => CanExtendAcrossScreens || ExtendAcrossScreens);
-
-    /// <summary>
-    /// Accende o spegne l'estensione su tutti gli schermi, la salva e avvisa la finestra. Con un solo schermo non si accende
-    /// (falso, con il motivo nella barra di stato); spegnere si può sempre.
-    /// </summary>
-    public bool SetExtendAcrossScreens(bool on)
-    {
-        if (on && !CanExtendAcrossScreens)
-        {
-            StatusMessage = "C'è un solo schermo collegato: non c'è niente su cui estendere la finestra.";
-            RaiseScreens();
-            return false;
-        }
-        if (Document.Settings.ExtendAcrossScreens != on)
-        {
-            Document.Settings.ExtendAcrossScreens = on;
-            Save();
-            ExtendAcrossScreensChanged?.Invoke(this, on);
-            StatusMessage = on
-                ? $"Finestra estesa su tutti gli schermi ({ScreenCount})."
-                : "Finestra tornata alla misura di prima.";
-        }
-        RaiseScreens();
-        return true;
-    }
-
-    /// <summary>
-    /// Il rettangolo (pixel veri) che la finestra deve coprire se è estesa: l'unione delle aree di lavoro, o degli schermi
-    /// interi a schermo intero. Null se non è estesa o se c'è un solo schermo.
-    /// </summary>
-    public Rectangle? ExtendedWindowBounds(bool fullScreen) =>
-        ExtendAcrossScreens ? MonitorLayout.ExtendedBounds(ScreenProvider.All(), fullScreen) : null;
-
     // --- Schermi della connessione selezionata ---
 
-    /// <summary>La connessione a cui si applica la scelta rapida: quella selezionata nell'elenco, altrimenti quella della scheda attiva.</summary>
+    /// <summary>La connessione a cui si applica il menu: quella selezionata nell'elenco, altrimenti quella della scheda attiva.</summary>
     public RdpConnection? ScreensTarget =>
         SelectedNode?.Connection is { } selected && !HasMultiSelection
             ? selected
             : SelectedTab is { } tab ? Document.Connections.FirstOrDefault(c => c.Id == tab.Session.ConnectionId) : null;
 
-    /// <summary>Intestazione della parte del menu sulla connessione, con la modalità attuale.</summary>
+    /// <summary>Intestazione del menu: la connessione e la modalità attuale.</summary>
     public string ScreensTargetHeader => ScreensTarget is { } c
         ? $"Connessione «{c.DisplayName}»: {DescribeMode(c)}"
         : "Connessione: selezionane una nell'elenco";
 
     private static string DescribeMode(RdpConnection c) => c.MonitorMode switch
     {
-        MonitorMode.All => "tutti gli schermi",
+        MonitorMode.All => "tutti gli schermi, a schermo intero",
         MonitorMode.Selected => c.SelectedMonitors.Length == 0
-            ? "schermi scelti"
-            : "schermi " + string.Join(", ", c.SelectedMonitors.Select(i => (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture))),
-        _ => "un solo schermo",
+            ? "schermi scelti, a schermo intero"
+            : (c.SelectedMonitors.Length == 1 ? "schermo " : "schermi ")
+              + string.Join(", ", c.SelectedMonitors.Select(i => (i + 1).ToString(CultureInfo.InvariantCulture)))
+              + ", a schermo intero",
+        _ => "un solo schermo, nella scheda",
     };
 
     public bool ScreensTargetSingle => ScreensTarget?.MonitorMode == MonitorMode.Single;
 
     public bool ScreensTargetAll => ScreensTarget?.MonitorMode == MonitorMode.All;
 
-    /// <summary>Suggerimento di «Un solo schermo» nel menu.</summary>
+    /// <summary>Suggerimento di «Un solo schermo (nella scheda)».</summary>
     public string ScreensSingleTip =>
-        "La sessione sta nella scheda della finestra principale e ne segue la misura: con «Estendi su tutti gli schermi» " +
-        "si allarga con la finestra su tutti gli schermi.";
+        "La sessione sta nella scheda della finestra principale e ne segue la misura.";
 
-    /// <summary>Suggerimento di «Tutti gli schermi» nel menu: con più schermi FreeRDP non può stare nella scheda.</summary>
+    /// <summary>Suggerimento di «Tutti gli schermi, a schermo intero»: FreeRDP /multimon, schermi separati per il PC remoto.</summary>
     public string ScreensAllTip =>
-        "FreeRDP non può tenere in una scheda una sessione su più schermi: alla prossima connessione la apre a schermo intero " +
-        "in una finestra sua che copre tutti gli schermi come un unico desktop (/multimon). Ctrl+Alt+Invio esce dallo schermo intero.";
+        "Alla prossima connessione FreeRDP apre la sessione a schermo intero su tutti gli schermi (/f /multimon): il PC remoto " +
+        "vede ogni schermo separato, come se fossero collegati a lui. Non sta nella scheda. Ctrl+Alt+Invio esce dallo schermo intero.";
 
-    /// <summary>Menu Schermi, «Un solo schermo» per la connessione selezionata.</summary>
+    /// <summary>Suggerimento delle voci dei singoli schermi.</summary>
+    public string ScreensMonitorTip =>
+        "Spunta gli schermi da usare: la sessione si apre a schermo intero solo su quelli, e il PC remoto li vede separati " +
+        "(/f /multimon /monitors). Senza nessuno spuntato si torna a «Un solo schermo».";
+
+    /// <summary>
+    /// Gli schermi collegati (nell'ordine di <see cref="ScreenProvider.All"/>) con la spunta se la connessione li usa:
+    /// tutti con «Tutti gli schermi», nessuno con «Un solo schermo», quelli scelti con «Schermi scelti».
+    /// </summary>
+    public IReadOnlyList<ScreenMenuEntry> ScreensTargetMonitors
+    {
+        get
+        {
+            var detected = ScreenProvider.All();
+            if (ScreensTarget is not { } c || detected.Count == 0)
+                return [];
+            var chosen = ConnectionEditViewModel.BuildScreenChoices(c, detected);
+            return detected.Select((s, i) => new ScreenMenuEntry(
+                i,
+                s.DeviceName,
+                $"Schermo {i + 1} · {s.Bounds.Width}×{s.Bounds.Height}{(s.Primary ? " · principale" : "")}",
+                c.MonitorMode switch
+                {
+                    MonitorMode.All => true,
+                    MonitorMode.Selected => chosen.Any(x => x.Connected && x.Index == i && x.IsChecked),
+                    _ => false,
+                })).ToList();
+        }
+    }
+
+    /// <summary>Menu Schermi, «Un solo schermo (nella scheda)» per la connessione scelta.</summary>
     public RelayCommand ScreensSingleCommand => Cmd(() => SetTargetMonitorMode(MonitorMode.Single), () => ScreensTarget is not null);
 
-    /// <summary>Menu Schermi, «Tutti gli schermi» per la connessione selezionata.</summary>
+    /// <summary>Menu Schermi, «Tutti gli schermi, a schermo intero» per la connessione scelta.</summary>
     public RelayCommand ScreensAllCommand => Cmd(() => SetTargetMonitorMode(MonitorMode.All), () => ScreensTarget is not null);
 
     /// <summary>Menu Schermi, «Impostazioni schermi…»: apre la modifica della connessione (la sezione «Schermi» è in alto).</summary>
@@ -133,18 +113,80 @@ public sealed partial class MainWindowViewModel
             RaiseScreens();
             return false;
         }
-        if (c.MonitorMode != mode)
+        bool changed = c.MonitorMode != mode;
+        if (changed)
         {
             c.MonitorMode = mode;
             Save();
         }
-        bool open = Tabs.Any(t => t.Session.ConnectionId == c.Id);
-        StatusMessage = (mode == MonitorMode.Single
-                            ? $"«{c.DisplayName}»: un solo schermo, la sessione si apre nella scheda."
-                            : $"«{c.DisplayName}»: tutti gli schermi, la sessione si apre a schermo intero in una finestra di FreeRDP (/multimon).")
-                        + (open ? " Vale dalla prossima connessione: chiudi e riapri la sessione aperta." : "");
-        RaiseScreens();
+        AfterScreensChanged(c, changed);
         return true;
+    }
+
+    /// <summary>
+    /// Voce «Schermo N» del menu: lo schermo (indice in <see cref="ScreenProvider.All"/>) entra o esce dalla scelta e la
+    /// connessione passa a «Schermi scelti» (indici e nomi dei dispositivi, come la finestra di modifica). Partendo da
+    /// «Tutti gli schermi» si parte da tutti spuntati, da «Un solo schermo» da nessuno; se non ne resta nessuno si torna a
+    /// «Un solo schermo». Falso se non c'è una connessione o lo schermo non esiste.
+    /// </summary>
+    public bool ToggleTargetMonitor(int index)
+    {
+        var detected = ScreenProvider.All();
+        if (IsLocked || ScreensTarget is not { } c || index < 0 || index >= detected.Count)
+        {
+            RaiseScreens();
+            return false;
+        }
+        var choices = ConnectionEditViewModel.BuildScreenChoices(c, detected);
+        foreach (var choice in choices)
+        {
+            // Quello che il menu mostra spuntato; gli schermi scelti e non collegati restano solo se erano già «scelti».
+            choice.IsChecked = c.MonitorMode switch
+            {
+                MonitorMode.All => choice.Connected,
+                MonitorMode.Selected => choice.IsChecked,
+                _ => false,
+            };
+        }
+        var clicked = choices.First(x => x.Connected && x.Index == index);
+        clicked.IsChecked = !clicked.IsChecked;
+        if (choices.Any(x => x.IsChecked))
+        {
+            c.MonitorMode = MonitorMode.Selected;
+            ConnectionEditViewModel.SaveChosenScreens(c, choices);
+        }
+        else
+            c.MonitorMode = MonitorMode.Single;
+        Save();
+        AfterScreensChanged(c, changed: true);
+        return true;
+    }
+
+    /// <summary>Messaggio nella barra di stato e, se la connessione ha una sessione aperta, la proposta di riconnetterla.</summary>
+    private void AfterScreensChanged(RdpConnection c, bool changed)
+    {
+        var open = Tabs.Where(t => t.Session.ConnectionId == c.Id).ToList();
+        StatusMessage = c.MonitorMode switch
+        {
+            MonitorMode.Single => $"«{c.DisplayName}»: un solo schermo, la sessione si apre nella scheda.",
+            _ => $"«{c.DisplayName}»: {DescribeMode(c)}. Il PC remoto vede ogni schermo separato (FreeRDP /multimon).",
+        } + (open.Count > 0 ? " Vale dalla prossima connessione." : "");
+        RaiseScreens();
+        if (changed && open.Count > 0)
+            Run(() => OfferReconnectAsync(c, open));
+    }
+
+    /// <summary>La sessione aperta usa ancora la scelta di prima: se si vuole, si chiude e si riapre con quella nuova.</summary>
+    private async Task OfferReconnectAsync(RdpConnection c, IReadOnlyList<SessionTabViewModel> open)
+    {
+        if (!await _dialogs.ConfirmAsync("Schermi",
+                $"«{c.DisplayName}» è aperta: la nuova scelta degli schermi vale dalla prossima connessione.\n\nRiconnettere ora?"))
+            return;
+        if (IsLocked)
+            return;
+        foreach (var tab in open)
+            CloseTab(tab);
+        Connect(c);
     }
 
     /// <summary>Aggiorna le voci del menu Schermi (selezione cambiata, schermo collegato o scollegato, menu aperto).</summary>
@@ -152,12 +194,10 @@ public sealed partial class MainWindowViewModel
     {
         foreach (var name in new[]
                  {
-                     nameof(ScreenCount), nameof(CanExtendAcrossScreens), nameof(ExtendAcrossScreens), nameof(ScreensInfo),
-                     nameof(ExtendAcrossScreensTip), nameof(ScreensTarget), nameof(ScreensTargetHeader), nameof(ScreensTargetSingle),
-                     nameof(ScreensTargetAll),
+                     nameof(ScreenCount), nameof(ScreensInfo), nameof(ScreensTarget), nameof(ScreensTargetHeader),
+                     nameof(ScreensTargetSingle), nameof(ScreensTargetAll), nameof(ScreensTargetMonitors),
                  })
             OnPropertyChanged(name);
-        ExtendAcrossScreensCommand.RaiseCanExecuteChanged();
         ScreensSingleCommand.RaiseCanExecuteChanged();
         ScreensAllCommand.RaiseCanExecuteChanged();
         ScreensSettingsCommand.RaiseCanExecuteChanged();
