@@ -1,5 +1,16 @@
 # Novità di RdpManager
 
+## 1.20.1 (01/12/2026)
+
+**Schermi gestiti per connessione, a schermo intero vero**
+- Gli schermi si scelgono per **ogni connessione**: un solo schermo (nella scheda), tutti gli schermi oppure solo quelli spuntati. Con più schermi la sessione si apre direttamente a **schermo intero vero**, come mstsc: il PC remoto vede un monitor per ogni schermo, con la sua barra delle applicazioni. Non è più una finestra allargata.
+- Il pulsante **«Schermi»** in alto a destra e nella barra della sessione agisce sulla connessione aperta (o su quella scelta nell'elenco): dice cosa usa («Schermi: 1», «Schermi: tutti (2)», «Schermi: 1 e 2»), ha una voce per ogni schermo da spuntare e «Vai a schermo intero». Cambiando la scelta la sessione aperta si riconnette e rientra a schermo intero.
+- F11, «Schermo intero» e il pulsante ⧉ della barra a schermo intero portano la sessione su più schermi allo schermo intero vero. Uscendo dalla barra in alto della sessione, la sessione resta nella scheda (rimpicciolita) finché non chiedi di nuovo lo schermo intero; le riconnessioni automatiche lo conservano.
+- Tolta l'estensione della finestra del programma su tutti gli schermi (voce, Maiusc+F11 e impostazione della 1.20.0).
+- Finestra della connessione: le scelte ora dicono «a schermo intero» e la frase sotto il disegno dice quanti monitor vede il PC remoto.
+- Linux: stesso menu «Schermi» per connessione, con gli schermi da spuntare uno per uno; se la sessione è aperta chiede se riconnetterla. Tolta l'estensione della finestra. FreeRDP apre a schermo intero con i monitor separati (`/multimon`).
+- Pubblicazione più robusta: il componente dell'AppImage per Linux si scarica una volta e resta sul PC.
+
 ## 1.20.0 (01/12/2026)
 
 **Più schermi ben visibili e programma esteso su tutti gli schermi**

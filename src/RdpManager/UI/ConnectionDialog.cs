@@ -24,9 +24,9 @@ public sealed class ConnectionDialog : TouchForm
     private readonly CheckBox _printers = new() { Text = "Stampanti", AutoSize = true };
     private readonly CheckBox _microphone = new() { Text = "Microfono", AutoSize = true };
     private readonly ComboBox _audio = new() { Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly RadioButton _monitorSingle = new() { Text = "Un solo schermo", AutoSize = true, Name = "monitorSingle" };
-    private readonly RadioButton _monitorAll = new() { Text = "Estendi su tutti gli schermi", AutoSize = true, Name = "monitorAll" };
-    private readonly RadioButton _monitorSelected = new() { Text = "Scegli quali schermi", AutoSize = true, Name = "monitorSelected" };
+    private readonly RadioButton _monitorSingle = new() { Text = "Un solo schermo, nella scheda", AutoSize = true, Name = "monitorSingle" };
+    private readonly RadioButton _monitorAll = new() { Text = "Tutti gli schermi, a schermo intero", AutoSize = true, Name = "monitorAll" };
+    private readonly RadioButton _monitorSelected = new() { Text = "Solo gli schermi scelti, a schermo intero", AutoSize = true, Name = "monitorSelected" };
     private readonly FlowLayoutPanel _monitorList = new()
     {
         FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = new Padding(24, 0, 0, 0), Name = "monitorList",
@@ -153,14 +153,14 @@ public sealed class ConnectionDialog : TouchForm
         var choices = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = Padding.Empty };
         _monitorSingle.Font = _monitorAll.Font = _monitorSelected.Font = UiMetrics.Heading(Font);
         choices.Controls.Add(_monitorSingle);
-        choices.Controls.Add(OptionNote("La sessione sta su uno schermo: quello principale, o quello della finestra."));
+        choices.Controls.Add(OptionNote("La sessione sta nella sua scheda e segue la finestra. Con F11 va a schermo intero su uno schermo."));
         choices.Controls.Add(_monitorAll);
-        choices.Controls.Add(OptionNote("A schermo intero il desktop remoto occupa tutti gli schermi, come un unico grande desktop."));
+        choices.Controls.Add(OptionNote("Alla connessione si apre a schermo intero su tutti gli schermi: il PC remoto vede un monitor per ogni schermo, come con mstsc."));
         choices.Controls.Add(_monitorSelected);
-        choices.Controls.Add(OptionNote("Solo gli schermi spuntati qui sotto (o cliccati nel disegno)."));
+        choices.Controls.Add(OptionNote("Come sopra, ma solo sugli schermi spuntati qui sotto o cliccati nel disegno (vicini fra loro)."));
         choices.Controls.Add(_monitorList);
         monitors.Controls.Add(choices);
-        monitors.Controls.Add(Note("Per allargare subito anche la finestra del programma su tutti gli schermi usa il pulsante «Schermi» in alto a destra nella finestra principale. Con «Apri con mstsc» e nei file .rdp valgono «use multimon» e «selectedmonitors».", 380));
+        monitors.Controls.Add(Note("Dallo schermo intero si esce con la barra in alto della sessione; F11 o «Schermo intero» ci rientrano. Si può cambiare anche con «Schermi» in alto a destra o nella barra della sessione: la sessione aperta si riconnette.", 380));
         _right.Controls.Add(_cardScreens = Card("Schermi", monitors, accent: true));
 
         var picture = Fields();
@@ -326,7 +326,7 @@ public sealed class ConnectionDialog : TouchForm
         _monitorSummary.Text = MonitorSummary(_screens, used);
     }
 
-    /// <summary>Clic su uno schermo del disegno: passa a «Scegli quali schermi» e lo spunta o lo toglie.</summary>
+    /// <summary>Clic su uno schermo del disegno: passa a «Solo gli schermi scelti» e lo spunta o lo toglie.</summary>
     private void OnPreviewClicked(int index)
     {
         var box = MonitorBoxes.FirstOrDefault(b => b.Tag is MonitorChoice { Connected: true } m && m.Index == index);
@@ -365,19 +365,18 @@ public sealed class ConnectionDialog : TouchForm
         return MonitorSelection.Resolve(_screens, probe).Indexes.ToHashSet();
     }
 
-    /// <summary>Frase sotto il disegno: quanti schermi usa la sessione e quanto è grande il desktop remoto.</summary>
+    /// <summary>Frase sotto il disegno: quali schermi usa la sessione e quanti monitor vede il PC remoto.</summary>
     internal static string MonitorSummary(IReadOnlyList<ScreenInfo> screens, IReadOnlySet<int> used)
     {
         if (screens.Count <= 1)
-            return "C'è un solo schermo collegato: la sessione usa quello. Collegando un secondo schermo potrai estenderla su entrambi.";
+            return "C'è un solo schermo collegato: la sessione usa quello. Con un secondo schermo potrai aprirla a schermo intero su entrambi.";
         if (used.Count == 0)
             return "Nessuno schermo scelto: spuntane almeno uno.";
         var ordered = MonitorLayout.Ordered(screens);
         string numbers = string.Join(" e ", used.Select(i => ordered.IndexOf(screens[i]) + 1).Order());
         if (used.Count == 1)
             return $"La sessione usa lo schermo {numbers}.";
-        var area = MonitorLayout.VirtualBounds(used.Select(i => screens[i]));
-        return $"A schermo intero la sessione si estende sugli schermi {numbers}: {area.Width}×{area.Height}.";
+        return $"Schermo intero sugli schermi {numbers}: il PC remoto vede {used.Count} monitor.";
     }
 
     internal MonitorPreview Preview => _preview;
@@ -538,7 +537,7 @@ public sealed class ConnectionDialog : TouchForm
     /// <summary>Messaggio d'errore se «Scegli quali schermi» è attivo ma nessuna casella è spuntata, altrimenti null.</summary>
     internal string? MonitorError =>
         _monitorSelected.Checked && !MonitorBoxes.Any(b => b.Checked)
-            ? "Hai scelto «Scegli quali schermi» ma nessuna casella è spuntata: spunta almeno uno schermo, oppure scegli «Un solo schermo» o «Tutti gli schermi»."
+            ? "Hai scelto «Solo gli schermi scelti» ma nessuna casella è spuntata: spunta almeno uno schermo, oppure scegli «Un solo schermo» o «Tutti gli schermi»."
             : null;
 
     private void SaveMonitors()

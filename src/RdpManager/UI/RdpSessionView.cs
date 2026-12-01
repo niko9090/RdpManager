@@ -21,7 +21,7 @@ public sealed class RdpSessionView : UserControl
     private readonly ToolStripButton _touchModeButton = new() { ToolTipText = "Come agisce il dito sulla sessione: passato al PC remoto, oppure fa da mouse (pressione lunga = clic destro, due dita = scorrimento)" };
     private readonly ToolStripButton _rightClickButton = new("Clic destro") { CheckOnClick = true, ToolTipText = "Il prossimo tocco sulla sessione vale come clic destro" };
     private readonly ToolStripDropDownButton _sendButton = new("Invia") { ToolTipText = "Comandi verso il PC remoto" };
-    private readonly ToolStripDropDownButton _screensButton = new("Schermi") { ToolTipText = "Estendi il programma e la sessione su tutti gli schermi, o scegli quali usare", Name = "sessionScreens" };
+    private readonly ToolStripDropDownButton _screensButton = new("Schermi") { ToolTipText = "Schermi di questa connessione: uno solo, tutti o quelli scelti, a schermo intero vero", Name = "sessionScreens" };
     private readonly Panel _host = new() { Dock = DockStyle.Fill, BackColor = UiColors.SessionBackdrop };
     private readonly Label _message = new()
     {
@@ -118,7 +118,7 @@ public sealed class RdpSessionView : UserControl
 
     public RdpConnection Connection { get; }
 
-    /// <summary>Si apre il menu «Schermi» della barra: la finestra principale lo riempie (estendi, schermi della connessione).</summary>
+    /// <summary>Si apre il menu «Schermi» della barra: la finestra principale lo riempie con gli schermi della connessione.</summary>
     public event EventHandler<ToolStripItemCollection>? ScreensMenuOpening;
 
     internal ToolStripDropDownButton ScreensButton => _screensButton;
@@ -126,8 +126,16 @@ public sealed class RdpSessionView : UserControl
     /// <summary>Vero se l'ultima connessione è partita con più schermi accettati dal controllo (UseMultimon).</summary>
     internal bool MultimonActive { get; private set; }
 
-    /// <summary>Dopo il prossimo accesso riuscito la sessione va allo schermo intero del controllo (su tutti gli schermi scelti).</summary>
+    /// <summary>
+    /// La sessione su più schermi vuole lo schermo intero vero del controllo: vero a ogni connessione avviata (e dopo
+    /// essere entrati a schermo intero), falso quando l'utente ne esce dalla barra della sessione. Con più schermi accettati
+    /// (<see cref="MultimonActive"/>) la sessione entra a schermo intero appena l'accesso riesce, o appena la sua scheda
+    /// diventa visibile; le riconnessioni automatiche lo conservano.
+    /// </summary>
     internal bool ControlFullScreenAfterLogin { get; set; }
+
+    /// <summary>Il controllo RDP è nel suo schermo intero (tra OnEnterFullScreenMode e OnLeaveFullScreenMode).</summary>
+    internal bool InControlFullScreen { get; private set; }
 
     /// <summary>Si chiede di passare dal tocco «remoto» al dito che fa da mouse (e viceversa): la finestra salva la scelta per tutte le sessioni.</summary>
     public event EventHandler? TouchModeToggleRequested;
@@ -300,8 +308,12 @@ public sealed class RdpSessionView : UserControl
         _monitorButton.Visible = detached && Screen.AllScreens.Length > 1;
     }
 
-    /// <summary>Avvia (o riavvia) la connessione ricreando il controllo ActiveX.</summary>
-    public void Connect() => Connect(keepAttempts: false);
+    /// <summary>Avvia (o riavvia) la connessione ricreando il controllo ActiveX. Con più schermi va poi a schermo intero.</summary>
+    public void Connect()
+    {
+        ControlFullScreenAfterLogin = true;
+        Connect(keepAttempts: false);
+    }
 
     /// <summary>Vero mentre RdpManager è bloccato con il PIN: niente connessioni (né riconnessioni automatiche).</summary>
     public Func<bool>? ConnectBlocked { get; set; }
@@ -337,11 +349,22 @@ public sealed class RdpSessionView : UserControl
             _reconnectAttempts = 0;
             SetState(SessionState.Connected, "Connessa");
             _resizer.Request(); // la finestra può essere cambiata durante la connessione
-            if (ControlFullScreenAfterLogin)
-            {
-                ControlFullScreenAfterLogin = false;
-                BeginInvoke(EnterControlFullScreen);
-            }
+            EnterMultiScreenIfWanted();
+        };
+        _rdp.EnterFullScreen += (_, _) =>
+        {
+            InControlFullScreen = true;
+            ControlFullScreenAfterLogin = true;
+            if (MultimonActive)
+                Try(() => _rdp!.Ocx.AdvancedSettings2.SmartSizing = false);
+        };
+        _rdp.LeaveFullScreen += (_, _) =>
+        {
+            InControlFullScreen = false;
+            ControlFullScreenAfterLogin = false; // uscita scelta dall'utente: resta nella scheda finché non chiede di nuovo
+            // Nella scheda il desktop remoto su più schermi è più grande: si vede tutto rimpicciolito.
+            if (MultimonActive)
+                Try(() => _rdp!.Ocx.AdvancedSettings2.SmartSizing = true);
         };
         _rdp.Disconnected += (_, reason) => OnDisconnected(reason);
         _rdp.AuthenticationWarningDisplayed += (_, _) =>
@@ -367,6 +390,19 @@ public sealed class RdpSessionView : UserControl
             ? $"Riconnessione automatica (tentativo {_reconnectAttempts} di {MaxAttempts})…"
             : "Connessione in corso…");
         TryStartPendingConnect();
+    }
+
+    /// <summary>Sessione su più schermi connessa e visibile che vuole lo schermo intero: ci entra (dopo l'evento in corso).</summary>
+    private void EnterMultiScreenIfWanted()
+    {
+        if (MultimonActive && ControlFullScreenAfterLogin && !InControlFullScreen && State == SessionState.Connected && Visible && IsHandleCreated)
+            BeginInvoke(() => { if (!InControlFullScreen) EnterControlFullScreen(); });
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        EnterMultiScreenIfWanted(); // scheda aperta dopo l'accesso: la sessione su più schermi va a schermo intero ora
     }
 
     private int MaxAttempts => Math.Clamp(Connection.AutoReconnectMaxAttempts, 0, ReconnectPolicy.MaxAllowedAttempts);
@@ -898,7 +934,8 @@ public sealed class RdpSessionView : UserControl
     /// <summary>Il coordinatore (logica in Core) agisce sul controllo tramite questa classe.</summary>
     private sealed class ResizeTarget(RdpSessionView v) : IResizeTarget
     {
-        public bool IsConnected => v._rdp is not null && v.State == SessionState.Connected;
+        // Più schermi: il PC remoto ha la disposizione dei monitor; cambiarla con la misura della scheda la ridurrebbe a uno.
+        public bool IsConnected => v._rdp is not null && v.State == SessionState.Connected && !v.MultimonActive;
         public bool IsShown => v.Visible && v.IsHandleCreated && v._host.ClientSize.Width > 0 && v._host.ClientSize.Height > 0;
         public ResolutionMode Mode => v.Connection.ResolutionMode;
         public Size ClientSize => v._host.ClientSize;
@@ -1103,6 +1140,7 @@ public sealed class RdpSessionView : UserControl
         if (_rdp is null)
             return;
         DisconnectCore();
+        InControlFullScreen = false;
         var old = _rdp;
         _rdp = null;
         _host.Controls.Remove(old);

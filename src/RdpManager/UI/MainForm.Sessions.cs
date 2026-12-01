@@ -950,6 +950,8 @@ public sealed partial class MainForm
     {
         if (_fullScreen)
             LeaveFullScreen();
+        else if (CurrentView is { MultimonActive: true, State: SessionState.Connected } multi)
+            multi.EnterControlFullScreen(); // connessione su più schermi: schermo intero vero, un monitor remoto per schermo
         else
             EnterFullScreen();
     }
@@ -1013,8 +1015,6 @@ public sealed partial class MainForm
         LayoutOverlays();
         SettleAfterModeChange();
         _fullScreenItem.Checked = false;
-        if (IsExtended)
-            ApplyExtension(); // uscendo dallo schermo intero la finestra resta estesa su tutti gli schermi
     }
 
     /// <summary>
@@ -1041,15 +1041,13 @@ public sealed partial class MainForm
             BeginInvoke(SettleAfterModeChange);
     }
 
-    /// <summary>Monitor dello schermo intero: tutti se il programma è esteso o la sessione corrente usa tutti i monitor, altrimenti quello scelto.</summary>
-    internal Rectangle FullScreenTarget()
-    {
-        var all = Screens.All();
-        // Programma esteso: lo schermo intero copre tutti gli schermi, qualunque sia la connessione.
-        if (_doc.Settings.ExtendAcrossScreens && MonitorLayout.ExtendedBounds(all, fullScreen: true) is Rectangle wide)
-            return wide;
-        return Screens.FullScreenBounds(all, CurrentView?.Connection, _doc.Settings.PreferredMonitor);
-    }
+    /// <summary>
+    /// Monitor dello schermo intero del programma: quello scelto (o lo schermo scelto dalla connessione). Le sessioni su più
+    /// schermi vanno a schermo intero vero nel controllo RDP (<see cref="NativeMultiScreen"/>); l'insieme degli schermi
+    /// qui resta solo come ripiego quando il controllo non accetta più schermi.
+    /// </summary>
+    internal Rectangle FullScreenTarget() =>
+        Screens.FullScreenBounds(Screens.All(), CurrentView?.Connection, _doc.Settings.PreferredMonitor);
 
     private void UpdateFullScreenBounds()
     {
@@ -1188,7 +1186,7 @@ public sealed partial class MainForm
                 MoveToNextMonitor();
                 break;
             case SessionBarAction.ExtendScreens:
-                ToggleExtended();
+                NativeMultiScreen(CurrentView);
                 break;
             case SessionBarAction.ScreenKeyboard:
                 OpenScreenKeyboard();
