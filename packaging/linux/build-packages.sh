@@ -223,6 +223,13 @@ if [[ ! -x "$TOOL" ]]; then
   chmod 755 "$TOOL.$$.part"
   mv -f "$TOOL.$$.part" "$TOOL"
 fi
+# Runtime dell'AppImage: appimagetool lo scaricherebbe da GitHub a ogni costruzione (e un errore di rete fa fallire
+# il rilascio). Lo scarico una volta, con piu' tentativi, e lo tengo accanto ad appimagetool.
+RUNTIME="$TOOLS/runtime-x86_64"
+if [[ ! -s "$RUNTIME" ]]; then
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$RUNTIME.$$.part" "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
+  mv -f "$RUNTIME.$$.part" "$RUNTIME"
+fi
 APPIMAGE="$OUT/RdpManager-${VERSION}-x86_64.AppImage"
 rm -f "$APPIMAGE"
 # Con l'opzione extract-and-run l'estrazione va sempre in /tmp/appimage_extracted_<hash> (hash fisso del file):
@@ -235,7 +242,7 @@ chmod 755 "$WORK/tool/appimagetool.AppImage"
   || { cat "$WORK/extract.log" >&2; exit 1; }
 built=0
 for i in 1 2 3 4 5; do
-  if ARCH=x86_64 "$WORK/tool/squashfs-root/AppRun" --no-appstream "$APPDIR" "$APPIMAGE" > "$WORK/appimagetool.log" 2>&1; then built=1; break; fi
+  if ARCH=x86_64 "$WORK/tool/squashfs-root/AppRun" --no-appstream --runtime-file "$RUNTIME" "$APPDIR" "$APPIMAGE" > "$WORK/appimagetool.log" 2>&1; then built=1; break; fi
   grep -q 'Text file busy' "$WORK/appimagetool.log" || break
   echo "appimagetool: Text file busy (tentativo $i/5), riprovo" >&2
   sleep 2
