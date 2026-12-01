@@ -197,6 +197,7 @@ public sealed partial class MainForm
         view.QuickTexts = () => _doc.QuickTexts;
         view.ConnectBlocked = () => _locked;
         view.ManageQuickTextsRequested += (_, _) => ManageQuickTexts();
+        view.ScreensMenuOpening += (_, items) => FillScreensMenu(items, view);
         WireSessionTouch(view);
         ConfigureNewSession?.Invoke(view);
         AddTab(view);
@@ -1012,6 +1013,8 @@ public sealed partial class MainForm
         LayoutOverlays();
         SettleAfterModeChange();
         _fullScreenItem.Checked = false;
+        if (IsExtended)
+            ApplyExtension(); // uscendo dallo schermo intero la finestra resta estesa su tutti gli schermi
     }
 
     /// <summary>
@@ -1038,10 +1041,14 @@ public sealed partial class MainForm
             BeginInvoke(SettleAfterModeChange);
     }
 
-    /// <summary>Monitor dello schermo intero: tutti se la sessione corrente usa tutti i monitor, altrimenti quello scelto.</summary>
+    /// <summary>Monitor dello schermo intero: tutti se il programma è esteso o la sessione corrente usa tutti i monitor, altrimenti quello scelto.</summary>
     internal Rectangle FullScreenTarget()
     {
-        return Screens.FullScreenBounds(Screens.All(), CurrentView?.Connection, _doc.Settings.PreferredMonitor);
+        var all = Screens.All();
+        // Programma esteso: lo schermo intero copre tutti gli schermi, qualunque sia la connessione.
+        if (_doc.Settings.ExtendAcrossScreens && MonitorLayout.ExtendedBounds(all, fullScreen: true) is Rectangle wide)
+            return wide;
+        return Screens.FullScreenBounds(all, CurrentView?.Connection, _doc.Settings.PreferredMonitor);
     }
 
     private void UpdateFullScreenBounds()
@@ -1179,6 +1186,9 @@ public sealed partial class MainForm
                 break;
             case SessionBarAction.NextMonitor:
                 MoveToNextMonitor();
+                break;
+            case SessionBarAction.ExtendScreens:
+                ToggleExtended();
                 break;
             case SessionBarAction.ScreenKeyboard:
                 OpenScreenKeyboard();

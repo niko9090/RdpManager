@@ -25,7 +25,7 @@ public sealed class ConnectionDialog : TouchForm
     private readonly CheckBox _microphone = new() { Text = "Microfono", AutoSize = true };
     private readonly ComboBox _audio = new() { Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly RadioButton _monitorSingle = new() { Text = "Un solo schermo", AutoSize = true, Name = "monitorSingle" };
-    private readonly RadioButton _monitorAll = new() { Text = "Tutti gli schermi", AutoSize = true, Name = "monitorAll" };
+    private readonly RadioButton _monitorAll = new() { Text = "Estendi su tutti gli schermi", AutoSize = true, Name = "monitorAll" };
     private readonly RadioButton _monitorSelected = new() { Text = "Scegli quali schermi", AutoSize = true, Name = "monitorSelected" };
     private readonly FlowLayoutPanel _monitorList = new()
     {
@@ -66,13 +66,25 @@ public sealed class ConnectionDialog : TouchForm
         (AudioMode.None, "Nessun audio"),
     ];
 
-    private readonly TableLayoutPanel _grid = new() { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Top };
+    // Contenuto: intestazione in alto e due colonne di riquadri (a sinistra connessione e accesso, a destra schermi e
+    // immagine). Sta in un riquadro che scorre, con OK e Annulla sempre visibili in basso (schermi piccoli).
+    private readonly TableLayoutPanel _grid = new() { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(4, 0, 4, 0) };
     private readonly Panel _scroll = new() { Dock = DockStyle.Fill, AutoScroll = true };
+    private readonly FlowLayoutPanel _left = Column();
+    private readonly FlowLayoutPanel _right = Column();
+    private readonly MonitorPreview _preview;
+    private readonly Label _monitorSummary = new() { AutoSize = true, Name = "monitorSummary", Margin = new Padding(0, 4, 0, 8), MaximumSize = new Size(380, 0) };
     private FlowLayoutPanel _buttons = null!;
+    private FlowLayoutPanel _cardConnection = null!, _cardScreens = null!;
+    private Label _headerNote = null!;
+    private bool _narrow;
+    private int _wideWidth;
 
     /// <summary>Misura della finestra: tutto il modulo se ci sta, altrimenti quanto l'area di lavoro permette (e il resto scorre).</summary>
     protected override void ArrangeForTouch()
     {
+        SetNarrow(false);
+        _wideWidth = _grid.GetPreferredSize(Size.Empty).Width;
         var form = _grid.GetPreferredSize(Size.Empty);
         ClientSize = new Size(form.Width + Padding.Horizontal + SystemInformation.VerticalScrollBarWidth,
             form.Height + _buttons.GetPreferredSize(Size.Empty).Height + Padding.Vertical);
@@ -84,20 +96,14 @@ public sealed class ConnectionDialog : TouchForm
         _target = target;
         _screens = screens ?? Screens.All();
         _profiles = (profiles ?? []).OrderBy(p => p.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
+        _preview = new MonitorPreview(_screens) { Name = "monitorPreview" };
         Text = title;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        // Il modulo è lungo: sta in un riquadro che scorre, con OK e Annulla sempre visibili in basso (schermi piccoli).
-        Padding = new Padding(10);
+        Padding = new Padding(12, 10, 12, 0);
         Font = SystemFonts.MessageBoxFont ?? Font;
 
-        var grid = _grid;
-        void Row(string label, Control control)
-        {
-            grid.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 10, 3) });
-            grid.Controls.Add(control);
-        }
         FlowLayoutPanel Flow(params Control[] items)
         {
             var f = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
@@ -105,49 +111,84 @@ public sealed class ConnectionDialog : TouchForm
             return f;
         }
 
-        Row("Nome", _name);
-        Row("Host", _host);
-        Row("Porta", _port);
-        Row("Credenziali", Flow(_credentials, Help("«Proprie» usa utente, dominio e password qui sotto. Un profilo (menu Connessioni › Profili di credenziali) li prende da lì: cambiando il profilo cambiano tutte le connessioni che lo usano.")));
-        Row("Utente", _user);
-        Row("Dominio", _domain);
-        Row("Password", Flow(_password, _showPassword));
-        grid.Controls.Add(new Label());
-        grid.Controls.Add(new Label
-        {
-            Text = "Facoltativa. Viene salvata cifrata (DPAPI, solo per il tuo utente Windows).",
-            AutoSize = true, ForeColor = SystemColors.GrayText, MaximumSize = new Size(300, 0),
-        });
-        Row("Gateway", Flow(_useGateway, Help("Remote Desktop Gateway (RD Gateway): il PC remoto si raggiunge attraverso questo server, di solito da fuori dall'ufficio. Si salva anche nei file .rdp esportati.")));
-        Row("", _gatewayHost);
-        Row("Credenziali gateway", _gatewayCredentials);
-        Row("Cartella", _group);
-        Row("Risoluzione", Flow(_fit, _fixed, _width, new Label { Text = "×", AutoSize = true, Margin = new Padding(0, 6, 0, 0) }, _height));
-        Row("", Flow(_inheritResolution, Help("Se la cartella ha una risoluzione impostata («Impostazioni della cartella…»), vale quella al posto di questa.")));
-        Row("Risorse", Flow(_clipboard, _drives, _printers, _microphone));
-        Row("Audio", _audio);
-        Row("Qualità", Flow(_quality, _keepAlive, Help("Rete locale: 32 bit e tutti gli effetti. Connessione lenta: 16 bit, niente sfondo, animazioni e temi, compressione. Automatica: decide il client misurando la rete. «Tieni sveglia» manda un segnale ogni minuto per evitare le disconnessioni per inattività di router e firewall. Valgono anche per «Apri con mstsc» e i file .rdp.")));
-        var monitors = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = Padding.Empty };
-        // I tre pulsanti stanno nello stesso contenitore, così si escludono a vicenda.
-        monitors.Controls.Add(_monitorSingle);
-        monitors.Controls.Add(_monitorAll);
-        monitors.Controls.Add(_monitorSelected);
-        monitors.Controls.Add(_monitorList);
-        Row("Schermi", Flow(monitors, Help("A schermo intero la sessione occupa gli schermi indicati come un unico desktop. Con «Apri con mstsc» e nei file .rdp vale «use multimon» e «selectedmonitors».")));
-        Row("Riconnessione", Flow(_autoReconnect, _attempts, new Label { Text = "volte", AutoSize = true, Margin = new Padding(3, 6, 0, 0) },
-            Help("Dopo una disconnessione non voluta (rete, server riavviato) l'app ritenta con attese crescenti: 2, 4, 8, 16, 30 secondi. Non ritenta se hai chiuso tu la sessione o se le credenziali sono sbagliate.")));
-        Row("Elenco", Flow(_favorite, new Label { Text = "Etichetta", AutoSize = true, Margin = new Padding(10, 6, 3, 0) }, _label, _colorSwatch, _color, _noColor));
-        Row("MAC", Flow(_mac, Help("Indirizzo della scheda di rete del PC remoto, per accenderlo con Wake-on-LAN (menu Connessioni › Accendi). Il PC deve avere il Wake-on-LAN attivo ed essere nella stessa rete.")));
+        // ---------- intestazione ----------
+        var header = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = new Padding(0, 0, 0, 10) };
+        header.Controls.Add(new Label { Text = title, AutoSize = true, Font = UiMetrics.Title(Font), Margin = new Padding(0, 0, 0, 2) });
+        header.Controls.Add(_headerNote = Note("Indirizzo e accesso a sinistra; schermi, immagine e risorse a destra. Le modifiche valgono dalla prossima connessione.", 560));
+        _grid.Controls.Add(header, 0, 0);
+        _grid.SetColumnSpan(header, 2);
 
-        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true };
-        var cancel = new Button { Text = "Annulla", DialogResult = DialogResult.Cancel, AutoSize = true };
-        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Bottom, Padding = new Padding(0, 10, 0, 0) };
+        // ---------- colonna sinistra ----------
+        var connection = Fields();
+        Field(connection, "Nome", _name);
+        Field(connection, "Host", _host);
+        Field(connection, "Porta", _port);
+        Field(connection, "Cartella", _group);
+        _left.Controls.Add(_cardConnection = Card("Connessione", connection));
+
+        var access = Fields();
+        Field(access, "Credenziali", Flow(_credentials, Help("«Proprie» usa utente, dominio e password qui sotto. Un profilo (menu Connessioni › Profili di credenziali) li prende da lì: cambiando il profilo cambiano tutte le connessioni che lo usano.")));
+        Field(access, "Utente", _user);
+        Field(access, "Dominio", _domain);
+        Field(access, "Password", Flow(_password, _showPassword));
+        Field(access, "", Note("Facoltativa. Viene salvata cifrata (DPAPI, solo per il tuo utente Windows).", 300));
+        Field(access, "Gateway", Flow(_useGateway, Help("Remote Desktop Gateway (RD Gateway): il PC remoto si raggiunge attraverso questo server, di solito da fuori dall'ufficio. Si salva anche nei file .rdp esportati.")));
+        Field(access, "", _gatewayHost);
+        Field(access, "Credenziali gateway", _gatewayCredentials);
+        _left.Controls.Add(Card("Accesso", access));
+
+        var list = Fields();
+        Field(list, "Elenco", Flow(_favorite, new Label { Text = "Etichetta", AutoSize = true, Margin = new Padding(10, 6, 3, 0) }, _label));
+        Field(list, "Colore", Flow(_colorSwatch, _color, _noColor));
+        Field(list, "Riconnessione", Flow(_autoReconnect, _attempts, new Label { Text = "volte", AutoSize = true, Margin = new Padding(3, 6, 0, 0) },
+            Help("Dopo una disconnessione non voluta (rete, server riavviato) l'app ritenta con attese crescenti: 2, 4, 8, 16, 30 secondi. Non ritenta se hai chiuso tu la sessione o se le credenziali sono sbagliate.")));
+        Field(list, "MAC", Flow(_mac, Help("Indirizzo della scheda di rete del PC remoto, per accenderlo con Wake-on-LAN (menu Connessioni › Accendi). Il PC deve avere il Wake-on-LAN attivo ed essere nella stessa rete.")));
+        _left.Controls.Add(Card("Elenco e altro", list));
+
+        // ---------- colonna destra: per prima la scelta degli schermi ----------
+        var monitors = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = Padding.Empty };
+        monitors.Controls.Add(_preview);
+        monitors.Controls.Add(_monitorSummary);
+        // I tre pulsanti stanno nello stesso contenitore, così si escludono a vicenda; sotto ognuno la sua spiegazione.
+        var choices = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = Padding.Empty };
+        _monitorSingle.Font = _monitorAll.Font = _monitorSelected.Font = UiMetrics.Heading(Font);
+        choices.Controls.Add(_monitorSingle);
+        choices.Controls.Add(OptionNote("La sessione sta su uno schermo: quello principale, o quello della finestra."));
+        choices.Controls.Add(_monitorAll);
+        choices.Controls.Add(OptionNote("A schermo intero il desktop remoto occupa tutti gli schermi, come un unico grande desktop."));
+        choices.Controls.Add(_monitorSelected);
+        choices.Controls.Add(OptionNote("Solo gli schermi spuntati qui sotto (o cliccati nel disegno)."));
+        choices.Controls.Add(_monitorList);
+        monitors.Controls.Add(choices);
+        monitors.Controls.Add(Note("Per allargare subito anche la finestra del programma su tutti gli schermi usa il pulsante «Schermi» in alto a destra nella finestra principale. Con «Apri con mstsc» e nei file .rdp valgono «use multimon» e «selectedmonitors».", 380));
+        _right.Controls.Add(_cardScreens = Card("Schermi", monitors, accent: true));
+
+        var picture = Fields();
+        Field(picture, "Risoluzione", Flow(_fit, _fixed, _width, new Label { Text = "×", AutoSize = true, Margin = new Padding(0, 6, 0, 0) }, _height));
+        Field(picture, "", Flow(_inheritResolution, Help("Se la cartella ha una risoluzione impostata («Impostazioni della cartella…»), vale quella al posto di questa.")));
+        Field(picture, "Qualità", Flow(_quality, Help("Rete locale: 32 bit e tutti gli effetti. Connessione lenta: 16 bit, niente sfondo, animazioni e temi, compressione. Automatica: decide il client misurando la rete. «Tieni sveglia» manda un segnale ogni minuto per evitare le disconnessioni per inattività di router e firewall. Valgono anche per «Apri con mstsc» e i file .rdp.")));
+        Field(picture, "", _keepAlive);
+        _right.Controls.Add(Card("Immagine", picture));
+
+        var resources = Fields();
+        Field(resources, "Condividi", Flow(_clipboard, _drives));
+        Field(resources, "", Flow(_printers, _microphone));
+        Field(resources, "Audio", _audio);
+        _right.Controls.Add(Card("Risorse e audio", resources));
+
+        _grid.Controls.Add(_left, 0, 1);
+        _grid.Controls.Add(_right, 1, 1);
+
+        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true, MinimumSize = new Size(UiMetrics.DialogButtonWidth, 0) };
+        var cancel = new Button { Text = "Annulla", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(UiMetrics.DialogButtonWidth, 0) };
+        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Bottom, Padding = new Padding(0, 10, 0, 10) };
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(ok);
         AcceptButton = ok;
         CancelButton = cancel;
 
-        _scroll.Controls.Add(grid);
+        _scroll.Controls.Add(_grid);
+        _scroll.Resize += (_, _) => FitColumns();
         Controls.Add(_scroll);
         Controls.Add(buttons);
         _buttons = buttons;
@@ -264,8 +305,15 @@ public sealed class ConnectionDialog : TouchForm
         _monitorAll.Checked = mode == MonitorMode.All;
         _monitorSelected.Checked = mode == MonitorMode.Selected;
         foreach (var choice in BuildMonitorChoices(_screens, c))
-            _monitorList.Controls.Add(new CheckBox { Text = choice.Text, AutoSize = true, Checked = choice.Checked, Tag = choice, Name = "monitorBox" });
+        {
+            var box = new CheckBox { Text = choice.Text, AutoSize = true, Checked = choice.Checked, Tag = choice, Name = "monitorBox" };
+            box.CheckedChanged += (_, _) => UpdateMonitorFields();
+            _monitorList.Controls.Add(box);
+        }
+        _monitorSingle.CheckedChanged += (_, _) => UpdateMonitorFields();
+        _monitorAll.CheckedChanged += (_, _) => UpdateMonitorFields();
         _monitorSelected.CheckedChanged += (_, _) => UpdateMonitorFields();
+        _preview.ScreenClicked += OnPreviewClicked;
         UpdateMonitorFields();
     }
 
@@ -273,7 +321,214 @@ public sealed class ConnectionDialog : TouchForm
     {
         foreach (Control box in _monitorList.Controls)
             box.Enabled = _monitorSelected.Checked;
+        var used = UsedScreens();
+        _preview.SetUsed(used, clickable: _screens.Count > 1);
+        _monitorSummary.Text = MonitorSummary(_screens, used);
     }
+
+    /// <summary>Clic su uno schermo del disegno: passa a «Scegli quali schermi» e lo spunta o lo toglie.</summary>
+    private void OnPreviewClicked(int index)
+    {
+        var box = MonitorBoxes.FirstOrDefault(b => b.Tag is MonitorChoice { Connected: true } m && m.Index == index);
+        if (box is null)
+            return;
+        if (!_monitorSelected.Checked)
+        {
+            // Si parte da quello che si vede adesso nel disegno, poi si cambia lo schermo cliccato.
+            var used = UsedScreens();
+            foreach (var b in MonitorBoxes)
+                if (b.Tag is MonitorChoice { Connected: true } m)
+                    b.Checked = used.Contains(m.Index);
+            _monitorSelected.Checked = true;
+        }
+        box.Checked = !box.Checked;
+        UpdateMonitorFields();
+    }
+
+    /// <summary>Gli schermi (posizioni nell'elenco rilevato) che la sessione userebbe con le scelte di adesso.</summary>
+    internal IReadOnlySet<int> UsedScreens()
+    {
+        if (_screens.Count == 0)
+            return new HashSet<int>();
+        var probe = new RdpConnection
+        {
+            MonitorMode = _monitorSelected.Checked ? MonitorMode.Selected : _monitorAll.Checked ? MonitorMode.All : MonitorMode.Single,
+        };
+        if (probe.MonitorMode == MonitorMode.Selected)
+        {
+            var chosen = MonitorBoxes.Where(b => b.Checked && b.Tag is MonitorChoice { Connected: true }).Select(b => (MonitorChoice)b.Tag!).ToList();
+            if (chosen.Count == 0)
+                return new HashSet<int>();
+            probe.SelectedMonitors = chosen.Select(m => m.Index).ToArray();
+            probe.SelectedMonitorDevices = chosen.Select(m => m.Device).ToArray();
+        }
+        return MonitorSelection.Resolve(_screens, probe).Indexes.ToHashSet();
+    }
+
+    /// <summary>Frase sotto il disegno: quanti schermi usa la sessione e quanto è grande il desktop remoto.</summary>
+    internal static string MonitorSummary(IReadOnlyList<ScreenInfo> screens, IReadOnlySet<int> used)
+    {
+        if (screens.Count <= 1)
+            return "C'è un solo schermo collegato: la sessione usa quello. Collegando un secondo schermo potrai estenderla su entrambi.";
+        if (used.Count == 0)
+            return "Nessuno schermo scelto: spuntane almeno uno.";
+        var ordered = MonitorLayout.Ordered(screens);
+        string numbers = string.Join(" e ", used.Select(i => ordered.IndexOf(screens[i]) + 1).Order());
+        if (used.Count == 1)
+            return $"La sessione usa lo schermo {numbers}.";
+        var area = MonitorLayout.VirtualBounds(used.Select(i => screens[i]));
+        return $"A schermo intero la sessione si estende sugli schermi {numbers}: {area.Width}×{area.Height}.";
+    }
+
+    internal MonitorPreview Preview => _preview;
+    internal string MonitorSummaryText => _monitorSummary.Text;
+
+    // ---------- impaginazione ----------
+
+    private static FlowLayoutPanel Column() =>
+        new() { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = new Padding(0, 0, 12, 0) };
+
+    private static TableLayoutPanel Fields() =>
+        new() { ColumnCount = 2, AutoSize = true, Margin = Padding.Empty };
+
+    private static void Field(TableLayoutPanel table, string label, Control control)
+    {
+        table.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 7, 12, 3), ForeColor = SystemColors.GrayText, Name = "fieldLabel" });
+        table.Controls.Add(control);
+    }
+
+    /// <summary>
+    /// Riquadro di una sezione: fondo chiaro sul grigio del dialogo, bordo sottile, titolo in grassetto. Quello degli
+    /// schermi ha in più una striscia d'accento a sinistra, così si trova al primo sguardo.
+    /// </summary>
+    private FlowLayoutPanel Card(string title, Control body, bool accent = false)
+    {
+        var card = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = SystemColors.Window,
+            Padding = new Padding(accent ? 18 : 14, 10, 14, 12), Margin = new Padding(0, 0, 0, 12), Name = "card",
+        };
+        card.Controls.Add(new Label
+        {
+            Text = title, AutoSize = true, Font = new Font(Font.FontFamily, Font.Size * 1.2f, FontStyle.Bold), Margin = new Padding(0, 0, 0, 8),
+        });
+        card.Controls.Add(body);
+        card.Paint += (_, e) =>
+        {
+            var p = ThemeManager.Current;
+            using var pen = new Pen(p.Border);
+            e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
+            if (accent)
+            {
+                using var stripe = new SolidBrush(p.IsDark ? UiColors.ImmersiveAccent : p.Accent);
+                e.Graphics.FillRectangle(stripe, 1, 1, TouchUi.Px(card, 4), card.Height - 2);
+            }
+        };
+        card.Resize += (_, _) => card.Invalidate();
+        return card;
+    }
+
+    /// <summary>
+    /// Finestra stretta (schermo piccolo): le due colonne non ci stanno e diventano una, con «Schermi» subito dopo
+    /// «Connessione», così si vede ancora senza scorrere molto.
+    /// </summary>
+    private void FitColumns()
+    {
+        if (_wideWidth <= 0)
+            return;
+        bool narrow = _scroll.ClientSize.Width < _wideWidth;
+        if (narrow != _narrow)
+            SetNarrow(narrow);
+    }
+
+    internal bool IsNarrowLayout => _narrow;
+
+    private void SetNarrow(bool narrow)
+    {
+        RememberOrder();
+        _narrow = narrow;
+        SuspendLayout();
+        var leftCards = new List<Control>(_left.Controls.Cast<Control>());
+        var rightCards = new List<Control>(_right.Controls.Cast<Control>());
+        var all = leftCards.Concat(rightCards).ToList();
+        _left.Controls.Clear();
+        _right.Controls.Clear();
+        // Ordine fisso: a sinistra connessione, accesso, elenco; a destra schermi, immagine, risorse.
+        var left = all.Where(c => IsLeftCard(c)).OrderBy(LeftOrder).ToList();
+        var right = all.Where(c => !IsLeftCard(c)).OrderBy(RightOrder).ToList();
+        if (narrow)
+        {
+            var single = new List<Control> { _cardConnection, _cardScreens };
+            single.AddRange(left.Where(c => c != _cardConnection));
+            single.AddRange(right.Where(c => c != _cardScreens));
+            _left.Controls.AddRange(single.ToArray());
+        }
+        else
+        {
+            _left.Controls.AddRange(left.ToArray());
+            _right.Controls.AddRange(right.ToArray());
+        }
+        _right.Visible = !narrow;
+        _left.Margin = narrow ? Padding.Empty : new Padding(0, 0, 12, 0);
+        _headerNote.Text = narrow
+            ? "Connessione, schermi, accesso e immagine. Le modifiche valgono dalla prossima connessione."
+            : "Indirizzo e accesso a sinistra; schermi, immagine e risorse a destra. Le modifiche valgono dalla prossima connessione.";
+        EqualizeCards();
+        _headerNote.MaximumSize = new Size(narrow ? Math.Max(200, _left.GetPreferredSize(Size.Empty).Width - 8) : 560, 0);
+        ResumeLayout(true);
+    }
+
+    private readonly List<Control> _leftOrder = [];
+    private readonly List<Control> _rightOrder = [];
+
+    private bool IsLeftCard(Control c)
+    {
+        RememberOrder();
+        return _leftOrder.Contains(c);
+    }
+
+    private int LeftOrder(Control c) => _leftOrder.IndexOf(c);
+    private int RightOrder(Control c) => _rightOrder.IndexOf(c);
+
+    /// <summary>L'ordine di costruzione delle due colonne, letto una volta sola (prima di ogni spostamento).</summary>
+    private void RememberOrder()
+    {
+        if (_leftOrder.Count > 0)
+            return;
+        _leftOrder.AddRange(_left.Controls.Cast<Control>());
+        _rightOrder.AddRange(_right.Controls.Cast<Control>());
+    }
+
+    /// <summary>I riquadri della stessa colonna larghi uguale, così i bordi sono allineati.</summary>
+    private void EqualizeCards()
+    {
+        foreach (var column in new[] { _left, _right })
+        {
+            var cards = column.Controls.OfType<FlowLayoutPanel>().ToList();
+            // Prima le etichette a sinistra, larghe uguale in tutta la colonna: i campi partono dalla stessa riga verticale.
+            var labels = cards.SelectMany(c => c.Controls.OfType<TableLayoutPanel>()).SelectMany(t => t.Controls.OfType<Label>())
+                .Where(l => l.Name == "fieldLabel").ToList();
+            foreach (var l in labels)
+                l.MinimumSize = Size.Empty;
+            int labelWidth = labels.Select(l => l.GetPreferredSize(Size.Empty).Width).DefaultIfEmpty(0).Max();
+            foreach (var l in labels)
+                l.MinimumSize = new Size(labelWidth, 0);
+            // Poi i riquadri, larghi quanto il più largo.
+            foreach (var c in cards)
+                c.MinimumSize = Size.Empty;
+            column.PerformLayout();
+            int width = cards.Select(c => c.GetPreferredSize(Size.Empty).Width).DefaultIfEmpty(0).Max();
+            foreach (var c in cards)
+                c.MinimumSize = new Size(width, 0);
+        }
+    }
+
+    private static Label Note(string text, int width) =>
+        new() { Text = text, AutoSize = true, ForeColor = SystemColors.GrayText, MaximumSize = new Size(width, 0), Margin = new Padding(0, 2, 3, 6) };
+
+    /// <summary>Spiegazione sotto una delle tre scelte degli schermi, rientrata come il testo del pulsante.</summary>
+    private static Label OptionNote(string text) =>
+        new() { Text = text, AutoSize = true, ForeColor = SystemColors.GrayText, MaximumSize = new Size(360, 0), Margin = new Padding(20, 0, 3, 8) };
 
     internal RadioButton MonitorSingle => _monitorSingle;
     internal RadioButton MonitorAll => _monitorAll;

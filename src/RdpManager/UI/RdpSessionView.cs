@@ -21,6 +21,7 @@ public sealed class RdpSessionView : UserControl
     private readonly ToolStripButton _touchModeButton = new() { ToolTipText = "Come agisce il dito sulla sessione: passato al PC remoto, oppure fa da mouse (pressione lunga = clic destro, due dita = scorrimento)" };
     private readonly ToolStripButton _rightClickButton = new("Clic destro") { CheckOnClick = true, ToolTipText = "Il prossimo tocco sulla sessione vale come clic destro" };
     private readonly ToolStripDropDownButton _sendButton = new("Invia") { ToolTipText = "Comandi verso il PC remoto" };
+    private readonly ToolStripDropDownButton _screensButton = new("Schermi") { ToolTipText = "Estendi il programma e la sessione su tutti gli schermi, o scegli quali usare", Name = "sessionScreens" };
     private readonly Panel _host = new() { Dock = DockStyle.Fill, BackColor = UiColors.SessionBackdrop };
     private readonly Label _message = new()
     {
@@ -62,6 +63,10 @@ public sealed class RdpSessionView : UserControl
         _bar.Items.Add(new ToolStripSeparator());
         _bar.Items.Add(_reconnectButton);
         _bar.Items.Add(new ToolStripButton("Schermo intero", null, (_, _) => FullScreenRequested?.Invoke(this, EventArgs.Empty)) { ToolTipText = "Schermo intero (Ctrl+Alt+Invio)" });
+        // Subito dopo lo schermo intero: estendere su più schermi deve vedersi senza cercarlo nei menu.
+        _screensButton.DropDownItems.Add("(caricamento)");
+        _screensButton.DropDownOpening += (_, _) => ScreensMenuOpening?.Invoke(this, _screensButton.DropDownItems);
+        _bar.Items.Add(_screensButton);
         _bar.Items.Add(new ToolStripButton("Ctrl+Alt+Canc", null, (_, _) => SendCtrlAltDel()) { ToolTipText = "Invia Ctrl+Alt+Canc alla sessione" });
         _bar.Items.Add(new ToolStripButton("Esc", null, (_, _) => SendEscape()) { ToolTipText = "Invia il tasto Esc alla sessione" });
         _bar.Items.Add(new ToolStripButton("Win", null, (_, _) => SendWindowsKey()) { ToolTipText = "Invia il tasto Windows alla sessione" });
@@ -112,6 +117,17 @@ public sealed class RdpSessionView : UserControl
     }
 
     public RdpConnection Connection { get; }
+
+    /// <summary>Si apre il menu «Schermi» della barra: la finestra principale lo riempie (estendi, schermi della connessione).</summary>
+    public event EventHandler<ToolStripItemCollection>? ScreensMenuOpening;
+
+    internal ToolStripDropDownButton ScreensButton => _screensButton;
+
+    /// <summary>Vero se l'ultima connessione è partita con più schermi accettati dal controllo (UseMultimon).</summary>
+    internal bool MultimonActive { get; private set; }
+
+    /// <summary>Dopo il prossimo accesso riuscito la sessione va allo schermo intero del controllo (su tutti gli schermi scelti).</summary>
+    internal bool ControlFullScreenAfterLogin { get; set; }
 
     /// <summary>Si chiede di passare dal tocco «remoto» al dito che fa da mouse (e viceversa): la finestra salva la scelta per tutte le sessioni.</summary>
     public event EventHandler? TouchModeToggleRequested;
@@ -321,6 +337,11 @@ public sealed class RdpSessionView : UserControl
             _reconnectAttempts = 0;
             SetState(SessionState.Connected, "Connessa");
             _resizer.Request(); // la finestra può essere cambiata durante la connessione
+            if (ControlFullScreenAfterLogin)
+            {
+                ControlFullScreenAfterLogin = false;
+                BeginInvoke(EnterControlFullScreen);
+            }
         };
         _rdp.Disconnected += (_, reason) => OnDisconnected(reason);
         _rdp.AuthenticationWarningDisplayed += (_, _) =>
@@ -782,6 +803,7 @@ public sealed class RdpSessionView : UserControl
     private void ConfigureMonitors(object ocx, RdpConnection c)
     {
         MonitorFallbackNote = null;
+        MultimonActive = false;
         var resolution = Screens.Resolve(c);
         if (!resolution.UseMultimon)
             return;
@@ -800,6 +822,7 @@ public sealed class RdpSessionView : UserControl
             MonitorFallbackNote = "Il controllo di Desktop remoto non supporta più schermi: la sessione usa uno schermo solo. Per più schermi usa «Apri con mstsc».";
             return;
         }
+        MultimonActive = true;
         if (resolution.Indexes.Count >= Screens.All().Count)
             return;
         try

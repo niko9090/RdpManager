@@ -473,6 +473,53 @@ public sealed class ScreenshotTests : IDisposable
     /// Finestre principali nei due temi, per confrontare l'aspetto prima e dopo una revisione grafica: finestra vuota,
     /// finestra con sessioni, impostazioni, modifica connessione, scorciatoie e profili di credenziali.
     /// </summary>
+    /// <summary>
+    /// Finestra della connessione (dalla 1.20) nei due temi, con due schermi inventati affiancati: riquadri, disegno
+    /// degli schermi e le tre scelte. Uso: $env:RDPMANAGER_SCREENSHOTS = "C:\cartella"; filtro "~ConnectionDialogScreens".
+    /// </summary>
+    [ScreenshotFact]
+    public void SaveScreenshotsOfTheConnectionDialogScreens()
+    {
+        var outDir = Environment.GetEnvironmentVariable(FolderVariable)!;
+        Directory.CreateDirectory(outDir);
+        Application.EnableVisualStyles();
+        ScreenInfo[] two =
+        [
+            new(@"\\.\DISPLAY1", new Rectangle(0, 0, 1920, 1080), new Rectangle(0, 0, 1920, 1040), true),
+            new(@"\\.\DISPLAY2", new Rectangle(1920, 0, 2560, 1440), new Rectangle(1920, 0, 2560, 1400), false),
+        ];
+        Exception? failure = null;
+        var thread = StaTestRunner.Create(() =>
+        {
+            try
+            {
+                foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
+                {
+                    ThemeManager.SetTheme(theme);
+                    string t = theme == AppTheme.Light ? "chiaro" : "scuro";
+                    foreach (var mode in new[] { MonitorMode.Single, MonitorMode.All })
+                    {
+                        var c = new RdpConnection { Name = "Magazzino", Host = "magazzino.invalid", Username = "admin", Group = "Clienti/Rossi", MonitorMode = mode };
+                        using var edit = new ConnectionDialog(c, ["Clienti/Rossi"], "Modifica: Magazzino", screens: two)
+                            { StartPosition = FormStartPosition.Manual, Location = new Point(20, 10) };
+                        ThemeManager.Apply(edit);
+                        edit.Show();
+                        Pump(400);
+                        Save(edit, Path.Combine(outDir, $"connessione-{(mode == MonitorMode.All ? "estesa" : "uno-schermo")}-{t}.png"));
+                        edit.Close();
+                    }
+                }
+                ThemeManager.SetTheme(AppTheme.Light);
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(StaTestRunner.LimitSeconds)));
+        if (failure is not null)
+            ExceptionDispatchInfo.Throw(failure);
+    }
+
     [ScreenshotFact]
     public void SaveScreenshotsOfTheMainWindowsInBothThemes()
     {
