@@ -4,14 +4,19 @@
         x:Class="RdpManager.Linux.Dialogs.ConnectionEditWindow"
         xmlns:d="using:RdpManager.Linux.Dialogs"
         x:DataType="vm:ConnectionEditViewModel"
-        Title="{Binding WindowTitle}" Width="620" Height="680" MinWidth="380" MinHeight="420" CanResize="True"
+        Title="{Binding WindowTitle}" Width="940" Height="720" MinWidth="380" MinHeight="420" CanResize="True"
+        Background="{DynamicResource AppSurfaceBrush}"
         WindowStartupLocation="CenterOwner">
 
   <Window.Styles>
     <StyleInclude Source="avares://RdpManager.Linux/Dialogs/DialogStyles.axaml" />
   </Window.Styles>
 
-  <!-- Stesse righe, nello stesso ordine e con le stesse etichette del dialogo di Windows (ConnectionDialog). -->
+  <!--
+    Le stesse righe e le stesse etichette del dialogo di Windows (ConnectionDialog), raccolte in sezioni con un titolo.
+    «Schermi» sta in alto: in cima alla colonna destra se la finestra è larga, seconda sezione se è stretta
+    (ConnectionEditLayout). I pulsanti OK e Annulla stanno fuori dal riquadro che scorre: si vedono sempre.
+  -->
   <DockPanel>
     <Border DockPanel.Dock="Bottom" Classes="bar" BorderThickness="0,1,0,0" Padding="20,12">
       <StackPanel Spacing="8">
@@ -23,183 +28,244 @@
       </StackPanel>
     </Border>
 
-    <ScrollViewer>
-      <StackPanel Spacing="6" Margin="20,12,20,20">
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Nome" />
-          <TextBox Grid.Column="1" Width="280" HorizontalAlignment="Left" Text="{Binding Name}" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Host" />
-          <TextBox Grid.Column="1" Width="280" HorizontalAlignment="Left" Text="{Binding Host}" Watermark="nome-pc, indirizzo IP o nome:porta" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Porta" />
-          <TextBox Grid.Column="1" Text="{Binding Port}" Width="90" HorizontalAlignment="Left" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Credenziali" />
-          <WrapPanel Grid.Column="1" Orientation="Horizontal">
-            <ComboBox Width="280" ItemsSource="{Binding Profiles}" SelectedItem="{Binding Profile}" />
-            <Button Classes="help">
-              <Button.Flyout>
-                <Flyout><TextBlock Classes="helpText" Text="«Proprie» usa utente, dominio e password qui sotto. Un profilo (menu Connessioni › Profili di credenziali) li prende da lì: cambiando il profilo cambiano tutte le connessioni che lo usano." /></Flyout>
-              </Button.Flyout>
-            </Button>
-          </WrapPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Utente" />
-          <TextBox Grid.Column="1" Width="280" HorizontalAlignment="Left" Text="{Binding Username}" IsEnabled="{Binding OwnCredentials}" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Dominio" />
-          <TextBox Grid.Column="1" Width="280" HorizontalAlignment="Left" Text="{Binding Domain}" IsEnabled="{Binding OwnCredentials}" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Password" />
-          <WrapPanel Grid.Column="1" Orientation="Horizontal" ItemSpacing="8">
-            <TextBox Width="280" Text="{Binding Password}" PasswordChar="●" RevealPassword="{Binding ShowPassword}"
-                     Watermark="{Binding PasswordHint}" IsEnabled="{Binding OwnCredentials}" />
-            <CheckBox Content="Mostra" IsChecked="{Binding ShowPassword}" IsEnabled="{Binding OwnCredentials}" />
-          </WrapPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Grid.Column="1" Classes="note" MaxWidth="300" Margin="0" Text="Facoltativa. Viene salvata cifrata, solo per il tuo utente." />
-        </Grid>
-        <Grid ColumnDefinitions="160,*" IsVisible="{Binding PasswordWarning, Converter={x:Static ObjectConverters.IsNotNull}}">
-          <TextBlock Grid.Column="1" Classes="error" Text="{Binding PasswordWarning}" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Gateway" />
-          <WrapPanel Grid.Column="1" Orientation="Horizontal">
-            <CheckBox Content="Passa da un Remote Desktop Gateway" IsChecked="{Binding UseGateway}" />
-            <Button Classes="help">
-              <Button.Flyout>
-                <Flyout><TextBlock Classes="helpText" Text="Remote Desktop Gateway (RD Gateway): il PC remoto si raggiunge attraverso questo server, di solito da fuori dall'ufficio. Si salva anche nei file .rdp esportati." /></Flyout>
-              </Button.Flyout>
-            </Button>
-          </WrapPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBox Grid.Column="1" Width="280" HorizontalAlignment="Left" Text="{Binding GatewayHost}" IsEnabled="{Binding UseGateway}"
-                   Watermark="gateway.azienda.it (o host:porta)" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Credenziali gateway" />
-          <ComboBox Grid.Column="1" Width="280" HorizontalAlignment="Left" ItemsSource="{Binding GatewayProfiles}" SelectedItem="{Binding GatewayProfile}"
-                    IsEnabled="{Binding UseGateway}" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Cartella" />
-          <AutoCompleteBox Grid.Column="1" Width="280" HorizontalAlignment="Left" Text="{Binding Group}" ItemsSource="{Binding Groups}" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Risoluzione" />
-          <WrapPanel Grid.Column="1" Orientation="Horizontal" ItemSpacing="12">
-            <RadioButton GroupName="risoluzione" Content="Adatta alla finestra" IsChecked="{Binding FitResolution}" />
-            <RadioButton GroupName="risoluzione" Content="Fissa:" IsChecked="{Binding FixedResolution}" />
-            <TextBox Width="90" Text="{Binding DesktopWidth}" IsEnabled="{Binding FixedResolution}" />
-            <TextBlock Text="×" VerticalAlignment="Center" />
-            <TextBox Width="90" Text="{Binding DesktopHeight}" IsEnabled="{Binding FixedResolution}" />
-          </WrapPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <WrapPanel Grid.Column="1" Orientation="Horizontal">
-            <CheckBox Content="Usa la risoluzione della cartella" IsChecked="{Binding InheritFolderResolution}" />
-            <Button Classes="help">
-              <Button.Flyout>
-                <Flyout><TextBlock Classes="helpText" Text="Se la cartella ha una risoluzione impostata («Impostazioni della cartella…»), vale quella al posto di questa." /></Flyout>
-              </Button.Flyout>
-            </Button>
-          </WrapPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Risorse" />
-          <WrapPanel Grid.Column="1" Orientation="Horizontal">
-            <CheckBox Content="Condividi appunti" IsChecked="{Binding RedirectClipboard}" Margin="0,0,12,0" />
-            <CheckBox Content="Condividi unità locali" IsChecked="{Binding RedirectDrives}" Margin="0,0,12,0" />
-            <CheckBox Content="Stampanti" IsChecked="{Binding RedirectPrinters}" Margin="0,0,12,0" />
-            <CheckBox Content="Microfono" IsChecked="{Binding RedirectMicrophone}" />
-          </WrapPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Audio" />
-          <ComboBox Grid.Column="1" Width="200" HorizontalAlignment="Left" ItemsSource="{Binding AudioChoices}" SelectedItem="{Binding Audio}" />
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Qualità" />
-          <WrapPanel Grid.Column="1" Orientation="Horizontal">
-            <ComboBox Width="260" ItemsSource="{Binding QualityChoices}" SelectedItem="{Binding Quality}" Margin="0,0,12,0" />
-            <CheckBox Content="Tieni sveglia la sessione" IsChecked="{Binding KeepAlive}" />
-            <Button Classes="help">
-              <Button.Flyout>
-                <Flyout><TextBlock Classes="helpText" Text="Rete locale: 32 bit e tutti gli effetti. Connessione lenta: 16 bit, niente sfondo, animazioni e temi, compressione. Automatica: decide il client misurando la rete. «Tieni sveglia» manda un segnale ogni minuto per evitare le disconnessioni per inattività di router e firewall." /></Flyout>
-              </Button.Flyout>
-            </Button>
-          </WrapPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Schermi" />
-          <StackPanel Grid.Column="1" Spacing="4">
-            <WrapPanel Orientation="Horizontal" ItemSpacing="12">
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <Grid x:Name="Columns" ColumnDefinitions="*,16,*" Margin="16,14,16,4">
+        <StackPanel x:Name="LeftColumn" Grid.Column="0">
+
+          <!-- ===== Connessione ===== -->
+          <Border Name="SecConnessione" Classes="section">
+            <StackPanel Spacing="6">
+              <TextBlock Classes="sectionTitle" Text="Connessione" />
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Nome" />
+                <TextBox Grid.Column="1" Text="{Binding Name}" Watermark="come appare nell'elenco" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Host" />
+                <TextBox Grid.Column="1" Text="{Binding Host}" Watermark="nome-pc, indirizzo IP o nome:porta" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Porta" />
+                <TextBox Grid.Column="1" Text="{Binding Port}" Width="90" HorizontalAlignment="Left" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Cartella" />
+                <AutoCompleteBox Grid.Column="1" Text="{Binding Group}" ItemsSource="{Binding Groups}" Watermark="nessuna (in cima all'elenco)" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <!-- ===== Accesso ===== -->
+          <Border Name="SecAccesso" Classes="section">
+            <StackPanel Spacing="6">
+              <TextBlock Classes="sectionTitle" Text="Accesso" />
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Credenziali" />
+                <Grid Grid.Column="1" ColumnDefinitions="*,Auto">
+                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Profiles}" SelectedItem="{Binding Profile}" />
+                  <Button Grid.Column="1" Classes="help">
+                    <Button.Flyout>
+                      <Flyout><TextBlock Classes="helpText" Text="«Proprie» usa utente, dominio e password qui sotto. Un profilo (menu Connessioni › Profili di credenziali) li prende da lì: cambiando il profilo cambiano tutte le connessioni che lo usano." /></Flyout>
+                    </Button.Flyout>
+                  </Button>
+                </Grid>
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Utente" />
+                <TextBox Grid.Column="1" Text="{Binding Username}" IsEnabled="{Binding OwnCredentials}" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Dominio" />
+                <TextBox Grid.Column="1" Text="{Binding Domain}" IsEnabled="{Binding OwnCredentials}" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Password" />
+                <Grid Grid.Column="1" ColumnDefinitions="*,Auto">
+                  <TextBox Text="{Binding Password}" PasswordChar="●" RevealPassword="{Binding ShowPassword}"
+                           Watermark="{Binding PasswordHint}" IsEnabled="{Binding OwnCredentials}" />
+                  <CheckBox Grid.Column="1" Content="Mostra" Margin="8,0,0,0" IsChecked="{Binding ShowPassword}" IsEnabled="{Binding OwnCredentials}" />
+                </Grid>
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Grid.Column="1" Classes="note" Margin="0" Text="Facoltativa. Viene salvata cifrata, solo per il tuo utente." />
+              </Grid>
+              <Grid ColumnDefinitions="110,*" IsVisible="{Binding PasswordWarning, Converter={x:Static ObjectConverters.IsNotNull}}">
+                <TextBlock Grid.Column="1" Classes="error" Text="{Binding PasswordWarning}" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <!-- ===== Gateway ===== -->
+          <Border Name="SecGateway" Classes="section">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Classes="sectionTitle" Text="Gateway" />
+                <Button Grid.Column="1" Classes="help">
+                  <Button.Flyout>
+                    <Flyout><TextBlock Classes="helpText" Text="Remote Desktop Gateway (RD Gateway): il PC remoto si raggiunge attraverso questo server, di solito da fuori dall'ufficio. Si salva anche nei file .rdp esportati." /></Flyout>
+                  </Button.Flyout>
+                </Button>
+              </Grid>
+              <CheckBox Content="Passa da un Remote Desktop Gateway" IsChecked="{Binding UseGateway}" />
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Server" />
+                <TextBox Grid.Column="1" Text="{Binding GatewayHost}" IsEnabled="{Binding UseGateway}"
+                         Watermark="gateway.azienda.it (o host:porta)" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Credenziali gateway" />
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding GatewayProfiles}" SelectedItem="{Binding GatewayProfile}"
+                          IsEnabled="{Binding UseGateway}" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <!-- ===== Elenco e accensione ===== -->
+          <Border Name="SecElenco" Classes="section">
+            <StackPanel Spacing="6">
+              <TextBlock Classes="sectionTitle" Text="Elenco" />
+              <CheckBox Content="Preferita ★" IsChecked="{Binding IsFavorite}" />
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Etichetta" />
+                <TextBox Grid.Column="1" Width="110" HorizontalAlignment="Left" Text="{Binding Label}" MaxLength="12" Watermark="es. PROD" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Colore" />
+                <WrapPanel Grid.Column="1" Orientation="Horizontal" ItemSpacing="8" LineSpacing="4">
+                  <Border Width="24" Height="24" BorderThickness="1" VerticalAlignment="Center"
+                          BorderBrush="{DynamicResource AppBorderBrush}"
+                          Background="{Binding ColorPreview, Converter={x:Static d:HexBrushConverter.Instance}}" />
+                  <TextBox Width="110" Text="{Binding Color}" Watermark="#RRGGBB" />
+                  <Button Content="Nessuno" Command="{Binding ClearColorCommand}" />
+                </WrapPanel>
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="MAC" />
+                <Grid Grid.Column="1" ColumnDefinitions="Auto,Auto,*">
+                  <TextBox Width="160" Text="{Binding MacAddress}" Watermark="AA:BB:CC:DD:EE:FF" />
+                  <Button Grid.Column="1" Classes="help">
+                    <Button.Flyout>
+                      <Flyout><TextBlock Classes="helpText" Text="Indirizzo della scheda di rete del PC remoto, per accenderlo con Wake-on-LAN (menu Connessioni › Accendi). Il PC deve avere il Wake-on-LAN attivo ed essere nella stessa rete." /></Flyout>
+                    </Button.Flyout>
+                  </Button>
+                </Grid>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <StackPanel x:Name="RightColumn" Grid.Column="2">
+
+          <!-- ===== Schermi (in evidenza) ===== -->
+          <Border Name="SecSchermi" Classes="section highlight">
+            <StackPanel Spacing="4">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Classes="sectionTitle" Text="Schermi" />
+                <Button Grid.Column="1" Classes="help">
+                  <Button.Flyout>
+                    <Flyout><TextBlock Classes="helpText" Text="Un solo schermo: la sessione sta in una scheda o finestra. Tutti gli schermi, o quelli che scegli: la sessione va a schermo intero in una finestra separata e occupa quegli schermi come un unico desktop. Se uno schermo scelto non è più collegato si usano gli altri, o tutti se non ne resta nessuno. Anche il menu Schermi, in alto nella finestra principale, cambia questa scelta." /></Flyout>
+                  </Button.Flyout>
+                </Button>
+              </Grid>
+              <TextBlock Classes="note" Text="{Binding ScreensSummary}" />
               <RadioButton GroupName="schermi" Content="Un solo schermo" IsChecked="{Binding SingleScreen}" />
-              <RadioButton GroupName="schermi" Content="Tutti gli schermi" IsChecked="{Binding AllScreens}" />
+              <TextBlock Classes="optionNote" Text="La sessione sta nella scheda e segue la finestra: se allarghi la finestra su più schermi (menu Schermi › Estendi su tutti gli schermi), si allarga con lei." />
+              <RadioButton GroupName="schermi" Content="Estendi su tutti gli schermi" IsChecked="{Binding AllScreens}" />
+              <TextBlock Classes="optionNote" Text="FreeRDP apre la sessione a schermo intero in una finestra sua, che copre tutti gli schermi come un unico desktop (non sta nella scheda)." />
               <RadioButton GroupName="schermi" Content="Scegli quali schermi" IsChecked="{Binding ChosenScreens}" />
-              <Button Classes="help">
-                <Button.Flyout>
-                  <Flyout><TextBlock Classes="helpText" Text="Un solo schermo: la sessione sta in una scheda o finestra. Tutti gli schermi, o quelli che scegli: la sessione va a schermo intero in una finestra separata e occupa quegli schermi come un unico desktop. Se uno schermo scelto non è più collegato si usano gli altri, o tutti se non ne resta nessuno." /></Flyout>
-                </Button.Flyout>
-              </Button>
-            </WrapPanel>
-            <ItemsControl ItemsSource="{Binding Screens}" IsVisible="{Binding ChosenScreens}" Margin="20,0,0,0">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:ScreenChoice">
-                  <CheckBox Content="{Binding Text}" IsChecked="{Binding IsChecked}" />
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <TextBlock Classes="helpText" Text="{Binding ScreensNote}" IsVisible="{Binding ChosenScreens}" />
-          </StackPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Riconnessione" />
-          <WrapPanel Grid.Column="1" Orientation="Horizontal">
-            <CheckBox Content="Riconnetti da sola, al massimo" IsChecked="{Binding AutoReconnect}" />
-            <TextBox Width="60" Text="{Binding AutoReconnectMaxAttempts}" IsEnabled="{Binding AutoReconnect}" Margin="4,0,6,0" />
-            <TextBlock Text="volte" VerticalAlignment="Center" />
-            <Button Classes="help">
-              <Button.Flyout>
-                <Flyout><TextBlock Classes="helpText" Text="Dopo una disconnessione non voluta (rete, server riavviato) l'app ritenta con attese crescenti: 2, 4, 8, 16, 30 secondi. Non ritenta se hai chiuso tu la sessione o se le credenziali sono sbagliate." /></Flyout>
-              </Button.Flyout>
-            </Button>
-          </WrapPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="Elenco" />
-          <WrapPanel Grid.Column="1" Orientation="Horizontal">
-            <CheckBox Content="Preferita ★" IsChecked="{Binding IsFavorite}" Margin="0,0,12,0" />
-            <TextBlock Text="Etichetta" VerticalAlignment="Center" Margin="0,0,6,0" />
-            <TextBox Width="90" Text="{Binding Label}" MaxLength="12" Watermark="es. PROD" />
-            <Border Width="24" Height="24" Margin="8,0" BorderThickness="1" VerticalAlignment="Center"
-                    BorderBrush="{DynamicResource AppBorderBrush}"
-                    Background="{Binding ColorPreview, Converter={x:Static d:HexBrushConverter.Instance}}" />
-            <TextBox Width="110" Text="{Binding Color}" Watermark="#RRGGBB" />
-            <Button Content="Nessuno" Command="{Binding ClearColorCommand}" Margin="8,0,0,0" />
-          </WrapPanel>
-        </Grid>
-        <Grid ColumnDefinitions="160,*">
-          <TextBlock Classes="rowLabel" Text="MAC" />
-          <WrapPanel Grid.Column="1" Orientation="Horizontal">
-            <TextBox Width="160" Text="{Binding MacAddress}" Watermark="AA:BB:CC:DD:EE:FF" />
-            <Button Classes="help">
-              <Button.Flyout>
-                <Flyout><TextBlock Classes="helpText" Text="Indirizzo della scheda di rete del PC remoto, per accenderlo con Wake-on-LAN (menu Connessioni › Accendi). Il PC deve avere il Wake-on-LAN attivo ed essere nella stessa rete." /></Flyout>
-              </Button.Flyout>
-            </Button>
-          </WrapPanel>
-        </Grid>
-      </StackPanel>
+              <TextBlock Classes="optionNote" Text="Come sopra, ma solo sugli schermi che spunti qui sotto." />
+              <ItemsControl ItemsSource="{Binding Screens}" IsVisible="{Binding ChosenScreens}" Margin="28,0,0,0">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ScreenChoice">
+                    <CheckBox Content="{Binding Text}" IsChecked="{Binding IsChecked}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <TextBlock Classes="optionNote" Text="{Binding ScreensNote}" IsVisible="{Binding ChosenScreens}" />
+            </StackPanel>
+          </Border>
+
+          <!-- ===== Immagine ===== -->
+          <Border Name="SecImmagine" Classes="section">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Classes="sectionTitle" Text="Immagine" />
+                <Button Grid.Column="1" Classes="help">
+                  <Button.Flyout>
+                    <Flyout><TextBlock Classes="helpText" Text="Rete locale: 32 bit e tutti gli effetti. Connessione lenta: 16 bit, niente sfondo, animazioni e temi, compressione. Automatica: decide il client misurando la rete. «Tieni sveglia» manda un segnale ogni minuto per evitare le disconnessioni per inattività di router e firewall." /></Flyout>
+                  </Button.Flyout>
+                </Button>
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Risoluzione" />
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <RadioButton GroupName="risoluzione" Content="Adatta alla finestra" IsChecked="{Binding FitResolution}" />
+                  <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
+                    <RadioButton GroupName="risoluzione" Content="Fissa:" IsChecked="{Binding FixedResolution}" />
+                    <TextBox Width="80" Text="{Binding DesktopWidth}" IsEnabled="{Binding FixedResolution}" />
+                    <TextBlock Text="×" VerticalAlignment="Center" />
+                    <TextBox Width="80" Text="{Binding DesktopHeight}" IsEnabled="{Binding FixedResolution}" />
+                  </WrapPanel>
+                </StackPanel>
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <Grid Grid.Column="1" ColumnDefinitions="Auto,Auto,*">
+                  <CheckBox Content="Usa la risoluzione della cartella" IsChecked="{Binding InheritFolderResolution}" />
+                  <Button Grid.Column="1" Classes="help">
+                    <Button.Flyout>
+                      <Flyout><TextBlock Classes="helpText" Text="Se la cartella ha una risoluzione impostata («Impostazioni della cartella…»), vale quella al posto di questa." /></Flyout>
+                    </Button.Flyout>
+                  </Button>
+                </Grid>
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Qualità" />
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding QualityChoices}" SelectedItem="{Binding Quality}" />
+              </Grid>
+              <Grid ColumnDefinitions="110,*">
+                <CheckBox Grid.Column="1" Content="Tieni sveglia la sessione" IsChecked="{Binding KeepAlive}" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <!-- ===== Risorse ===== -->
+          <Border Name="SecRisorse" Classes="section">
+            <StackPanel Spacing="6">
+              <TextBlock Classes="sectionTitle" Text="Risorse" />
+              <TextBlock Classes="note" Margin="0" Text="Cosa di questo PC può usare il PC remoto." />
+              <WrapPanel Orientation="Horizontal" ItemSpacing="14" LineSpacing="2">
+                <CheckBox Content="Condividi appunti" IsChecked="{Binding RedirectClipboard}" />
+                <CheckBox Content="Condividi unità locali" IsChecked="{Binding RedirectDrives}" />
+                <CheckBox Content="Stampanti" IsChecked="{Binding RedirectPrinters}" />
+                <CheckBox Content="Microfono" IsChecked="{Binding RedirectMicrophone}" />
+              </WrapPanel>
+              <Grid ColumnDefinitions="110,*">
+                <TextBlock Classes="rowLabel" Text="Audio" />
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding AudioChoices}" SelectedItem="{Binding Audio}" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <!-- ===== Riconnessione ===== -->
+          <Border Name="SecRiconnessione" Classes="section">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Classes="sectionTitle" Text="Riconnessione" />
+                <Button Grid.Column="1" Classes="help">
+                  <Button.Flyout>
+                    <Flyout><TextBlock Classes="helpText" Text="Dopo una disconnessione non voluta (rete, server riavviato) l'app ritenta con attese crescenti: 2, 4, 8, 16, 30 secondi. Non ritenta se hai chiuso tu la sessione o se le credenziali sono sbagliate." /></Flyout>
+                  </Button.Flyout>
+                </Button>
+              </Grid>
+              <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
+                <CheckBox Content="Riconnetti da sola, al massimo" IsChecked="{Binding AutoReconnect}" />
+                <TextBox Width="60" Text="{Binding AutoReconnectMaxAttempts}" IsEnabled="{Binding AutoReconnect}" />
+                <TextBlock Text="volte" VerticalAlignment="Center" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Grid>
     </ScrollViewer>
   </DockPanel>
 </Window>

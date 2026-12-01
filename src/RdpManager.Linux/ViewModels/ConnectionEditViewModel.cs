@@ -154,7 +154,7 @@ public sealed class ConnectionEditViewModel : ViewModelBase
         set { if (value) MonitorMode = MonitorMode.Single; }
     }
 
-    /// <summary>Opzione «Tutti gli schermi».</summary>
+    /// <summary>Opzione «Estendi su tutti gli schermi» (FreeRDP con /multimon, in una finestra sua).</summary>
     public bool AllScreens
     {
         get => _monitorMode == MonitorMode.All;
@@ -173,8 +173,22 @@ public sealed class ConnectionEditViewModel : ViewModelBase
 
     /// <summary>Nota sotto l'elenco quando non si vede nessuno schermo, null altrimenti.</summary>
     public string? ScreensNote => Screens.Count == 0
-        ? "Gli schermi non sono stati rilevati: scegli «Un solo schermo» o «Tutti gli schermi»."
+        ? "Gli schermi non sono stati rilevati: scegli «Un solo schermo» o «Estendi su tutti gli schermi»."
         : null;
+
+    /// <summary>Riga in cima alla sezione «Schermi»: quanti schermi sono collegati ora, e quali.</summary>
+    public string ScreensSummary => DescribeScreens(ScreenProvider.All());
+
+    /// <summary>«Rilevati 2 schermi: DP-1 (principale), HDMI-1.», «Rilevato un solo schermo: …» o la nota senza schermi.</summary>
+    public static string DescribeScreens(IReadOnlyList<ScreenInfo> screens)
+    {
+        if (screens.Count == 0)
+            return "Gli schermi collegati non sono stati rilevati.";
+        var names = string.Join(", ", screens.Select(s => s.DeviceName + (s.Primary && screens.Count > 1 ? " (principale)" : "")));
+        return screens.Count == 1
+            ? $"Rilevato un solo schermo: {names} ({screens[0].Bounds.Width}×{screens[0].Bounds.Height})."
+            : $"Rilevati {screens.Count} schermi: {names}.";
+    }
 
     private List<ScreenChoice> BuildScreens(RdpConnection connection)
     {
@@ -338,7 +352,7 @@ public sealed class ConnectionEditViewModel : ViewModelBase
                 || !int.TryParse(DesktopHeight.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out height) || height < 200))
             return Fail("Larghezza e altezza devono essere numeri (almeno 320 x 200).");
         if (MonitorMode == MonitorMode.Selected && !Screens.Any(s => s.IsChecked))
-            return Fail("Spunta almeno uno schermo, oppure scegli «Un solo schermo» o «Tutti gli schermi».");
+            return Fail("Spunta almeno uno schermo, oppure scegli «Un solo schermo» o «Estendi su tutti gli schermi».");
         var mac = "";
         if (MacAddress.Trim().Length > 0 && !WakeOnLan.TryNormalizeMac(MacAddress, out mac))
             return Fail("L'indirizzo MAC non è valido (esempio: AA:BB:CC:DD:EE:FF).");
