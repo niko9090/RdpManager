@@ -92,10 +92,26 @@ public static class SyncMerge
         changed |= MergeList(local.CredentialProfiles, remote.CredentialProfiles, baseHashes,
             SyncFingerprints.Key, fp.Of, CopyProfile, p => p.Clone(), null);
 
+        // Lo stesso PC aggiunto su due PC dell'account con Id diversi (al primo collegamento, o da entrambe le parti dopo
+        // l'ultima sincronizzazione: per esempio con «Cerca PC in rete») non deve comparire due volte: si tiene quella
+        // locale, che prende gli accessi che le mancano. Prima valeva solo al primo collegamento e solo con lo stesso
+        // utente, così una copia con le credenziali e una senza diventavano due connessioni nell'elenco.
+        bool twinsFilled = false;
         changed |= MergeList(local.Connections, remote.Connections, baseHashes,
             SyncFingerprints.Key, fp.Of, CopyConnection, c => c.Clone(),
-            // Al primo collegamento due PC possono avere già la stessa destinazione con Id diversi: si tiene una sola.
-            firstLink ? r => local.Connections.Any(l => l.Id != r.Id && l.IsSameTarget(r, strictGateway: true)) : null);
+            r =>
+            {
+                if (baseHashes.ContainsKey(SyncFingerprints.Key(r)))
+                    return false; // già sincronizzata in passato: non è un'aggiunta nuova
+                var twin = local.Connections.FirstOrDefault(l => l.Id != r.Id
+                    && (firstLink || !baseHashes.ContainsKey(SyncFingerprints.Key(l)))
+                    && IsSamePc(l, r));
+                if (twin is null)
+                    return false;
+                twinsFilled |= FillMissingAccess(twin, r);
+                return true;
+            });
+        changed |= twinsFilled;
 
         changed |= MergeList(local.QuickTexts, remote.QuickTexts, baseHashes,
             SyncFingerprints.Key, fp.Of, CopyProperties, t => t.Clone(), null);
@@ -160,6 +176,43 @@ public static class SyncMerge
             copy.Id = fresh;
             remote.Connections[i] = copy;
         }
+    }
+
+    /// <summary>
+    /// Due connessioni dell'utente verso lo stesso PC: stesso host (senza maiuscole), porta e gateway, e accessi compatibili
+    /// (stesso utente, oppure una delle due senza credenziali). Utenti diversi sono due accessi voluti, non un doppione.
+    /// Le connessioni della cartella automatica della VPN le riconcilia <see cref="VpnFolder"/>.
+    /// </summary>
+    internal static bool IsSamePc(RdpConnection a, RdpConnection b)
+    {
+        if (a.AutoVpnDevice is not null || b.AutoVpnDevice is not null)
+            return false;
+        if (a.IsSameTarget(b, strictGateway: true))
+            return true;
+        if (!HasAccess(a) || !HasAccess(b))
+        {
+            var probe = b.Clone();
+            probe.Username = a.Username;
+            probe.Domain = a.Domain;
+            return a.IsSameTarget(probe, strictGateway: true);
+        }
+        return false;
+    }
+
+    private static bool HasAccess(RdpConnection c) =>
+        c.Username.Trim().Length > 0 || c.CredentialProfileId is not null || c.HasPassword;
+
+    /// <summary>La connessione tenuta prende utente, dominio, password e profilo del doppione se non ne ha di suoi.</summary>
+    private static bool FillMissingAccess(RdpConnection keep, RdpConnection from)
+    {
+        if (HasAccess(keep) || !HasAccess(from))
+            return false;
+        keep.Username = from.Username;
+        keep.Domain = from.Domain;
+        keep.Password = from.Password;
+        keep.ProtectedPassword = null;
+        keep.CredentialProfileId = from.CredentialProfileId;
+        return true;
     }
 
     private static bool MergeList<T>(List<T> local, List<T> remote, IReadOnlyDictionary<string, string> baseHashes,

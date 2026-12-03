@@ -131,6 +131,91 @@ public class SyncMergeTests
         Assert.Single(local.Connections);
     }
 
+    // Doppioni nella barra laterale (1.20.1): su un PC «laptop-asus» in una cartella senza credenziali, sull'altro lo
+    // stesso PC (stesso IP) nella radice con utente e password. Utenti diversi facevano sembrare due PC diversi.
+    [Fact]
+    public void Primo_collegamento_stesso_PC_con_e_senza_credenziali_resta_uno_solo_e_prende_gli_accessi()
+    {
+        var mine = new RdpConnection { Name = "laptop-asus", Host = "100.117.177.78", Group = "HOME" };
+        var theirs = new RdpConnection { Name = "laptop-asus", Host = "100.117.177.78 ", Username = "niko", Password = "Segreta-1!" };
+        var local = Doc(mine);
+
+        Assert.True(SyncMerge.MergeInto(local, Doc(theirs), new Dictionary<string, string>(), Fp));
+
+        var only = Assert.Single(local.Connections);
+        Assert.Same(mine, only);
+        Assert.Equal("HOME", only.Group);
+        Assert.Equal(("niko", "Segreta-1!"), (only.Username, only.Password));
+    }
+
+    [Fact]
+    public void Primo_collegamento_lo_stesso_PC_gia_con_credenziali_qui_non_si_raddoppia()
+    {
+        var mine = new RdpConnection { Name = "pc-fisso-casa", Host = "100.100.60.114", Username = "niko", Password = "p" };
+        var theirs = new RdpConnection { Name = "Pc-fisso", Host = "100.100.60.114", Group = "AUDIOSALES/HOME" };
+        var local = Doc(mine);
+
+        SyncMerge.MergeInto(local, Doc(theirs), new Dictionary<string, string>(), Fp);
+
+        Assert.Equal("niko", Assert.Single(local.Connections).Username);
+    }
+
+    [Fact]
+    public void Stesso_PC_aggiunto_su_entrambi_i_PC_dopo_l_ultima_sincronizzazione_resta_uno_solo()
+    {
+        var shared = Conn("x");
+        var baseHashes = Fp.Of(Doc(shared));
+        var mine = new RdpConnection { Name = "minipc-o2", Host = "100.103.210.127" };
+        var theirs = new RdpConnection { Name = "MiniPC-o2", Host = "100.103.210.127", Username = "niko" };
+        var local = Doc(shared.Clone(), mine);
+
+        SyncMerge.MergeInto(local, Doc(shared.Clone(), theirs), baseHashes, Fp);
+
+        Assert.Equal(2, local.Connections.Count);
+        Assert.Equal("niko", local.Connections.Single(c => c.Host == "100.103.210.127").Username);
+    }
+
+    [Fact]
+    public void Stesso_PC_con_due_utenti_diversi_sono_due_accessi_voluti()
+    {
+        var admin = new RdpConnection { Name = "srv admin", Host = "10.0.0.5", Username = "admin" };
+        var user = new RdpConnection { Name = "srv utente", Host = "10.0.0.5", Username = "mario" };
+        var local = Doc(admin);
+
+        SyncMerge.MergeInto(local, Doc(user), new Dictionary<string, string>(), Fp);
+
+        Assert.Equal(2, local.Connections.Count);
+    }
+
+    [Fact]
+    public void Connessione_gia_sincronizzata_dall_altro_PC_non_viene_scartata_come_doppione()
+    {
+        // La connessione del server era già sincronizzata (è nella base), qui è stata tolta e là modificata: torna come
+        // sempre (la modifica vince sulla cancellazione), anche se qui ce n'è una nuova verso lo stesso PC.
+        var known = new RdpConnection { Name = "noto", Host = "10.0.0.7" };
+        var baseHashes = Fp.Of(Doc(known));
+        var edited = known.Clone();
+        edited.Name = "noto (rinominato)";
+        var mineNew = new RdpConnection { Name = "nuova qui", Host = "10.0.0.7", Username = "u" };
+        var local = Doc(mineNew);
+
+        SyncMerge.MergeInto(local, Doc(edited), baseHashes, Fp);
+
+        Assert.Equal(["noto (rinominato)", "nuova qui"], local.Connections.Select(c => c.Name).Order());
+    }
+
+    [Fact]
+    public void La_cartella_della_VPN_non_viene_scambiata_per_un_doppione_di_una_connessione_dell_utente()
+    {
+        var mine = new RdpConnection { Name = "casa", Host = "10.66.0.9" };
+        var auto = new RdpConnection { Id = VpnFolder.StableId("pc"), Name = "pc", Host = "10.66.0.9", AutoVpnDevice = "pc", Group = VpnFolder.FolderName };
+        var local = Doc(mine);
+
+        SyncMerge.MergeInto(local, Doc(auto), new Dictionary<string, string>(), Fp);
+
+        Assert.Equal(2, local.Connections.Count);
+    }
+
     // k-119: «due PC diversi, salvati diversi, collegano allo stesso PC».
     [Fact]
     public void Primo_collegamento_stesso_Id_ma_PC_diverso_tiene_entrambe()
