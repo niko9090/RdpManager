@@ -16,7 +16,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="RdpManager" />
-    <InternalsVisibleTo Include="RdpManagerVpn" />
     <InternalsVisibleTo Include="RdpManager.Tests" />
   </ItemGroup>
 

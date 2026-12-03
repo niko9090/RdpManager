@@ -77,6 +77,25 @@ public sealed class ScControl : IVpnServiceControl
             throw new InvalidOperationException($"Avvio del servizio non riuscito (errore {Marshal.GetLastWin32Error()}).");
     });
 
+    public void Start(string serviceName, IReadOnlyList<string> args) => WithService(serviceName, ServiceStart, svc =>
+    {
+        var pointers = args.Select(Marshal.StringToHGlobalUni).ToArray();
+        var argv = Marshal.AllocHGlobal(IntPtr.Size * Math.Max(1, pointers.Length));
+        try
+        {
+            for (int i = 0; i < pointers.Length; i++)
+                Marshal.WriteIntPtr(argv, i * IntPtr.Size, pointers[i]);
+            if (!StartService(svc, pointers.Length, pointers.Length == 0 ? IntPtr.Zero : argv))
+                throw new InvalidOperationException($"Avvio del servizio non riuscito (errore {Marshal.GetLastWin32Error()})."); // 1056 = già avviato: gli argomenti non arriverebbero
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(argv);
+            foreach (var p in pointers)
+                Marshal.FreeHGlobal(p);
+        }
+    });
+
     public void Stop(string serviceName) => WithService(serviceName, ServiceStop, svc =>
     {
         if (!ControlService(svc, 1, out _) && Marshal.GetLastWin32Error() is not (1062 or 1061)) // già fermo / in transizione
@@ -157,6 +176,8 @@ public sealed class ScServiceManager : IServiceManager
 
     public void Start(string serviceName) => _control.Start(serviceName);
 
+    public void Start(string serviceName, IReadOnlyList<string> args) => _control.Start(serviceName, args);
+
     public void Stop(string serviceName) => _control.Stop(serviceName);
 
     public void Delete(string serviceName) => Require(Sc("delete", serviceName), "delete");
@@ -220,5 +241,35 @@ internal static class VpnFiles
         foreach (var sid in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
             security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid, null), FileSystemRights.FullControl, AccessControlType.Allow));
         info.SetAccessControl(security);
+    }
+
+    /// <summary>
+    /// Cartella di lavoro di un processo SYSTEM: se c'era (magari creata da un utente, o un collegamento) si toglie e si rifà
+    /// con permessi solo per SYSTEM e Administrators, proprietario Administrators. Dopo si controlla che sia proprio così.
+    /// </summary>
+    public static void RecreateAdminOnlyDirectory(string path)
+    {
+        if (Directory.Exists(path) || File.Exists(path))
+        {
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0 || (attrs & FileAttributes.Directory) == 0)
+                Directory.Delete(path); // collegamento: si toglie il collegamento, non quello a cui punta
+            else
+                Directory.Delete(path, recursive: true);
+        }
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        foreach (var sid in new[] { new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), admins })
+            security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        security.SetOwner(admins);
+        new DirectoryInfo(path).Create(security);
+        var info = new DirectoryInfo(path);
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new UnauthorizedAccessException("La cartella di lavoro è un collegamento: non la uso.");
+        var owner = info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (owner is null || !(owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || owner.IsWellKnown(WellKnownSidType.LocalSystemSid)))
+            throw new UnauthorizedAccessException("La cartella di lavoro non appartiene agli amministratori: non la uso.");
     }
 }

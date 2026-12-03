@@ -69,6 +69,12 @@ public sealed class VpnHelper(IServiceManager services, string programDataDirect
         Restrict(target);
 
         var name = WireGuardNtTunnel.ServiceName;
+        if (MarshmelloVpnInstall.IsInstalled(services))
+        {
+            File.Delete(target); // marshmelloVPN gestisce la VPN: il servizio integrato non si ricrea, la chiave non resta qui
+            AppLog.Default?.Info("VPN: marshmelloVPN è installata, il servizio integrato non si ricrea");
+            return WireGuardNtTunnel.ExitFailed;
+        }
         try
         {
             if (services.Exists(name))

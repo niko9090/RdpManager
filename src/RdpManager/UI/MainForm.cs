@@ -253,7 +253,11 @@ public sealed partial class MainForm : Form
 
         var tools = new ToolStripMenuItem("S&trumenti");
         tools.DropDownItems.Add(Item("Cerca &PC in rete…", Keys.None, (_, _) => ShowNetworkScan()));
-        tools.DropDownItems.Add(Item("&marshmelloVPN (WireGuard)…", Keys.None, (_, _) => ShowVpn()));
+        // VPN: finestra del tunnel integrato, «Apri marshmelloVPN» o «Installa marshmelloVPN…» secondo cosa c'è sul PC.
+        _miVpn = Item(VpnMenuText(Vpn.VpnMenuState.OldTunnel), Keys.None, (_, _) => OnVpnMenu());
+        tools.DropDownItems.Add(_miVpn);
+        tools.DropDownItems.Add(_miVpnState);
+        tools.DropDownOpening += (_, _) => UpdateVpnMenu();
         tools.DropDownItems.Add(Item("Account e &sincronizzazione…", Keys.None, (_, _) => ShowSyncAccount()));
         tools.DropDownItems.Add(Item("&Carica file di configurazione…", Keys.None,
             async (_, _) => { if (PickConfigFile(this) is { } file) await ImportConfigFileAsync(file, this); }));

@@ -502,63 +502,47 @@ acceso; per la scheda Tailscale serve Tailscale installato e connesso (e, per il
   Remote Desktop Gateway vero, testi rapidi digitati in un PC remoto, aggiornamento con un clic da una
   release vera (la verifica SHA256 è provata con un server finto).
 
-## Installer di marshmelloVPN (client VPN) per un PC cliente
+## marshmelloVPN (la VPN) è un programma a parte
 
-**marshmelloVPN** è la parte VPN da installare sul PC che deve ricevere il desktop remoto (servizio Windows con il tunnel
-WireGuard più icona nell'area di notifica). Funziona anche dove RdpManager non è installato. L'installer è **uno solo,
-uguale per tutti i PC e senza segreti dentro**: `dist\RdpManagerVPN-Setup.exe`. Si configura con il file `.rdpmconfig`
-preparato da chi gestisce il server (vedi «File di configurazione unico»).
+Dalla 1.21 la VPN per Windows è **marshmelloVPN**, un programma con repository e aggiornamenti suoi:
+**https://github.com/niko9090/marshmelloVPN** (installer `RdpManagerVPN-Setup.exe` nell'
+[ultima release](https://github.com/niko9090/marshmelloVPN/releases/latest), istruzioni, file `.rdpmconfig`, pacchetto per
+NAS Synology). Si aggiorna da sola e non si ferma più quando si aggiorna RdpManager. Le release di RdpManager non allegano
+più l'installer VPN: le note rimandano a quella pagina.
 
-**Dove si trova.** Nella pagina **Releases** di GitHub (https://github.com/niko9090/RdpManager/releases), tra i file
-della release: **`RdpManagerVPN-Setup.exe`** (il suo SHA256 è in `SHA256SUMS.txt`). `scripts/release.ps1` lo costruisce e lo
-allega a ogni release. Per costruirlo a mano serve Inno Setup 6:
+**PC che usavano la VPN integrata di RdpManager** (servizio `RdpManagerVpn`): passano a marshmelloVPN **da soli**, con lo
+stesso profilo e lo stesso indirizzo, senza domande:
 
-```powershell
-powershell -NoProfile -File build-vpn-client.ps1
-# risultato: dist\RdpManagerVPN-Setup.exe (generico)
-```
+1. all'avvio (e ogni 4 ore) RdpManager controlla: c'è il vecchio servizio, c'è la sua configurazione
+   (`%ProgramData%\RdpManager\vpn\RdpManager.conf`), marshmelloVPN non c'è e non c'è un tentativo fallito nelle ultime 24 ore
+   → avvia il vecchio servizio con `--migra` (`sc start RdpManagerVpn --migra`, permesso che gli utenti hanno già; se il servizio
+   era acceso prima lo ferma, perché Windows non passa argomenti a un servizio già avviato);
+2. il servizio, con esattamente `--migra`, lancia `RdpManager.exe --vpn-migra` come processo SYSTEM separato e continua a
+   tenere acceso il tunnel;
+3. `--vpn-migra` scarica `RdpManagerVPN-Setup.exe` e `SHA256SUMS.txt` **solo** da
+   `https://github.com/niko9090/marshmelloVPN/releases/latest/download/…` (indirizzi fissi nel programma, mai presi da argomenti)
+   in `%ProgramData%\RdpManager\vpn\migra` (cartella solo per SYSTEM e amministratori), controlla lo SHA256 e avvia
+   l'installer con `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /MIGRA=1`. L'installer importa il profilo, ferma il vecchio tunnel e
+   accende marshmelloVPN; se il server non risponde rimette tutto com'era. Registro: `%ProgramData%\RdpManager\vpn\migra\migra.log`;
+   esito di un tentativo non riuscito (si riprova dopo 24 ore): `%ProgramData%\RdpManager\vpn\migra-esito.txt`;
+4. dopo il passaggio RdpManager mette da parte `%APPDATA%\RdpManager\vpn.json` (diventa `vpn.json.migrato`), non crea né
+   accende più il tunnel integrato, avvia l'icona di marshmelloVPN e lo dice con una riga in basso.
 
-**Come si usa sul PC da raggiungere**
+Nella vecchia finestra **marshmelloVPN (WireGuard)** (che resta solo sui PC non ancora passati) il pulsante **«Passa a
+marshmelloVPN»** fa lo stesso subito, con una sola richiesta di amministratore.
 
-1. Scarica `RdpManagerVPN-Setup.exe` e mettigli **accanto il file `.rdpmconfig`** (ne basta uno nella stessa cartella).
-2. Doppio clic sull'installer e conferma l'autorizzazione di amministratore. Al termine compare il riepilogo
-   **«Fatto»** oppure **«Da completare»** con cosa manca, in italiano.
+**Menu Strumenti e Plancia:** con marshmelloVPN installata c'è **«Apri marshmelloVPN»** (avvia la sua icona) con lo stato
+letto dal suo `stato.txt` (collegata / non collegata); senza VPN c'è **«Scarica e installa marshmelloVPN…»**: RdpManager
+scarica installer e `SHA256SUMS.txt` dagli stessi indirizzi fissi in una cartella temporanea (barra di avanzamento e Annulla),
+controlla lo SHA256 (se non coincide cancella il file e non avvia niente), avvia l'installer con una sola richiesta di
+amministratore (`/SILENT /SUPPRESSMSGBOXES /NORESTART`) e alla fine apre l'icona di marshmelloVPN. Un `.rdpmconfig` con la sezione `vpn` caricato in RdpManager, se marshmelloVPN c'è, passa la parte VPN a
+`RdpManagerVpn.exe --configura <file>`; server e account li importa RdpManager.
 
-Altri due modi per dare il file:
+Su Linux non cambia niente: la VPN resta quella di RdpManager (NetworkManager o `wg-quick`).
 
-- parametro `/CONFIG="C:\percorso\file.rdpmconfig"` (anche con `/SILENT`);
-- niente file: al primo avvio l'icona chiede di sceglierlo; la voce di menu **«Carica file di configurazione…»** serve anche
-  dopo, per cambiare configurazione.
-
-Cosa fa con il file (stesso codice di RdpManager, in `RdpManager.Core`): controlla il file (se ci sono errori li elenca tutti
-e non cambia niente), **crea la chiave sul PC** (la privata resta qui: nello stato dell'utente cifrata, e in `vpn.conf` leggibile
-solo da SYSTEM e amministratori; al server va solo la pubblica), **registra il PC sul server** con il codice di registrazione o
-l'account del file (con il solo codice il PC si crea un account suo, `pc-<nome>`), scrive il profilo, avvia il servizio e accende il
-tunnel. Rilanciarlo con lo stesso file riusa chiave e indirizzo. Il file `.rdpmconfig` contiene segreti: l'installer non lo copia
-né lo cancella, cancellalo tu dopo l'uso.
-
-Installa in `Program Files\RdpManager VPN`, mette l'icona nell'avvio automatico di Windows (voce `RdpManagerVPN` in
-HKCU\...\Run) e la avvia. Dal menu dell'icona si disattivano l'avvio con Windows e la riconnessione automatica.
-**Associazione `.rdpmconfig`:** marshmelloVPN la prende solo se nessun altro programma l'ha già (se c'è RdpManager, resta a
-lui). **Disinstallazione** da *App installate*: ferma e rimuove servizio, avvio automatico, file, profilo e
-`%ProgramData%\RdpManagerVPN`.
-
-*Modalità vecchia (un installer per PC, con il profilo `.conf` dentro):*
-`build-vpn-client.ps1 -Profilo C:\profili\ufficio1.conf -Nome ufficio1` produce `dist\RdpManagerVPN-Setup-ufficio1.exe`, che
-contiene la chiave privata di quel PC e va consegnato solo a quel cliente (per provare c'è `tests\fixtures\vpn-esempio.conf`,
-chiavi finte).
-
-*Non provato:* installazione, servizio, accensione del tunnel, UAC, associazione dei file e disinstallazione su un PC vero
-(coperti solo la compilazione dell'installer e i test automatici di lettura/applicazione del file con server finto); il
-rilevamento del file accanto all'installer e `/CONFIG` (script Inno, mai eseguito).
-
-## marshmelloVPN su un NAS Synology
-
-Un NAS Synology (DSM 7, aarch64 o x86_64, senza modulo WireGuard e senza Docker) entra nella VPN come un PC, con lo stesso
-file `.rdpmconfig`: copia `server/nas-client` e il file sul NAS, poi via SSH
-`sudo sh installa-nas.sh --config ../RdpManager.rdpmconfig`. Il NAS crea le sue chiavi, si registra su rdpm-sync, accende
-il tunnel (wireguard-go + wg, binari statici inclusi) e lo tiene vivo come il servizio Windows; parte da solo all'accensione.
-Passi, firewall di DSM, Tailscale e disinstallazione: [`server/nas-client/LEGGIMI.md`](server/nas-client/LEGGIMI.md).
+*Non provato su un PC vero:* il passaggio completo (servizio avviato con `--migra`, processo SYSTEM, installer di marshmelloVPN,
+importazione); provati con prove automatiche (servizi, scaricamenti e installer finti) le condizioni, gli indirizzi fissi, il
+controllo SHA256, il segnale `--migra`, il vecchio profilo messo da parte e il vecchio servizio mai ricreato.
 
 ## Pubblicare a mano (cartella o eseguibile unico)
 
@@ -750,6 +734,7 @@ Per la VPN non c'è niente da compilare: chi gestisce il server prepara **un fil
 - **Windows**: doppio clic sul file (l'installer associa l'estensione, per utente, senza amministratore), oppure
   `RdpManager.exe percorso\file.rdpmconfig`, oppure **Strumenti → Carica file di configurazione…**, oppure il pulsante
   **Carica file di configurazione…** in cima alla finestra **marshmelloVPN** (i campi a mano sono nella sezione «Avanzate»).
+  Con marshmelloVPN installata (vedi «marshmelloVPN (la VPN) è un programma a parte») la parte VPN del file la configura lei.
 - **Linux**: `rdpmanager file.rdpmconfig` (i pacchetti .deb/.rpm/AppImage dichiarano il tipo `application/x-rdpmconfig`, quindi
   il gestore di file lo apre con RdpManager), **Strumenti → Carica file di configurazione…**, oppure il pulsante nella finestra marshmelloVPN.
 
@@ -1050,7 +1035,7 @@ Ognuno compila la propria configurazione.
    e scrivi i tuoi valori: dominio pubblico, alias SSH e porta del NAS, cartella dei contenitori, rete locale e codice di
    registrazione. Poi `pwsh server/crea-config-client.ps1` prepara il file `rdpmanager-config.json` da dare ai client.
    Il modello ha i commenti in italiano.
-2. `server/deploy-synology.ps1` e `verifica/vpn-registrazione-e2e.ps1` leggono da lì (con `server/config-locale.ps1`):
+2. `server/deploy-synology.ps1` (e la verifica end-to-end della registrazione, ora nel repository marshmelloVPN) leggono da lì (con `server/config-locale.ps1`):
    niente valori scritti negli script. Il deploy compila da solo anche `server/rdpm-sync/.env` sul NAS.
    Se lo scrivi a mano, parti da `server/rdpm-sync/.env.example` (una volta copiato in `.env` è escluso dal repository).
 3. Nell'app l'indirizzo del server non ha un valore predefinito: in **Strumenti › Account e sincronizzazione…** si scrive

@@ -19,6 +19,7 @@ public sealed partial class MainForm
         _vpn = new VpnForm(CreateTunnel(), importFile: (owner, path) => ImportConfigFileAsync(path, owner))
         {
             Registrar = () => _sync.SignedIn ? _sync.RequestVpnAsync : null,
+            SwitchToClient = SwitchToMarshmelloVpnAsync,
         };
         _vpn.FormClosed += (_, _) => _vpn = null;
         _vpn.Show(this);
@@ -68,7 +69,7 @@ public sealed partial class MainForm
         try
         {
             UseWaitCursor = true;
-            report = await ConfigFileImporter.ImportFileAsync(path, _sync, ConnectTunnelAsync, ct: _shutdownCts.Token);
+            report = await ImportWithClientAsync(path) ?? await ConfigFileImporter.ImportFileAsync(path, _sync, ConnectTunnelAsync, ct: _shutdownCts.Token);
         }
         catch (ConfigFileException ex)
         {
@@ -94,6 +95,24 @@ public sealed partial class MainForm
             _ = RunSyncAsync(manual: false);
         MessageBox.Show(owner, report.Text, "Configurazione: " + report.Title, MessageBoxButtons.OK,
             report.Complete ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+    }
+
+    /// <summary>
+    /// marshmelloVPN installata e file con la sezione VPN: qui si importa il resto (server, account) e la VPN la configura
+    /// marshmelloVPN (<c>RdpManagerVpn.exe --configura file</c>). Null = niente marshmelloVPN o file senza VPN: import normale.
+    /// </summary>
+    private async Task<ConfigImportReport?> ImportWithClientAsync(string path)
+    {
+        if (!await Task.Run(() => MarshmelloVpnInstall.IsInstalled(new ScControl())))
+            return null;
+        var file = RdpmConfigFile.Load(path);
+        if (file.Vpn is null)
+            return null;
+        var report = await ConfigFileImporter.ImportAsync(file with { Vpn = null }, _sync, null, ct: _shutdownCts.Token);
+        var line = MarshmelloVpnInstall.Configure(path, VpnLog)
+            ? "La VPN la configura marshmelloVPN: segui la sua finestra."
+            : "Questo file contiene la VPN: aprilo con marshmelloVPN (icona di marshmelloVPN › «Carica file di configurazione…»).";
+        return report with { Lines = [.. report.Lines, line] };
     }
 
     private static Task<string?> ConnectTunnelAsync(WireGuardConfig config, CancellationToken ct) => Task.Run<string?>(() =>
@@ -158,6 +177,8 @@ public sealed partial class MainForm
         {
             if (IsDisposed || !_sync.SignedIn || _shutdownCts.IsCancellationRequested)
                 return;
+            if (VpnClientGuard.IsManagedByClient(new ScControl()))
+                return; // la chiave di marshmelloVPN la gestisce marshmelloVPN
             var unreachable = CreateTunnel().Dettagli is { } d
                 && d.ServerUnreachable(DateTime.UtcNow, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5));
             if (!unreachable || !_keyWatchdog.TryBegin(true))

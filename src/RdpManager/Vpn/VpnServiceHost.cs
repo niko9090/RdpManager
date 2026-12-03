@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using RdpManager.Core;
 
@@ -76,6 +77,17 @@ internal static class VpnServiceHost
         }
     }
 
+    /// <summary>Argomenti di avvio passati a ServiceMain, senza il primo (il nome del servizio).</summary>
+    internal static string[] StartArgs(uint argc, IntPtr argv)
+    {
+        if (argc <= 1 || argv == IntPtr.Zero)
+            return [];
+        var args = new string[argc - 1];
+        for (int i = 1; i < argc; i++)
+            args[i - 1] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size)) ?? "";
+        return args;
+    }
+
     private static void ServiceMain(uint argc, IntPtr argv)
     {
         _statusHandle = RegisterServiceCtrlHandlerEx(WireGuardNtTunnel.ServiceName, HandlerDelegate, IntPtr.Zero);
@@ -86,6 +98,10 @@ internal static class VpnServiceHost
         try
         {
             SetStatus(StartPending, 0, 20000);
+            // «sc start RdpManagerVpn --migra» (lo chiede RdpManager dell'utente): passaggio a marshmelloVPN in un processo
+            // SYSTEM a parte, che sopravvive all'arresto di questo servizio; il tunnel intanto resta acceso come sempre.
+            if (VpnMigrateServiceArgs.IsMigrateRequest(StartArgs(argc, argv)))
+                StartMigration();
             VpnInbox.Collect(_programData, _tunnelName, VpnFiles.RestrictToAdministrators); // configurazione lasciata dall'utente senza UAC
             // Il ciclo (VpnServiceLoop) sceglie l'endpoint (LAN nella rete del server, se il profilo lo ha), passa all'altro se
             // non arriva l'handshake e ricrea il tunnel quando smette di rispondere (router riavviato, hairpin NAT inceppato).
@@ -111,6 +127,28 @@ internal static class VpnServiceHost
             runner.Stop();
             TryDelete(VpnPaths.Status(_programData));
             SetStatus(Stopped, exitCode, 0);
+        }
+    }
+
+    private static void StartMigration()
+    {
+        try
+        {
+            var exe = Environment.ProcessPath ?? throw new InvalidOperationException("percorso del programma sconosciuto");
+            var pid = DetachedProcess.Start(exe, VpnMigrateCommand.Argument, out var inJob);
+            LogLine($"Passaggio a marshmelloVPN avviato (processo {pid}{(inJob ? ", uscito dal job del servizio" : "")})");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        {
+            LogLine("Passaggio a marshmelloVPN non avviato: " + ex.Message);
+            try
+            {
+                new VpnMigrationMarker(VpnMigrationMarker.Failed, DateTime.UtcNow, "Il servizio non è riuscito ad avviare il passaggio: " + ex.Message)
+                    .Write(VpnMigrationPaths.Marker(_programData));
+            }
+            catch (Exception again) when (again is IOException or UnauthorizedAccessException)
+            {
+            }
         }
     }
 
@@ -213,4 +251,66 @@ internal static class VpnServiceHost
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetServiceStatus(IntPtr handle, ref ServiceStatus status);
+}
+
+/// <summary>
+/// Avvia un processo che non muore con chi lo lancia. Un servizio di solito non è in un job; se lo fosse (e il job uccidesse
+/// i figli alla chiusura) il processo si fa uscire dal job con CREATE_BREAKAWAY_FROM_JOB.
+/// </summary>
+internal static class DetachedProcess
+{
+    private const uint CreateNoWindow = 0x08000000, CreateBreakawayFromJob = 0x01000000, CreateUnicodeEnvironment = 0x400;
+
+    /// <summary>Restituisce l'id del processo; <paramref name="inJob"/> dice se questo processo era in un job.</summary>
+    public static int Start(string exePath, string arguments, out bool inJob)
+    {
+        inJob = IsProcessInJob(Process.GetCurrentProcess().Handle, IntPtr.Zero, out var result) && result;
+        var flags = CreateNoWindow | CreateUnicodeEnvironment | (inJob ? CreateBreakawayFromJob : 0);
+        var si = new StartupInfo { cb = Marshal.SizeOf<StartupInfo>() };
+        var commandLine = new System.Text.StringBuilder($"\"{exePath}\" {arguments}");
+        if (!CreateProcess(exePath, commandLine, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, Path.GetDirectoryName(exePath), ref si, out var pi))
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (!inJob)
+                throw new System.ComponentModel.Win32Exception(error);
+            // il job non permette di uscire: meglio un processo nel job che nessun processo
+            if (!CreateProcess(exePath, commandLine, IntPtr.Zero, IntPtr.Zero, false, flags & ~CreateBreakawayFromJob, IntPtr.Zero,
+                    Path.GetDirectoryName(exePath), ref si, out pi))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return pi.dwProcessId;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo
+    {
+        public int cb;
+        public string? lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInformation
+    {
+        public IntPtr hProcess, hThread;
+        public int dwProcessId, dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcess(string applicationName, System.Text.StringBuilder commandLine, IntPtr processAttributes,
+        IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint creationFlags, IntPtr environment,
+        string? currentDirectory, ref StartupInfo startupInfo, out ProcessInformation processInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessInJob(IntPtr process, IntPtr job, [MarshalAs(UnmanagedType.Bool)] out bool result);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
 }

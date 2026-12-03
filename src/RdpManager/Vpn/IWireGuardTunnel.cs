@@ -49,6 +49,12 @@ public interface IVpnServiceControl
     bool Exists(string serviceName);
     /// <exception cref="InvalidOperationException">Il gestore dei servizi rifiuta (per esempio permessi mancanti).</exception>
     void Start(string serviceName);
+    /// <summary>
+    /// Avvia il servizio passandogli degli argomenti (arrivano a ServiceMain, come <c>sc start nome arg</c>). Se il servizio
+    /// è già avviato Windows non li consegna: chi chiama deve prima fermarlo.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Il gestore dei servizi rifiuta o il servizio è già avviato.</exception>
+    void Start(string serviceName, IReadOnlyList<string> args) => throw new NotSupportedException("Avvio con argomenti non disponibile.");
     /// <exception cref="InvalidOperationException">Il gestore dei servizi rifiuta.</exception>
     void Stop(string serviceName);
 }

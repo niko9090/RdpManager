@@ -43,6 +43,34 @@ internal sealed class VpnDashboardForm : TouchForm
 
     public VpnDashboardView Current { get; private set; } = VpnDashboardModel.NotSignedIn();
 
+    /// <summary>
+    /// Riga sulla VPN di questo PC (marshmelloVPN collegata / da installare / tunnel integrato) con il pulsante adatto;
+    /// null = niente riga (prove). Si rilegge a ogni aggiornamento della Plancia.
+    /// </summary>
+    internal Func<(string Text, string Button, Action Click)>? LocalVpn { get; init; }
+
+    private readonly Label _localVpnText = new() { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 8, 8, 0) };
+    private readonly Button _localVpnButton = DialogStyle.Button("Apri marshmelloVPN");
+    private Action? _localVpnClick;
+
+    private void UpdateLocalVpn()
+    {
+        if (LocalVpn is null)
+            return;
+        try
+        {
+            var (text, button, click) = LocalVpn();
+            _localVpnText.Text = text;
+            _localVpnButton.Text = button;
+            _localVpnClick = click;
+            _localVpnText.Parent!.Visible = true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            _localVpnText.Parent!.Visible = false;
+        }
+    }
+
     public VpnDashboardForm(Func<bool> signedIn, Func<CancellationToken, Task<IReadOnlyList<VpnDashboardDevice>>> load,
         Action<string, string> open, Func<DateTimeOffset>? now = null, Func<string, string, CancellationToken, Task>? sendFile = null,
         Func<IReadOnlyDictionary<string, string>>? names = null, Func<VpnDashboardRow, string, bool>? rename = null)
@@ -96,9 +124,15 @@ internal sealed class VpnDashboardForm : TouchForm
 
         var buttons = DialogStyle.Buttons(_refresh, _renameButton, _sendFileButton, _openRdp, _close);
         buttons.Dock = DockStyle.Bottom;
+        // Sotto i pulsanti della Plancia: la VPN di questo PC (si mostra solo se MainForm collega LocalVpn).
+        var local = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, WrapContents = false, Visible = false, Padding = new Padding(0, 4, 0, 0) };
+        local.Controls.Add(_localVpnText);
+        local.Controls.Add(_localVpnButton);
+        _localVpnButton.Click += (_, _) => _localVpnClick?.Invoke();
         Controls.Add(_list);
         Controls.Add(_message);
         Controls.Add(top);
+        Controls.Add(local);
         Controls.Add(buttons);
         CancelButton = _close;
         UpdateButtons();
@@ -215,6 +249,7 @@ internal sealed class VpnDashboardForm : TouchForm
     {
         if (_loading || IsDisposed)
             return;
+        UpdateLocalVpn();
         _loading = true;
         _refresh.Enabled = false;
         try

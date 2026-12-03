@@ -2,7 +2,6 @@ using System.Net;
 using System.Text.Json;
 using RdpManager.Core;
 using RdpManager.Vpn;
-using RdpManagerVpn;
 
 namespace RdpManager.Tests;
 
@@ -16,26 +15,25 @@ public class VpnLanEndpointTests
     private static readonly IPAddress[] OnLan = [IPAddress.Parse("192.168.1.50"), IPAddress.Parse("fe80::1")];
     private static readonly IPAddress[] Elsewhere = [IPAddress.Parse("10.0.5.8")];
 
-    private static string ConfWithLan() => VpnClientProfileTests.Conf("LanEndpoint = 192.168.1.117:51820\nAllowedIPs = 10.66.0.0/24\n");
+    private static string ConfWithLan() => VpnTestConf.Conf("LanEndpoint = 192.168.1.117:51820\nAllowedIPs = 10.66.0.0/24\n");
 
     [Fact]
     public void LanEndpoint_ConfSenzaLan_ResteCompatibile()
     {
-        var r = ClientProfile.Check(VpnClientProfileTests.Conf());
-        Assert.True(r.Ok, r.ErrorText);
-        Assert.Equal("", r.Config!.LanEndpoint);
-        Assert.DoesNotContain("LanEndpoint", r.Config.ToConf());
+        var c = WireGuardConfig.Parse(VpnTestConf.Conf());
+        Assert.True(c.IsValid, string.Join(" ", c.Validate()));
+        Assert.Equal("", c.LanEndpoint);
+        Assert.DoesNotContain("LanEndpoint", c.ToConf());
     }
 
     [Fact]
     public void LanEndpoint_ConfConLan_SiLeggeESiRiscrive()
     {
-        var r = ClientProfile.Check(ConfWithLan());
-        Assert.True(r.Ok, r.ErrorText);
-        Assert.Equal("192.168.1.117:51820", r.Config!.LanEndpoint);
-        Assert.Equal("203.0.113.5:51820", r.Config.Endpoint);
-        Assert.Equal("192.168.1.117:51820", WireGuardConfig.Parse(r.Config.ToConf()).LanEndpoint);
-        Assert.False(ClientProfile.Check(VpnClientProfileTests.Conf("LanEndpoint = senza-porta\n")).Ok);
+        var c = WireGuardConfig.Parse(ConfWithLan());
+        Assert.True(c.IsValid, string.Join(" ", c.Validate()));
+        Assert.Equal("192.168.1.117:51820", c.LanEndpoint);
+        Assert.Equal("203.0.113.5:51820", c.Endpoint);
+        Assert.Equal("192.168.1.117:51820", WireGuardConfig.Parse(c.ToConf()).LanEndpoint);
     }
 
     [Fact]
@@ -45,75 +43,9 @@ public class VpnLanEndpointTests
         Assert.False(VpnEndpointChoice.OnServerLan("192.168.1.117:51820", Elsewhere));
         Assert.False(VpnEndpointChoice.OnServerLan("", OnLan));
         Assert.False(VpnEndpointChoice.OnServerLan("nas.local:51820", OnLan));
-        Assert.Equal("192.168.1.117:51820", VpnEndpointChoice.Apply(ClientProfile.Check(ConfWithLan()).Config!, true).Endpoint);
-        Assert.Equal("203.0.113.5:51820", VpnEndpointChoice.Apply(ClientProfile.Check(ConfWithLan()).Config!, false).Endpoint);
-        Assert.Equal("203.0.113.5:51820", VpnEndpointChoice.Apply(ClientProfile.Check(VpnClientProfileTests.Conf()).Config!, true).Endpoint);
-    }
-
-    private sealed class Adapter(byte[]? config) : INtAdapter
-    {
-        public void SetConfiguration(byte[] block) { }
-        public void AddAddress(IPAddress ip, int prefix) { }
-        public void AddRoute(IPAddress network, int prefix) { }
-        public void Up() { }
-        public byte[]? GetConfiguration() => config;
-        public void Dispose() { }
-    }
-
-    private sealed class Driver(Func<Adapter> make) : INtDriver
-    {
-        public INtAdapter Create(string name, string tunnelType) => make();
-    }
-
-    private sealed class Rig
-    {
-        public readonly List<string> Hosts = [];
-        public DateTime Now = T0;
-        public ClientSupervisor Sup;
-
-        public Rig(string conf, IReadOnlyList<IPAddress> local)
-        {
-            var cfg = ClientProfile.Check(conf).Config!;
-            var block = WireGuardNtStructs.BuildConfiguration(cfg, IPAddress.Loopback); // handshake 0: il server non risponde
-            var runner = new VpnTunnelRunner(new Driver(() => new Adapter(block)), h => { Hosts.Add(h); return IPAddress.Loopback; });
-            Sup = new ClientSupervisor(runner, () => ClientProfile.Check(conf), () => new ClientSettings(), () => Now, _ => { }, () => local);
-        }
-
-        public void Advance(TimeSpan d) => Now += d;
-    }
-
-    [Fact]
-    public void LanEndpoint_Supervisore_NellaLanParteDaEndpointLan()
-    {
-        var rig = new Rig(ConfWithLan(), OnLan);
-        rig.Sup.Tick();
-        Assert.Equal(["192.168.1.117"], rig.Hosts);
-    }
-
-    [Fact]
-    public void LanEndpoint_Supervisore_FuoriDallaLanParteDalNomePubblico_EDopoIlTempoProvaLan()
-    {
-        var rig = new Rig(ConfWithLan(), Elsewhere);
-        rig.Sup.Tick();
-        Assert.Equal(["203.0.113.5"], rig.Hosts);
-        rig.Advance(TimeSpan.FromSeconds(10));
-        rig.Sup.Tick();
-        Assert.Single(rig.Hosts); // troppo presto per cambiare
-        rig.Advance(VpnEndpointChoice.SwitchTimeout);
-        rig.Sup.Tick();           // nessun handshake: si ferma per provare l'altro
-        rig.Advance(TimeSpan.FromSeconds(2));
-        rig.Sup.Tick();
-        Assert.Equal(["203.0.113.5", "192.168.1.117"], rig.Hosts);
-    }
-
-    [Fact]
-    public void LanEndpoint_Supervisore_SenzaEndpointLanNonCambiaEndpoint()
-    {
-        var rig = new Rig(VpnClientProfileTests.Conf(), OnLan);
-        rig.Sup.Tick();
-        rig.Advance(TimeSpan.FromSeconds(60));
-        rig.Sup.Tick();
-        Assert.Single(rig.Hosts);
+        Assert.Equal("192.168.1.117:51820", VpnEndpointChoice.Apply(WireGuardConfig.Parse(ConfWithLan()), true).Endpoint);
+        Assert.Equal("203.0.113.5:51820", VpnEndpointChoice.Apply(WireGuardConfig.Parse(ConfWithLan()), false).Endpoint);
+        Assert.Equal("203.0.113.5:51820", VpnEndpointChoice.Apply(WireGuardConfig.Parse(VpnTestConf.Conf()), true).Endpoint);
     }
 
     [Fact]
@@ -137,8 +69,6 @@ public class VpnLanEndpointTests
     public void Stato_SenzaHandshake_DiceNonCollegato_EVecchiFileDiStatoRestanoLeggibili()
     {
         var running = new VpnStatus(null, 100, 0, T0.AddSeconds(60)) { StartedUtc = T0 };
-        Assert.Equal("Connessione in corso…", ClientStatusText.Describe(TunnelState.Acceso, running, T0.AddSeconds(10)));
-        Assert.Equal("Non collegato: il server non risponde", ClientStatusText.Describe(TunnelState.Acceso, running, T0.AddSeconds(60)));
         Assert.True(running.ServerUnreachable(T0.AddSeconds(60), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5)));
         Assert.False(new VpnStatus(T0, 1, 1, T0).ServerUnreachable(T0.AddMinutes(1), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5)));
 
