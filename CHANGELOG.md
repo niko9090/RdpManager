@@ -1,5 +1,16 @@
 # Novità di RdpManager
 
+## 1.20.2 (03/12/2026)
+
+**Cartelle e connessioni doppie sistemate**
+- Niente più connessioni doppie dalla sincronizzazione: lo stesso PC aggiunto su due computer (uno con nome utente e password, l'altro senza) resta una sola connessione, che prende le credenziali mancanti dall'altra.
+- Le cartelle si spostano ovunque: dentro un'altra cartella o di nuovo in cima all'elenco, trascinandole o con il nuovo «Sposta in…» del tasto destro (scelta «(nessuna cartella, in cima)»). Se nella destinazione c'è già una cartella con lo stesso nome le due si uniscono, senza doppioni.
+- Prima di spostare una cartella con il trascinamento il programma chiede conferma, e mostra dove la stai lasciando; dove non si può lasciare compare il cursore di divieto. Prima bastava un piccolo trascinamento per mettere una cartella dentro un'altra senza accorgersene.
+- Spostare cartelle non dà più errori; se uno spostamento non si può fare (per esempio dentro sé stessa) lo dice.
+- Una «/» nel nome di una cartella rinominata diventa un trattino, invece di creare una cartella dentro l'altra.
+- Linux: stesse correzioni (conferma, ritorno in cima trascinando su uno spazio vuoto, «Sposta in una cartella…» anche per le cartelle).
+- Tolto dal server della VPN un PC di prova («e2e-pc-…») che compariva nella Plancia e nella cartella marshmelloVPN; le prove automatiche non ne lasciano più.
+
 ## 1.20.1 (01/12/2026)
 
 **Schermi gestiti per connessione, a schermo intero vero**
