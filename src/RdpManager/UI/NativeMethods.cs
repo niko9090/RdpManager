@@ -57,7 +57,7 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     private static extern IntPtr GetMessageExtraInfo();
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] // SendMessageW, come WinForms
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
     private const int SM_DIGITIZER = 94, SM_MAXIMUMTOUCHES = 95, WM_VSCROLL = 0x0115, SB_LINEUP = 0, SB_LINEDOWN = 1;
@@ -162,7 +162,7 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool TranslateMessage(ref MSG lpMsg);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] // DispatchMessageW, come WinForms: finestre Unicode
     public static extern IntPtr DispatchMessage(ref MSG lpMsg);
 
     [DllImport("user32.dll", SetLastError = true)]

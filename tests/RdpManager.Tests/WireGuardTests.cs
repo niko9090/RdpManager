@@ -313,9 +313,43 @@ public class WireGuardTunnelTests : IDisposable
     public void Accendi_WhenAlreadyOn_DoesNothing()
     {
         var (t, svc, el) = Make();
-        t.Accendi(Config());
-        t.Accendi(Config());
+        var config = Config();
+        t.Accendi(config);
+        t.Accendi(config);
         Assert.Single(el.Runs);
+        Assert.DoesNotContain("stop", svc.Calls);
+    }
+
+    [Fact]
+    public void Accendi_GiaAccesoConUnaChiaveNuova_RimetteLaConfigurazioneSenzaUac()
+    {
+        // La chiave è stata registrata di nuovo sul server mentre il tunnel era acceso con la vecchia: senza rimetterla il
+        // server scarta i pacchetti e la VPN resta muta (successo su un PC vero dopo un aggiornamento).
+        var (t, svc, el) = Make();
+        var pd = Path.Combine(_dir, "pd");
+        svc.OnStart = () => VpnInbox.Collect(pd, VpnDefaults.TunnelName, _ => { }); // il servizio vero lo fa all'avvio
+        t.Accendi(Config());
+        Assert.Equal(TunnelState.Acceso, t.Stato);
+
+        var nuova = Config();
+        t.Accendi(nuova);
+        Assert.Single(el.Runs); // nessun UAC: cartella d'ingresso e riavvio del servizio
+        Assert.Contains("stop", svc.Calls);
+        Assert.Equal(TunnelState.Acceso, t.Stato);
+        Assert.Equal(nuova.ToConf(), File.ReadAllText(VpnPaths.Conf(pd, VpnDefaults.TunnelName)));
+        Assert.Equal(VpnHelper.HashConfig(nuova.ToConf()), File.ReadAllText(VpnPaths.InstalledHash(pd)).Trim());
+    }
+
+    [Fact]
+    public void Accendi_GiaAccesoSenzaImprontaLeggibile_NonSpegneNiente()
+    {
+        // Nel dubbio (impronta assente: servizio di una versione vecchia) un tunnel acceso non si spegne.
+        var (t, svc, el) = Make();
+        svc.Present = true;
+        svc.State = TunnelState.Acceso;
+        t.Accendi(Config());
+        Assert.Empty(el.Runs);
+        Assert.Empty(svc.Calls);
     }
 
     [Fact]

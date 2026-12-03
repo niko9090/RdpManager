@@ -1,4 +1,4 @@
-﻿; Installer di RdpManager (Inno Setup 6).
+; Installer di RdpManager (Inno Setup 6).
 ; Si compila con build-installer.ps1, che passa la versione e la cartella della pubblicazione:
 ;   ISCC /DAppVersion=1.3.0 /DPublishDir=<cartella della pubblicazione> /O<cartella output> installer\RdpManager.iss
 ; Dalla 1.3 la pubblicazione è a cartella (RdpManager.exe con le sue librerie), non un exe unico compresso:
@@ -106,16 +106,24 @@ end;
 
 // Il servizio Windows della VPN (RdpManagerVpn) è RdpManager.exe --vpn-service dalla cartella installata: finché gira
 // tiene in uso RdpManager.exe e le librerie, l'installazione non può sostituirli e si annulla (rollback), anche
-// con CloseApplications. Gli utenti hanno il permesso di fermarlo senza UAC; «net stop» aspetta che sia fermo.
+// con CloseApplications. Gli utenti hanno il permesso di fermarlo senza UAC, ma «net stop» non va: chiede anche l'elenco
+// dei servizi dipendenti, che agli utenti non è concesso (codice 2, servizio acceso, installazione annullata).
+// «sc.exe stop» chiede solo l'arresto; poi si aspetta (al più 20 s) che sia fermo e che il suo processo sia uscito.
 // Se il servizio non c'è o è già fermo non succede nulla (il codice di uscita si ignora).
 procedure StopVpnService;
 var
   ResultCode: Integer;
+  Params: String;
 begin
-  if Exec(ExpandConstant('{sys}\net.exe'), 'stop RdpManagerVpn', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    Log(Format('net stop RdpManagerVpn: codice %d', [ResultCode]))
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$s = Get-Service RdpManagerVpn -ErrorAction SilentlyContinue; ' +
+    'if ($s -and $s.Status -ne ''Stopped'') { sc.exe stop RdpManagerVpn | Out-Null; ' +
+    'try { $s.WaitForStatus(''Stopped'', [TimeSpan]::FromSeconds(20)) } catch { } }; ' +
+    'for ($i = 0; $i -lt 20 -and (Get-Process RdpManager -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq 0 }); $i++) { Start-Sleep -Milliseconds 500 }; ' +
+    'if ((Get-Service RdpManagerVpn -ErrorAction SilentlyContinue).Status -eq ''Running'') { exit 1 }"';
+  if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log(Format('Arresto del servizio RdpManagerVpn (sc.exe stop): codice %d', [ResultCode]))
   else
-    Log('net stop RdpManagerVpn: non avviato');
+    Log('Arresto del servizio RdpManagerVpn: PowerShell non avviato');
 end;
 
 // Chiude i processi RdpManager.exe che girano DALLA CARTELLA INSTALLATA e tengono in uso i file da sostituire: l'app

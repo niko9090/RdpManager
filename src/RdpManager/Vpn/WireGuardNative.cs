@@ -77,9 +77,13 @@ public sealed class ScControl : IVpnServiceControl
             throw new InvalidOperationException($"Avvio del servizio non riuscito (errore {Marshal.GetLastWin32Error()}).");
     });
 
+    /// <summary>
+    /// Avvia il servizio con argomenti. Per StartService il primo argomento è il nome del servizio (come fa «sc start nome
+    /// arg»): ServiceMain li riceve tutti e <see cref="VpnServiceHost.StartArgs"/> salta il primo.
+    /// </summary>
     public void Start(string serviceName, IReadOnlyList<string> args) => WithService(serviceName, ServiceStart, svc =>
     {
-        var pointers = args.Select(Marshal.StringToHGlobalUni).ToArray();
+        var pointers = ServiceArgVector(serviceName, args).Select(Marshal.StringToHGlobalUni).ToArray();
         var argv = Marshal.AllocHGlobal(IntPtr.Size * Math.Max(1, pointers.Length));
         try
         {
@@ -95,6 +99,10 @@ public sealed class ScControl : IVpnServiceControl
                 Marshal.FreeHGlobal(p);
         }
     });
+
+    /// <summary>Vettore per StartService: nome del servizio e poi gli argomenti (nessun argomento = nessun vettore).</summary>
+    internal static string[] ServiceArgVector(string serviceName, IReadOnlyList<string> args) =>
+        args.Count == 0 ? [] : [serviceName, .. args];
 
     public void Stop(string serviceName) => WithService(serviceName, ServiceStop, svc =>
     {
@@ -143,7 +151,8 @@ public sealed class ScControl : IVpnServiceControl
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool QueryServiceStatus(IntPtr service, out ServiceStatus status);
 
-    [DllImport("advapi32.dll", SetLastError = true)]
+    // Unicode (StartServiceW): gli argomenti sono stringhe UTF-16. Con la versione ANSI il servizio riceveva solo «-».
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool StartService(IntPtr service, int argc, IntPtr argv);
 

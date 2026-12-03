@@ -66,9 +66,23 @@ public sealed class LinuxPlatformTests : IDisposable
     {
         if (!OperatingSystem.IsWindows())
             return;
-        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RdpManager", "connections.json"), ConnectionStore.DefaultPath);
-        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RdpManager", "vpn.json"), VpnProfile.DefaultPath);
-        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RdpManager", "logs"), AppLog.DefaultDirectory);
+        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Assert.Equal(Path.Combine(roaming, "RdpManager"), AppPaths.ResolveConfig(true, _ => null, roaming));
+        Assert.Equal(Path.Combine(local, "RdpManager"), AppPaths.ResolveData(true, _ => null, local));
+        Assert.Equal(Path.Combine(AppPaths.ConfigFolder, "connections.json"), ConnectionStore.DefaultPath);
+        Assert.Equal(Path.Combine(AppPaths.ConfigFolder, "vpn.json"), VpnProfile.DefaultPath);
+        Assert.Equal(Path.Combine(AppPaths.DataFolder, "logs"), AppLog.DefaultDirectory);
+    }
+
+    [Fact]
+    public void Prove_NonToccanoICartelleVereDellUtente()
+    {
+        Assert.NotNull(AppPaths.TestRoot);
+        Assert.StartsWith(Path.GetTempPath(), VpnProfile.DefaultPath, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith(Path.GetTempPath(), ConnectionStore.DefaultPath, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith(Path.GetTempPath(), AppLog.DefaultDirectory, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), VpnProfile.DefaultPath, StringComparison.OrdinalIgnoreCase);
     }
 
     // ---- AES-GCM e chiave su file ----

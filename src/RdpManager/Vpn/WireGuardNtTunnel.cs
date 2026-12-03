@@ -58,13 +58,17 @@ public sealed class WireGuardNtTunnel(IVpnElevator elevator, IVpnServiceControl 
         var errors = config.Validate();
         if (errors.Count > 0)
             throw new ArgumentException(string.Join(" ", errors), nameof(config));
-        if (Stato is TunnelState.Acceso or TunnelState.InAvvio)
+        var text = config.ToConf();
+        // Già acceso: va bene solo se usa questa configurazione. Con una chiave nuova (registrata sul server) il tunnel acceso
+        // con la vecchia non farebbe più l'handshake: si rimette quella nuova (cartella d'ingresso, senza UAC).
+        var running = Stato is TunnelState.Acceso or TunnelState.InAvvio;
+        if (running && !InstalledWithOther(text))
             return;
         // Con marshmelloVPN installata il servizio integrato non si ricrea mai (due tunnel, due registrazioni dello stesso PC).
         if (MarshmelloVpnInstall.ManagesTunnel(control))
             throw new VpnException(ManagedByClientMessage);
-
-        var text = config.ToConf();
+        if (running)
+            Spegni();
         if (IsInstalledWith(text) && TryStartDirectly())
             return;
 
@@ -103,6 +107,25 @@ public sealed class WireGuardNtTunnel(IVpnElevator elevator, IVpnServiceControl 
 
     /// <summary>Toglie il servizio e la configurazione (con UAC).</summary>
     public void Rimuovi() => Check(elevator.RunHelper([VpnHelper.Argument, "rimuovi"]), "rimuovere");
+
+    /// <summary>
+    /// Vero solo se si sa con certezza che il servizio usa un'altra configurazione (impronta installata leggibile e diversa).
+    /// Nel dubbio falso: non si spegne un tunnel acceso senza motivo.
+    /// </summary>
+    private bool InstalledWithOther(string confText)
+    {
+        if (installedHashFile is null || !File.Exists(installedHashFile))
+            return false;
+        try
+        {
+            var hash = File.ReadAllText(installedHashFile).Trim();
+            return hash.Length > 0 && !hash.Equals(VpnHelper.HashConfig(confText), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     private bool IsInstalledWith(string confText)
     {

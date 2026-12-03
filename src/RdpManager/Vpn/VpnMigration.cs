@@ -34,8 +34,17 @@ public static class VpnMigrateServiceArgs
     public const string Flag = "--migra";
 
     /// <summary>Vero solo se gli argomenti di avvio (dopo il nome del servizio) sono esattamente <c>--migra</c>.</summary>
-    public static bool IsMigrateRequest(IReadOnlyList<string> startArgs) =>
-        startArgs.Count == 1 && string.Equals(startArgs[0], Flag, StringComparison.Ordinal);
+    /// <remarks>
+    /// Solo due forme, nient'altro: <c>[--migra]</c> (ServiceMain riceve il nome del servizio come argv[0] e lo si salta) e
+    /// <c>[RdpManagerVpn, --migra]</c> (il nome ripetuto, se il gestore dei servizi lo aggiunge anche lui).
+    /// </remarks>
+    public static bool IsMigrateRequest(IReadOnlyList<string> startArgs) => startArgs.Count switch
+    {
+        1 => string.Equals(startArgs[0], Flag, StringComparison.Ordinal),
+        2 => string.Equals(startArgs[0], WireGuardNtTunnel.ServiceName, StringComparison.OrdinalIgnoreCase)
+             && string.Equals(startArgs[1], Flag, StringComparison.Ordinal),
+        _ => false,
+    };
 }
 
 /// <summary>Esito scritto da <c>--vpn-migra</c>: righe <c>chiave=valore</c> (stato, quando in UTC, motivo).</summary>
@@ -80,8 +89,12 @@ public sealed record VpnMigrationMarker(string State, DateTime WhenUtc, string R
 }
 
 /// <summary>Quello che serve sapere per decidere se avviare il passaggio.</summary>
+/// <param name="OldTunnelHealthy">
+/// Il tunnel integrato ha parlato col server da poco (handshake negli ultimi minuti, dal suo stato.txt): la configurazione che
+/// marshmelloVPN erediterà è quella buona. Subito dopo un aggiornamento o un cambio di chiave non lo è ancora: si aspetta.
+/// </param>
 public sealed record VpnMigrationFacts(bool OldServiceExists, bool ClientServiceExists, bool OldConfExists, VpnMigrationMarker? Marker,
-    bool ClientImportFailed = false);
+    bool ClientImportFailed = false, bool OldTunnelHealthy = true);
 
 /// <summary>Lato utente: decide se chiedere il passaggio e lo chiede al servizio (<c>sc start RdpManagerVpn --migra</c>). Nessuna domanda.</summary>
 public static class VpnMigrationTrigger
@@ -91,7 +104,13 @@ public static class VpnMigrationTrigger
     /// <summary>Un tentativo «in corso» più vecchio di così si considera finito male (processo interrotto).</summary>
     public static readonly TimeSpan InProgressWait = TimeSpan.FromMinutes(30);
     /// <summary>Ogni quanto RdpManager, se resta aperto, ricontrolla.</summary>
-    public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(4);
+    public static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(15);
+    /// <summary>Handshake del tunnel integrato più recente di così = tunnel sano (WireGuard lo rinnova ogni 2 minuti).</summary>
+    public static readonly TimeSpan HealthyWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>Il tunnel integrato ha fatto l'handshake da poco (dal suo stato.txt, leggibile da tutti).</summary>
+    public static bool IsOldTunnelHealthy(string programData, DateTime nowUtc) =>
+        MarshmelloVpnInstall.ReadStatus(VpnPaths.Status(programData))?.LastHandshakeUtc is { } hs && nowUtc - hs < HealthyWindow;
 
     /// <summary>
     /// Vecchio servizio presente, marshmelloVPN assente, configurazione del vecchio tunnel presente e nessun tentativo
@@ -103,6 +122,9 @@ public static class VpnMigrationTrigger
         if (!f.OldServiceExists || !f.OldConfExists)
             return false;
         if (f.ClientServiceExists && !f.ClientImportFailed)
+            return false;
+        // Solo con il tunnel integrato che funziona: marshmelloVPN eredita la sua configurazione (chiave e indirizzo).
+        if (!f.OldTunnelHealthy)
             return false;
         if (f.Marker is { } m)
         {
@@ -117,12 +139,13 @@ public static class VpnMigrationTrigger
 
     /// <param name="programData">%ProgramData%\RdpManager.</param>
     /// <param name="commonAppData">%ProgramData%.</param>
-    public static VpnMigrationFacts Gather(IVpnServiceControl control, string programData, string commonAppData) => new(
+    public static VpnMigrationFacts Gather(IVpnServiceControl control, string programData, string commonAppData, DateTime? nowUtc = null) => new(
         MarshmelloVpnInstall.OldTunnelExists(control),
         MarshmelloVpnInstall.IsInstalled(control),
         File.Exists(VpnPaths.Conf(programData, VpnDefaults.TunnelName)),
         VpnMigrationMarker.Read(VpnMigrationPaths.Marker(programData)),
-        File.Exists(MarshmelloVpnInstall.MigrationFailedFile(commonAppData)) && !File.Exists(MarshmelloVpnInstall.MigratedFile(commonAppData)));
+        File.Exists(MarshmelloVpnInstall.MigrationFailedFile(commonAppData)) && !File.Exists(MarshmelloVpnInstall.MigratedFile(commonAppData)),
+        IsOldTunnelHealthy(programData, nowUtc ?? DateTime.UtcNow));
 
     /// <summary>
     /// Avvia il vecchio servizio con <c>--migra</c>. Se è già acceso prima lo ferma (Windows non consegna gli argomenti a un
@@ -175,7 +198,7 @@ public static class VpnMigrationTrigger
     public static bool TryRun(IVpnServiceControl control, string programData, string commonAppData, DateTime nowUtc, Action<string> log,
         Action<TimeSpan>? sleep = null)
     {
-        var facts = Gather(control, programData, commonAppData);
+        var facts = Gather(control, programData, commonAppData, nowUtc);
         return ShouldTrigger(facts, nowUtc) && Request(control, log, sleep: sleep);
     }
 }
