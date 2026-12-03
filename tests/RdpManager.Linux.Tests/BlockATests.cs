@@ -141,6 +141,60 @@ public class GroupsAndSearchTests
     }
 
     [Fact]
+    public async Task Trascinare_una_cartella_chiede_conferma_e_con_no_non_la_sposta()
+    {
+        using var data = new TempData();
+        var dialogs = new ScriptedDialogs { Confirm = false };
+        var vm = Vm(data, dialogs, Seed.Conn("A", "a", "AUDIOSALES"), Seed.Conn("B", "b", "HOME"));
+
+        Assert.True(vm.CanDrop(Node(vm, "HOME"), Node(vm, "A")));
+        Assert.False(await vm.DropNodeAsync(Node(vm, "HOME"), Node(vm, "A"))); // su una connessione: nella sua cartella, ma solo con il sì
+        Assert.Contains("dentro la cartella «AUDIOSALES»", dialogs.ConfirmMessages.Single());
+        Assert.Equal("HOME", vm.Document.Connections.Single(c => c.DisplayName == "B").Group);
+
+        dialogs.Confirm = true;
+        Assert.True(await vm.DropNodeAsync(Node(vm, "HOME"), Node(vm, "AUDIOSALES")));
+        Assert.Equal("AUDIOSALES/HOME", data.Store.Load().Connections.Single(c => c.DisplayName == "B").Group);
+    }
+
+    [Fact]
+    public async Task Una_cartella_annidata_torna_in_cima_lasciandola_sul_vuoto_anche_unendosi_a_una_con_lo_stesso_nome()
+    {
+        using var data = new TempData();
+        var dialogs = new ScriptedDialogs();
+        var vm = Vm(data, dialogs, Seed.Conn("A", "a", "AUDIOSALES/HOME"), Seed.Conn("B", "b", "home"), Seed.Conn("C", "c", "AUDIOSALES"));
+
+        Assert.True(vm.CanDrop(Node(vm, "AUDIOSALES/HOME"), null));
+        Assert.True(await vm.DropNodeAsync(Node(vm, "AUDIOSALES/HOME"), null));
+
+        Assert.Contains("in cima all'elenco", dialogs.ConfirmMessages.Single());
+        Assert.Contains("unite", dialogs.ConfirmMessages.Single());
+        Assert.Equal(["home", "home"], vm.Document.Connections.Where(c => c.DisplayName is "A" or "B").Select(c => c.Group));
+        Assert.Equal(["AUDIOSALES", "home"], data.Store.Load().AllGroups());
+        Assert.Empty(dialogs.Messages);
+    }
+
+    [Fact]
+    public async Task Sposta_in_una_cartella_su_una_cartella_offre_in_cima_e_spiega_quando_non_si_puo()
+    {
+        using var data = new TempData();
+        var dialogs = new ScriptedDialogs();
+        var vm = Vm(data, dialogs, Seed.Conn("A", "a", "Uno/Due"), Seed.Conn("B", "b", "Tre"));
+
+        Assert.Equal([MainWindowViewModel.TopLevelChoice, "Tre"], vm.FolderMoveChoices("Uno"));
+        vm.SelectedNode = Node(vm, "Uno/Due");
+        Assert.True(vm.MoveToFolderCommand.CanExecute(null));
+        dialogs.Choice = MainWindowViewModel.TopLevelChoice;
+        await vm.MoveSelectedToFolderAsync();
+        Assert.Equal("Due", vm.Document.Connections.Single(c => c.DisplayName == "A").Group);
+        Assert.Empty(dialogs.ConfirmMessages); // scelta esplicita senza unione: nessuna domanda in più
+
+        Assert.False(vm.CanDrop(Node(vm, "Tre"), Node(vm, "Tre")));
+        Assert.False(await vm.MoveFolderToAsync("Tre", "Tre", ask: true));
+        Assert.Contains("se stessa", dialogs.Messages.Single());
+    }
+
+    [Fact]
     public void Ordina_per_nome_torna_all_ordine_alfabetico()
     {
         using var data = new TempData();

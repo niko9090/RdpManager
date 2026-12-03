@@ -112,7 +112,7 @@ public sealed partial class MainWindowViewModel
         OpenLogFolderCommand = new RelayCommand(OpenLogFolder);
         OpenProjectPageCommand = new RelayCommand(OpenProjectPage);
         AboutCommand = new RelayCommand(() => Run(ShowAboutAsync));
-        MoveToFolderCommand = new RelayCommand(() => Run(MoveSelectedToFolderAsync), () => SelectedConnections.Count > 0);
+        MoveToFolderCommand = new RelayCommand(() => Run(MoveSelectedToFolderAsync), () => SelectedConnections.Count > 0 || SelectedNode?.IsFolder == true);
         AssignProfileCommand = new RelayCommand(() => Run(AssignProfileToSelectedAsync), () => SelectedConnections.Count > 0);
         InitLock();
     }

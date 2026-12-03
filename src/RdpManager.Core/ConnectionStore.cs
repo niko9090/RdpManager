@@ -76,7 +76,7 @@ public sealed partial class ConnectionsDocument
         if (!newPath.Equals(path, StringComparison.CurrentCultureIgnoreCase)
             && AllGroups().Any(g => g.Equals(newPath, StringComparison.CurrentCultureIgnoreCase)))
             return null;
-        string Move(string g) => RdpConnection.NormalizeGroup(newPath + g[path.Length..]);
+        string Move(string g) => RebaseFolder(g, path, newPath);
         foreach (var c in Connections.Where(c => IsInFolder(c.Group, path)))
             c.Group = Move(c.Group);
         MoveFolderSettings(path, newPath);

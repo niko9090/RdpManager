@@ -83,6 +83,19 @@ internal static class NativeMethods
 
     private static IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, IntPtr lParam) => SendMessage(hWnd, msg, (IntPtr)wParam, lParam);
 
+    private const int TVM_SELECTITEM = 0x110B, TVGN_DROPHILITE = 0x0008;
+
+    /// <summary>
+    /// Evidenzia <paramref name="node"/> come destinazione del trascinamento (come in Esplora file), senza cambiare la
+    /// selezione; null toglie l'evidenziazione.
+    /// </summary>
+    public static void SetDropHighlight(TreeView tree, TreeNode? node)
+    {
+        if (!tree.IsHandleCreated)
+            return;
+        SendMessage(tree.Handle, TVM_SELECTITEM, TVGN_DROPHILITE, node is { TreeView: not null } ? node.Handle : IntPtr.Zero);
+    }
+
     /// <summary>Tema visivo di una finestra: "DarkMode_Explorer" dà barre di scorrimento scure (Windows 10 1809+).</summary>
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     public static extern int SetWindowTheme(IntPtr hWnd, string? pszSubAppName, string? pszSubIdList);

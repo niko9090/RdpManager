@@ -293,7 +293,7 @@ public sealed partial class MainForm : Form
         return header;
     }
 
-    private ToolStripMenuItem _miConnect = null!, _miConnectFolder = null!, _miFolderSettings = null!, _miMstsc = null!, _miWake = null!,
+    private ToolStripMenuItem _miConnect = null!, _miConnectFolder = null!, _miFolderSettings = null!, _miMoveFolder = null!, _miMstsc = null!, _miWake = null!,
         _miCheck = null!, _miFavorite = null!, _miEdit = null!, _miDuplicate = null!, _miDelete = null!, _miHistory = null!, _miExportRdp = null!;
 
     private void BuildContextMenus()
@@ -307,6 +307,7 @@ public sealed partial class MainForm : Form
         _miConnect = Add("Connetti", (_, _) => ConnectSelected());
         _miConnectFolder = Add("Connetti tutta la cartella", (_, _) => ConnectFolder(SelectedFolderPath));
         _miFolderSettings = Add("Impostazioni della cartella…", (_, _) => EditFolderSettings(SelectedFolderPath));
+        _miMoveFolder = Add("Sposta in…", (_, _) => MoveSelectedFolder());
         _miMstsc = Add("Apri con mstsc", (_, _) => { if (SelectedConnection is { } c) LaunchMstsc(c); });
         _miExportRdp = Add("Esporta come file .rdp…", (_, _) => { if (SelectedConnection is { } c) ExportRdpFile(c); });
         _miWake = Add("Accendi (Wake-on-LAN)", async (_, _) => { if (SelectedConnection is { } c) await WakeAsync(c); });
@@ -332,7 +333,7 @@ public sealed partial class MainForm : Form
             _miConnect.Enabled = _miMstsc.Enabled = _miDuplicate.Enabled = _miFavorite.Enabled = _miHistory.Enabled = _miExportRdp.Enabled = isConn;
             _miWake.Enabled = c is not null && WakeOnLan.IsValidMac(c.MacAddress);
             _miWake.ToolTipText = _miWake.Enabled ? null : "Indica il MAC nella modifica della connessione";
-            _miConnectFolder.Visible = _miFolderSettings.Visible = isFolder;
+            _miConnectFolder.Visible = _miFolderSettings.Visible = _miMoveFolder.Visible = isFolder;
             _miCheck.Enabled = isConn || isFolder;
             _miFavorite.Checked = c?.IsFavorite == true;
             _miEdit.Enabled = isConn || isFolder;
@@ -377,28 +378,45 @@ public sealed partial class MainForm : Form
             if (TouchPolicy.AllowItemDrag(_touchActive, _touchPressed) && e.Item is TreeNode { Tag: RdpConnection or FolderTag })
                 DoDragDrop(e.Item, DragDropEffects.Move);
         };
+        // Durante il trascinamento la riga di destinazione resta evidenziata e il cursore dice se lì si può lasciare;
+        // una cartella si sposta solo dopo la conferma (prima un piccolo trascinamento la infilava in un'altra cartella).
         _tree.DragOver += (_, e) =>
-            e.Effect = e.Data?.GetDataPresent(typeof(TreeNode)) == true ? DragDropEffects.Move : DragDropEffects.None;
+        {
+            var dragged = e.Data?.GetData(typeof(TreeNode)) as TreeNode;
+            var target = dragged is null ? null : _tree.GetNodeAt(_tree.PointToClient(new Point(e.X, e.Y)));
+            bool ok = dragged is not null && CanDropOn(dragged.Tag, target?.Tag);
+            e.Effect = ok ? DragDropEffects.Move : DragDropEffects.None;
+            SetDropHighlight(ok ? target : null);
+        };
+        _tree.DragLeave += (_, _) => SetDropHighlight(null);
         _tree.DragDrop += (_, e) =>
         {
-            if (e.Data?.GetData(typeof(TreeNode)) is not TreeNode dragged)
-                return;
-            var target = _tree.GetNodeAt(_tree.PointToClient(new Point(e.X, e.Y)));
-            if (dragged.Tag is FolderTag moving)
+            SetDropHighlight(null);
+            try
             {
-                if (DropFolder(moving.Path, target?.Tag) is { } newPath)
+                if (e.Data?.GetData(typeof(TreeNode)) is not TreeNode dragged)
+                    return;
+                var target = _tree.GetNodeAt(_tree.PointToClient(new Point(e.X, e.Y)));
+                if (dragged.Tag is FolderTag moving)
+                {
+                    if (FolderDropParent(moving.Path, target?.Tag) is { } parent)
+                        MoveFolderTo(moving.Path, parent, ask: true);
+                    return;
+                }
+                if (dragged.Tag is not RdpConnection c)
+                    return;
+                if (DropConnection(c, target?.Tag))
                 {
                     SaveConnections();
-                    RefreshTree(new FolderTag(newPath));
+                    RefreshTree(c);
                 }
-                return;
             }
-            if (dragged.Tag is not RdpConnection c)
-                return;
-            if (DropConnection(c, target?.Tag))
+            catch (Exception ex)
             {
-                SaveConnections();
-                RefreshTree(c);
+                // Un errore durante il trascinamento non deve chiudere l'app né lasciare l'elenco a metà.
+                AppLog.Default?.Warning("Trascinamento nell'elenco non riuscito: " + ex.Message);
+                MessageBox.Show(this, "Spostamento non riuscito: " + ex.Message, "Sposta", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                RefreshTree();
             }
         };
 
@@ -442,16 +460,112 @@ public sealed partial class MainForm : Form
     };
 
     /// <summary>
-    /// Cartella trascinata: dentro un'altra cartella, o nella radice se si lascia sul vuoto o su una sezione.
-    /// Restituisce il nuovo percorso, null se non si può (dentro se stessa, nome già presente).
+    /// Dove finisce una cartella lasciata su <paramref name="target"/>: dentro la cartella, nella cartella della connessione,
+    /// in cima all'elenco ("") se si lascia sul vuoto; null sopra Preferiti e Recenti (hanno un ordine proprio).
     /// </summary>
-    internal string? DropFolder(string moving, object? target) => target switch
+    internal static string? FolderDropParent(string moving, object? target) => target switch
     {
-        FolderTag f => _doc.MoveFolder(moving, f.Path),
-        RdpConnection other => _doc.MoveFolder(moving, other.Group),
+        FolderTag f => f.Path,
+        RdpConnection other => other.Group,
         QuickTag or SectionTag => null,
-        _ => _doc.MoveFolder(moving, ""),
+        _ => "",
     };
+
+    /// <summary>Cartella trascinata, senza conferma: restituisce il nuovo percorso, null se non si può (vedi <see cref="ConnectionsDocument.WhyCannotMoveFolder"/>).</summary>
+    internal string? DropFolder(string moving, object? target) =>
+        FolderDropParent(moving, target) is { } parent ? _doc.MoveFolder(moving, parent) : null;
+
+    /// <summary>Vero se lasciare <paramref name="dragged"/> su <paramref name="target"/> sposta davvero qualcosa (serve al cursore e all'evidenziazione).</summary>
+    internal bool CanDropOn(object? dragged, object? target) => dragged switch
+    {
+        FolderTag f => FolderDropParent(f.Path, target) is { } parent
+                       && _doc.WhyCannotMoveFolder(f.Path, parent) is null
+                       && !_doc.MovedFolderPath(f.Path, parent).Equals(f.Path, StringComparison.CurrentCultureIgnoreCase),
+        RdpConnection c => target is not (QuickTag or SectionTag) && !ReferenceEquals(target, c),
+        _ => false,
+    };
+
+    private TreeNode? _dropHighlight;
+
+    private void SetDropHighlight(TreeNode? node)
+    {
+        if (ReferenceEquals(node, _dropHighlight))
+            return;
+        _dropHighlight = node;
+        NativeMethods.SetDropHighlight(_tree, node);
+    }
+
+    /// <summary>Testo della conferma per spostare la cartella <paramref name="path"/> in <paramref name="parent"/> ("" = in cima).</summary>
+    internal string FolderMoveQuestion(string path, string parent)
+    {
+        var name = ConnectionsDocument.FolderLeafName(path);
+        var where = parent.Length > 0 ? $"dentro la cartella «{parent}»" : "in cima all'elenco (fuori da ogni cartella)";
+        var text = $"Spostare la cartella «{name}» {where}?";
+        if (_doc.FolderMoveMerges(path, parent))
+            text += $"\n\nLì c'è già una cartella «{name}»: le due cartelle verranno unite (le connessioni uguali non si duplicano).";
+        return text;
+    }
+
+    /// <summary>Risposta alla conferma di spostamento nelle prove (null = si chiede davvero).</summary>
+    internal Func<string, bool>? ConfirmFolderMoveForTests { get; set; }
+
+    /// <summary>Messaggi che nelle prove sostituiscono le finestre di avviso dello spostamento.</summary>
+    internal List<string>? FolderMoveNoticesForTests { get; set; }
+
+    /// <summary>
+    /// Sposta la cartella <paramref name="path"/> in <paramref name="parent"/> ("" = in cima), dopo la conferma se
+    /// <paramref name="ask"/>. Spiega perché non si può quando non si può. Vero se l'ha spostata.
+    /// </summary>
+    internal bool MoveFolderTo(string path, string parent, bool ask)
+    {
+        if (_doc.WhyCannotMoveFolder(path, parent) is { } reason)
+        {
+            if (FolderMoveNoticesForTests is { } notices)
+                notices.Add(reason);
+            else
+                MessageBox.Show(this, reason, "Sposta cartella", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return false;
+        }
+        if (_doc.MovedFolderPath(path, parent).Equals(RdpConnection.NormalizeGroup(path), StringComparison.CurrentCultureIgnoreCase))
+            return false; // è già lì
+        if (ask)
+        {
+            var question = FolderMoveQuestion(path, parent);
+            bool yes = ConfirmFolderMoveForTests is { } confirm
+                ? confirm(question)
+                : MessageBox.Show(this, question, "Sposta cartella", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            if (!yes)
+                return false;
+        }
+        if (_doc.MoveFolder(path, parent) is not { } newPath)
+            return false;
+        SaveConnections();
+        RefreshTree(new FolderTag(newPath));
+        return true;
+    }
+
+    /// <summary>Destinazioni possibili per «Sposta in…» della cartella: in cima e le cartelle che non sono lei o sue sottocartelle.</summary>
+    internal const string TopLevelChoice = "(nessuna cartella, in cima)";
+
+    internal IReadOnlyList<string> FolderMoveChoices(string path) =>
+        new[] { TopLevelChoice }.Concat(_doc.AllGroups().Where(g => _doc.WhyCannotMoveFolder(path, g) is null)).ToList();
+
+    /// <summary>«Sposta in…» della cartella selezionata: sceglie la destinazione da un elenco (anche in cima all'elenco).</summary>
+    private void MoveSelectedFolder()
+    {
+        if (_tree.SelectedNode?.Tag is not FolderTag f)
+            return;
+        var choices = FolderMoveChoices(f.Path);
+        var current = ConnectionsDocument.ParentFolder(f.Path);
+        using var dlg = new ChoiceDialog("Sposta cartella", $"Dove spostare la cartella «{ConnectionsDocument.FolderLeafName(f.Path)}»?",
+            choices, current.Length > 0 ? current : TopLevelChoice, editable: false);
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.SelectedIndex < 0)
+            return;
+        var parent = dlg.SelectedIndex == 0 ? "" : choices[dlg.SelectedIndex];
+        // La scelta è già esplicita: si chiede ancora solo se due cartelle si uniscono.
+        MoveFolderTo(f.Path, parent, ask: _doc.FolderMoveMerges(f.Path, parent));
+    }
 
     private static string? CollapseKey(TreeNode? node) => node?.Tag switch
     {
