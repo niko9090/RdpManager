@@ -57,6 +57,21 @@ public static class MarshmelloVpnInstall
         }
     }
 
+    /// <summary>
+    /// Il passaggio a marshmelloVPN è fallito ed è tornato indietro (c'è «migrazione-fallita.txt», non «migrato.txt»):
+    /// marshmelloVPN è installata ma senza tunnel, quello integrato è ancora lì e resta l'unico che funziona.
+    /// </summary>
+    public static bool ImportFailedAndRolledBack(string commonAppData) =>
+        File.Exists(MigrationFailedFile(commonAppData)) && !File.Exists(MigratedFile(commonAppData));
+
+    /// <summary>
+    /// marshmelloVPN gestisce davvero la VPN: installata e non con un passaggio fallito. Dopo un passaggio fallito il tunnel
+    /// integrato si deve poter riaccendere (al riavvio del PC, o se cade) finché il nuovo tentativo, il giorno dopo, non riesce:
+    /// altrimenti il PC resterebbe senza VPN.
+    /// </summary>
+    public static bool ManagesTunnel(IVpnServiceControl control, Action<string>? log = null, string? commonAppData = null) =>
+        IsInstalled(control, log) && !ImportFailedAndRolledBack(commonAppData ?? CommonAppData);
+
     /// <summary>Vero se c'è ancora il servizio del tunnel integrato («RdpManagerVpn»).</summary>
     public static bool OldTunnelExists(IVpnServiceControl control)
     {

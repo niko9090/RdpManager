@@ -61,7 +61,7 @@ public sealed class WireGuardNtTunnel(IVpnElevator elevator, IVpnServiceControl 
         if (Stato is TunnelState.Acceso or TunnelState.InAvvio)
             return;
         // Con marshmelloVPN installata il servizio integrato non si ricrea mai (due tunnel, due registrazioni dello stesso PC).
-        if (MarshmelloVpnInstall.IsInstalled(control))
+        if (MarshmelloVpnInstall.ManagesTunnel(control))
             throw new VpnException(ManagedByClientMessage);
 
         var text = config.ToConf();

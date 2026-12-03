@@ -688,6 +688,31 @@ public sealed class VpnMigrationTests : IDisposable
         Assert.True(MarshmelloVpnInstall.IsInstalled(new ThrowingControl()));
     }
 
+    [Fact]
+    public void PassaggioFallitoETornatoIndietro_IlVecchioTunnelSiPuoRiaccendere_FinoAlNuovoTentativoRiuscito()
+    {
+        var data = MarshmelloVpnInstall.DataFolder(Common);
+        Directory.CreateDirectory(data);
+        var installed = new OnlyClientControl();
+
+        Assert.True(MarshmelloVpnInstall.ManagesTunnel(installed, commonAppData: Common)); // installata, nessun esito: gestisce lei
+
+        File.WriteAllText(MarshmelloVpnInstall.MigrationFailedFile(Common), "nessun handshake");
+        Assert.True(MarshmelloVpnInstall.ImportFailedAndRolledBack(Common));
+        Assert.False(MarshmelloVpnInstall.ManagesTunnel(installed, commonAppData: Common)); // al riavvio il vecchio tunnel riparte
+
+        File.WriteAllText(MarshmelloVpnInstall.MigratedFile(Common), "ok"); // il tentativo del giorno dopo è riuscito
+        Assert.True(MarshmelloVpnInstall.ManagesTunnel(installed, commonAppData: Common));
+    }
+
+    private sealed class OnlyClientControl : IVpnServiceControl
+    {
+        public TunnelState Query(string serviceName) => TunnelState.Spento;
+        public bool Exists(string serviceName) => serviceName == MarshmelloVpnInstall.ServiceName;
+        public void Start(string serviceName) { }
+        public void Stop(string serviceName) { }
+    }
+
     private sealed class ThrowingControl : IVpnServiceControl
     {
         public TunnelState Query(string serviceName) => throw new InvalidOperationException("scm");
