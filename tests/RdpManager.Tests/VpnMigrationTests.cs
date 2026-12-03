@@ -214,22 +214,57 @@ public sealed class VpnMigrationTests : IDisposable
     {
         var programData = Path.Combine(Common, "RdpManager");
         var services = new FakeServices(oldTunnel: true);
-        Assert.False(VpnMigrationTrigger.Gather(services, programData, Common).OldConfExists);
+        Assert.False(VpnMigrationTrigger.Gather(services, programData, Common, Now).OldConfExists);
         Directory.CreateDirectory(VpnPaths.Directory(programData));
         File.WriteAllText(VpnPaths.Conf(programData, VpnDefaults.TunnelName), "[Interface]");
-        var facts = VpnMigrationTrigger.Gather(services, programData, Common);
-        Assert.Equal(new VpnMigrationFacts(true, false, true, null, false), facts);
+        var facts = VpnMigrationTrigger.Gather(services, programData, Common, Now);
+        Assert.Equal(new VpnMigrationFacts(true, false, true, null, false, OldTunnelHealthy: false), facts); // nessuno stato.txt
+        WriteOldTunnelStatus(Now.AddMinutes(-1));
+        Assert.True(VpnMigrationTrigger.Gather(services, programData, Common, Now).OldTunnelHealthy);
 
         new VpnMigrationMarker(VpnMigrationMarker.Failed, Now.AddHours(-2), "prova").Write(VpnMigrationPaths.Marker(programData));
         WriteClientOutcome(false, "nessun handshake");
-        facts = VpnMigrationTrigger.Gather(services, programData, Common);
+        facts = VpnMigrationTrigger.Gather(services, programData, Common, Now);
         Assert.Equal(VpnMigrationMarker.Failed, facts.Marker!.State);
         Assert.Equal(Now.AddHours(-2), facts.Marker.WhenUtc);
         Assert.True(facts.ClientImportFailed);
         Assert.False(VpnMigrationTrigger.TryRun(services, programData, Common, Now, _ => { }));
         Assert.Empty(services.Calls);
+        // 25 ore dopo il fallimento si riprova, ma solo con il tunnel integrato che parla col server (handshake recente)
+        Assert.False(VpnMigrationTrigger.TryRun(services, programData, Common, Now.AddHours(23), _ => { }));
+        Assert.Empty(services.Calls);
+        WriteOldTunnelStatus(Now.AddHours(23).AddMinutes(-1));
         Assert.True(VpnMigrationTrigger.TryRun(services, programData, Common, Now.AddHours(23), _ => { }));
         Assert.Contains("start RdpManagerVpn --migra", services.Calls);
+    }
+
+    private void WriteOldTunnelStatus(DateTime handshakeUtc, string? programData = null)
+    {
+        programData ??= Path.Combine(Common, "RdpManager");
+        Directory.CreateDirectory(VpnPaths.Directory(programData));
+        File.WriteAllText(VpnPaths.Status(programData), new VpnStatus(handshakeUtc, 1, 1, handshakeUtc).Format());
+    }
+
+    [Fact]
+    public void Trigger_TunnelIntegratoSenzaHandshakeRecente_SiAspetta()
+    {
+        // Subito dopo un aggiornamento o un cambio di chiave il tunnel integrato non parla ancora col server: marshmelloVPN
+        // erediterebbe una configurazione che non va. Si riprova al controllo dopo (ogni 15 minuti).
+        Assert.False(VpnMigrationTrigger.ShouldTrigger(AllTrue() with { OldTunnelHealthy = false }, Now));
+        Assert.True(VpnMigrationTrigger.CheckInterval <= TimeSpan.FromMinutes(15));
+    }
+
+    [Fact]
+    public void Trigger_TunnelSano_SoloConHandshakeDegliUltimiMinuti()
+    {
+        var programData = Path.Combine(Common, "RdpManager");
+        Assert.False(VpnMigrationTrigger.IsOldTunnelHealthy(programData, Now)); // nessuno stato.txt
+        WriteOldTunnelStatus(Now.AddMinutes(-4));
+        Assert.True(VpnMigrationTrigger.IsOldTunnelHealthy(programData, Now));
+        WriteOldTunnelStatus(Now.AddMinutes(-6));
+        Assert.False(VpnMigrationTrigger.IsOldTunnelHealthy(programData, Now));
+        File.WriteAllText(VpnPaths.Status(programData), new VpnStatus(null, 0, 0, Now).Format()); // mai un handshake
+        Assert.False(VpnMigrationTrigger.IsOldTunnelHealthy(programData, Now));
     }
 
     [Fact]
@@ -261,14 +296,29 @@ public sealed class VpnMigrationTests : IDisposable
 
     [Theory]
     [InlineData(new[] { "--migra" }, true)]
+    [InlineData(new[] { "RdpManagerVpn", "--migra" }, true)]
     [InlineData(new string[0], false)]
     [InlineData(new[] { "--migra", "C:\\altro.exe" }, false)]
+    [InlineData(new[] { "altro", "--migra" }, false)]
+    [InlineData(new[] { "RdpManagerVpn", "--migra", "x" }, false)]
     [InlineData(new[] { "--MIGRA" }, false)]
     [InlineData(new[] { "-migra" }, false)]
     [InlineData(new[] { "--migra " }, false)]
     public void Servizio_SoloEsattamenteMigra_AvviaIlPassaggio(string[] args, bool expected)
     {
         Assert.Equal(expected, VpnMigrateServiceArgs.IsMigrateRequest(args));
+    }
+
+    [Fact]
+    public void Servizio_VettoreDiStartService_HaIlNomeDelServizioPerPrimo()
+    {
+        // StartService vuole il nome del servizio come primo argomento: senza, ServiceMain riceveva solo «--migra» come
+        // argv[0], lo saltava come nome e il passaggio non partiva mai (provato su un PC vero).
+        Assert.Equal(["RdpManagerVpn", "--migra"], ScControl.ServiceArgVector("RdpManagerVpn", ["--migra"]));
+        Assert.Empty(ScControl.ServiceArgVector("RdpManagerVpn", []));
+        var received = ScControl.ServiceArgVector(WireGuardNtTunnel.ServiceName, [VpnMigrateServiceArgs.Flag]);
+        Assert.True(VpnMigrateServiceArgs.IsMigrateRequest(received[1..]));                 // ServiceMain salta argv[0]
+        Assert.True(VpnMigrateServiceArgs.IsMigrateRequest(received));                      // nome ripetuto dal sistema
     }
 
     [Fact]

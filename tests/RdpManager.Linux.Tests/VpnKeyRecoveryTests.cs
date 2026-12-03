@@ -16,6 +16,7 @@ public class VpnKeyRecoveryTests
         public DateTime Now { get; set; } = new(2026, 11, 24, 12, 0, 0, DateTimeKind.Utc);
         public bool SignedIn { get; set; } = true;
         public List<(string Name, string Key)> Registered { get; } = [];
+        public string ProfilePath { get; } = Path.Combine(AppPaths.TestRoot ?? Path.GetTempPath(), "rdpm-rec-" + Guid.NewGuid().ToString("N") + ".json");
         public LinuxVpnKeyRecovery Recovery { get; }
 
         public Harness(bool registered = true)
@@ -33,7 +34,7 @@ public class VpnKeyRecoveryTests
             {
                 Registered.Add((name, key));
                 return Task.FromResult(new VpnGrant("pc", Profile.Address, Profile.ServerPublicKey, Profile.Endpoint, VpnDefaults.Network, "", 25));
-            }, () => Now);
+            }, () => Now, profilePath: () => ProfilePath);
         }
 
         public async Task<string> TickAfter(TimeSpan wait)
@@ -68,6 +69,17 @@ public class VpnKeyRecoveryTests
         Assert.Equal(h.Profile.PublicKey, h.Registered[0].Key);
         Assert.Equal(before, h.Profile.PrivateKeyProtected); // nessuna chiave nuova
         Assert.DoesNotContain(h.Profile.PublicKey!, line);
+    }
+
+    [Fact]
+    public async Task Il_nome_dato_dal_server_si_salva_nel_profilo_indicato()
+    {
+        // Prima si salvava nel percorso predefinito: nelle prove era il vpn.json vero del PC, che poi rifaceva le chiavi.
+        var h = new Harness { HandshakeOutput = "AAAA=\t0\n" };
+        await h.TickAfter(Past);
+        Assert.Single(h.Registered);
+        Assert.True(File.Exists(h.ProfilePath));
+        Assert.Equal("pc", VpnProfile.Load(h.ProfilePath).PcName);
     }
 
     [Fact]

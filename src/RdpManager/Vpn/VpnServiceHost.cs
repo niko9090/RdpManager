@@ -241,7 +241,9 @@ internal static class VpnServiceHost
         public int ServiceType, CurrentState, ControlsAccepted, Win32ExitCode, ServiceSpecificExitCode, CheckPoint, WaitHint;
     }
 
-    [DllImport("advapi32.dll", SetLastError = true)]
+    // Unicode (StartServiceCtrlDispatcherW): il nome nella tabella è UTF-16 e ServiceMain riceve argomenti UTF-16, come li
+    // legge StartArgs. Con la versione ANSI gli argomenti di avvio (--migra) arrivavano illeggibili.
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool StartServiceCtrlDispatcher([In] ServiceTableEntry[] table);
 

@@ -143,8 +143,11 @@ public sealed class UpdateVpnServiceTests
             dir = Path.GetDirectoryName(dir);
         Assert.NotNull(dir);
         var iss = File.ReadAllText(Path.Combine(dir!, "installer", "RdpManager.iss"));
-        Assert.Contains("net.exe", iss);
-        Assert.Contains("stop " + WireGuardNtTunnel.ServiceName, iss);
+        // «sc.exe stop», non «net stop»: net vuole anche l'elenco dei servizi dipendenti, negato agli utenti (codice 2,
+        // servizio acceso, file in uso, installazione annullata).
+        Assert.Contains("sc.exe stop " + WireGuardNtTunnel.ServiceName, iss);
+        Assert.DoesNotContain("net.exe", iss);
+        Assert.Contains("WaitForStatus", iss);
         Assert.Contains("function PrepareToInstall", iss);
         Assert.True(iss.IndexOf("StopVpnService;", iss.IndexOf("function InitializeSetup", StringComparison.Ordinal), StringComparison.Ordinal) > 0);
     }

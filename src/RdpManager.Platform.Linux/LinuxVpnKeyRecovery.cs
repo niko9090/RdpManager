@@ -7,8 +7,12 @@ namespace RdpManager.Platform.Linux;
 /// ultimi <see cref="StaleAfter"/>), account attivo e PC già registrato → si rimanda UNA volta al server la chiave pubblica
 /// attuale con <see cref="VpnKeySync.ReRegisterAsync"/>. Nessuna chiave nuova; mai chiavi o codici nel testo restituito.
 /// </summary>
+/// <param name="profilePath">
+/// Dove sta il profilo, letto al momento (null o valore null = percorso predefinito): se il server cambia nome o dati si salva
+/// lì, mai altrove (nelle prove il predefinito sarebbe il profilo vero dell'utente).
+/// </param>
 public sealed class LinuxVpnKeyRecovery(LinuxWireGuard vpn, Func<VpnProfile> loadProfile, Func<bool> signedIn, VpnRegistrar register,
-    Func<DateTime>? utcNow = null, VpnKeyWatchdog? watchdog = null)
+    Func<DateTime>? utcNow = null, VpnKeyWatchdog? watchdog = null, Func<string?>? profilePath = null)
 {
     public static readonly TimeSpan Grace = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
@@ -61,7 +65,7 @@ public sealed class LinuxVpnKeyRecovery(LinuxWireGuard vpn, Func<VpnProfile> loa
     /// <summary>Ri-registra la chiave; se il server ha risposto con dati diversi il profilo è già aggiornato e il tunnel va riavviato.</summary>
     private async Task<string> RecoverAsync(VpnProfile profile, CancellationToken ct)
     {
-        var result = await VpnKeySync.ReRegisterAsync(profile, register, ct).ConfigureAwait(false);
+        var result = await VpnKeySync.ReRegisterAsync(profile, register, ct, profilePath?.Invoke()).ConfigureAwait(false);
         if (!result.ProfileChanged)
             return result.Message;
         var r = await vpn.DisconnectAsync(ct).ConfigureAwait(false);

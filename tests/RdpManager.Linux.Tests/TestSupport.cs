@@ -14,7 +14,22 @@ internal static class TestModuleInit
     [ModuleInitializer]
     internal static void Init()
     {
-        SecretStore.Current = new FileKeySecretStore(Path.Combine(Path.GetTempPath(), "rdpm-linux-tests-" + Guid.NewGuid().ToString("N") + ".key"));
+        // Le prove non scrivono mai nei dati veri dell'utente (connessioni, profilo VPN, registro): tutto in una cartella
+        // temporanea, tolta a fine esecuzione. Una prova che salvava nel percorso predefinito sostituiva il vpn.json vero.
+        var root = Path.Combine(Path.GetTempPath(), "rdpm-linux-tests-" + Guid.NewGuid().ToString("N"));
+        AppPaths.TestRoot = root;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        };
+        SecretStore.Current = new FileKeySecretStore(Path.Combine(root, "secret.key"));
         SecretStore.Current.Protect([1], null); // crea subito la chiave, prima che partano i test in parallelo
         KdfSettings.ExportIterations = 1000;
         KdfSettings.PinIterations = 10_000;

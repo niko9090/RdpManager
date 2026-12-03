@@ -9,13 +9,19 @@ public static class AppPaths
 {
     public const string AppFolderName = "RdpManager";
 
+    /// <summary>
+    /// Solo per le prove (la impostano i progetti di test all'avvio): se c'è, configurazione e dati stanno qui sotto e non nelle
+    /// cartelle vere dell'utente. Una prova che salvava nel percorso predefinito sostituiva il profilo VPN vero del PC.
+    /// </summary>
+    public static string? TestRoot { get; set; }
+
     /// <summary>Configurazione e archivio (Windows: %APPDATA%\RdpManager; Linux: ~/.config/RdpManager).</summary>
-    public static string ConfigFolder => ResolveConfig(
+    public static string ConfigFolder => TestRoot is { } root ? Path.Combine(root, "config", AppFolderName) : ResolveConfig(
         OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable,
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
 
     /// <summary>Dati locali: log, aggiornamenti, riserva cifrata (Windows: %LOCALAPPDATA%\RdpManager; Linux: ~/.local/share/RdpManager).</summary>
-    public static string DataFolder => ResolveData(
+    public static string DataFolder => TestRoot is { } root ? Path.Combine(root, "data", AppFolderName) : ResolveData(
         OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable,
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
 

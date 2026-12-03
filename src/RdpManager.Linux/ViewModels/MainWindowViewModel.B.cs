@@ -93,7 +93,7 @@ public sealed partial class MainWindowViewModel
             });
         _vpnAuto = new LinuxVpnAutoConnector(VpnFactory(), () => VpnProfile.Load(VpnProfilePath));
         _vpnRecovery = new LinuxVpnKeyRecovery(VpnFactory(), () => VpnProfile.Load(VpnProfilePath),
-            () => SyncService.SignedIn, (name, key, ct) => SyncService.RequestVpnAsync(name, key, ct));
+            () => SyncService.SignedIn, (name, key, ct) => SyncService.RequestVpnAsync(name, key, ct), profilePath: () => VpnProfilePath);
         _ = AutoConnectVpnAsync();
         _vpnWatch = new Timer(_ => _ = AutoConnectVpnAsync(), null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
         _syncPoll = new Timer(_ => _ = RunSyncAsync(manual: false), null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
