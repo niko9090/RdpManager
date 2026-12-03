@@ -116,14 +116,34 @@ public static class WindowBehaviors
 #pragma warning restore CS0618
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
         tree.AddHandler(InputElement.PointerReleasedEvent, (_, _) => pressed = null, RoutingStrategies.Tunnel, handledEventsToo: true);
+        // La riga sotto il puntatore resta evidenziata (classe «dropTarget») e il cursore dice se lì si può lasciare.
+        TreeViewItem? highlighted = null;
+        void Highlight(TreeViewItem? item)
+        {
+            if (ReferenceEquals(item, highlighted))
+                return;
+            highlighted?.Classes.Set("dropTarget", false);
+            highlighted = item;
+            highlighted?.Classes.Set("dropTarget", true);
+        }
         tree.AddHandler(DragDrop.DragOverEvent, (_, e) =>
         {
+            bool ok = false;
+            TreeViewItem? item = null;
 #pragma warning disable CS0618
-            e.DragEffects = e.Data.Contains(DragFormat) ? DragDropEffects.Move : DragDropEffects.None;
+            if (tree.DataContext is MainWindowViewModel vm && e.Data.Get(DragFormat) is string key && vm.FindNode(key) is { } source)
 #pragma warning restore CS0618
+            {
+                item = ItemAt(e.Source);
+                ok = vm.CanDrop(source, item?.DataContext as TreeNodeViewModel);
+            }
+            e.DragEffects = ok ? DragDropEffects.Move : DragDropEffects.None;
+            Highlight(ok ? item : null);
         });
-        tree.AddHandler(DragDrop.DropEvent, (_, e) =>
+        tree.AddHandler(DragDrop.DragLeaveEvent, (_, _) => Highlight(null));
+        tree.AddHandler(DragDrop.DropEvent, async (_, e) =>
         {
+            Highlight(null);
             try
             {
                 if (tree.DataContext is not MainWindowViewModel vm)
@@ -136,9 +156,9 @@ public static class WindowBehaviors
                 if (source is null)
                     return;
                 var target = NodeAt(e.Source);
-                if (target != source)
-                    vm.MoveNode(source, target);
                 e.Handled = true;
+                if (target != source)
+                    await vm.DropNodeAsync(source, target);
             }
             catch (Exception ex)
             {
@@ -146,6 +166,9 @@ public static class WindowBehaviors
             }
         });
     }
+
+    private static TreeViewItem? ItemAt(object? source) =>
+        (source as Visual)?.FindAncestorOfType<TreeViewItem>(includeSelf: true);
 
     private static TreeNodeViewModel? NodeAt(object? source) =>
         (source as Visual)?.FindAncestorOfType<TreeViewItem>(includeSelf: true)?.DataContext as TreeNodeViewModel;

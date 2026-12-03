@@ -48,6 +48,13 @@
   <Style Selector="TreeViewItem">
     <Setter Property="MinHeight" Value="22" />
   </Style>
+  <!-- Trascinamento: la riga su cui si lascerebbe è evidenziata (come TVGN_DROPHILITE nel programma Windows). -->
+  <Style Selector="TreeViewItem.dropTarget /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource AppAccentBrush}" />
+  </Style>
+  <Style Selector="TreeViewItem.dropTarget /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource AppHighlightTextBrush}" />
+  </Style>
   <Style Selector="TreeView">
     <Setter Property="Background" Value="{DynamicResource AppSidebarBrush}" />
     <Setter Property="BorderThickness" Value="0" />
