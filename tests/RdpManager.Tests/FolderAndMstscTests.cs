@@ -43,6 +43,15 @@ public class FolderTests
     }
 
     [Fact]
+    public void RenameFolder_WithASlash_DoesNotNestIt()
+    {
+        var doc = SampleDoc();
+        Assert.Equal("Clienti/Rossi-Casa", doc.RenameFolder("Clienti/Rossi", "Rossi/Casa"));
+        Assert.Equal("Clienti/Rossi-Casa", doc.Connections[0].Group);
+        Assert.DoesNotContain(doc.AllGroups(), g => g.StartsWith("Clienti/Rossi/", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void RenameTopFolder_DoesNotTouchFolderWithSamePrefix()
     {
         var doc = SampleDoc();
