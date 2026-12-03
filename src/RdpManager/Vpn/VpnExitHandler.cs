@@ -12,7 +12,7 @@ public sealed class VpnExitHandler(IWireGuardTunnel tunnel, IVpnServiceControl c
     public const string ClientServiceName = MarshmelloVpnInstall.ServiceName;
 
     /// <summary>Vero se marshmelloVPN è installata col suo programma (nel dubbio sì: la VPN non si spegne).</summary>
-    public bool MarshmelloVpnInstalled() => MarshmelloVpnInstall.IsInstalled(control, log);
+    public bool MarshmelloVpnInstalled() => MarshmelloVpnInstall.ManagesTunnel(control, log);
 
     /// <summary>Alla chiusura vera: spegne la VPN integrata se serve. Restituisce vero se l'ha spenta.</summary>
     public bool OnExit(bool windowsEnding)

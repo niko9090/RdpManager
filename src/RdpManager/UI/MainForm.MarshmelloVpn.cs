@@ -84,7 +84,7 @@ public sealed partial class MainForm
     {
         if (IsDisposed)
             return;
-        var outcome = VpnClientTakeover.Apply(MarshmelloVpnInstall.IsInstalled(control), VpnProfile.DefaultPath,
+        var outcome = VpnClientTakeover.Apply(MarshmelloVpnInstall.ManagesTunnel(control), VpnProfile.DefaultPath,
             File.Exists(MarshmelloVpnInstall.MigratedFile(MarshmelloVpnInstall.CommonAppData)), VpnLog);
         if (outcome.StartTray)
             MarshmelloVpnInstall.StartTray(VpnLog);
