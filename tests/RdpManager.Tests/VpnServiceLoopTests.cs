@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.Net;
 using RdpManager.Core;
 using RdpManager.Vpn;
-using RdpManagerVpn;
 
 namespace RdpManager.Tests;
 
@@ -42,7 +41,7 @@ public class VpnServiceLoopTests
 
         public Rig(string conf, IReadOnlyList<IPAddress> local)
         {
-            var cfg = ClientProfile.Check(conf).Config!;
+            var cfg = WireGuardConfig.Parse(conf);
             _block = WireGuardNtStructs.BuildConfiguration(cfg, IPAddress.Loopback);
             var runner = new VpnTunnelRunner(new Driver(() => { Handshake = null; return new Adapter(Block); }), h =>
             {
@@ -73,12 +72,12 @@ public class VpnServiceLoopTests
         }
     }
 
-    private static string ConfWithLan() => VpnClientProfileTests.Conf("LanEndpoint = 192.168.1.117:51820\nAllowedIPs = 10.66.0.0/24\n");
+    private static string ConfWithLan() => VpnTestConf.Conf("LanEndpoint = 192.168.1.117:51820\nAllowedIPs = 10.66.0.0/24\n");
 
     [Fact]
     public void TunnelCheRispondeva_ESmette_VieneRicreato_ConNomeRisoltoDiNuovo()
     {
-        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere);
+        var rig = new Rig(VpnTestConf.Conf(), Elsewhere);
         rig.Loop.Tick();
         Assert.Single(rig.Hosts);
 
@@ -94,7 +93,7 @@ public class VpnServiceLoopTests
     [Fact]
     public void TunnelVivo_NonSiTocca()
     {
-        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere);
+        var rig = new Rig(VpnTestConf.Conf(), Elsewhere);
         rig.Loop.Tick();
         for (int i = 0; i < 10; i++)
         {
@@ -108,7 +107,7 @@ public class VpnServiceLoopTests
     [Fact]
     public void SenzaEndpointLan_MaiRisposto_SiRicreaDopoDueMinuti()
     {
-        var rig = new Rig(VpnClientProfileTests.Conf(), OnLan);
+        var rig = new Rig(VpnTestConf.Conf(), OnLan);
         rig.Loop.Tick();
         rig.Run(TimeSpan.FromSeconds(100));
         Assert.Equal(0, rig.Loop.Restarts);
@@ -140,7 +139,7 @@ public class VpnServiceLoopTests
     [Fact]
     public void AccensioneFallita_NonFermaIlServizio_ERiprova()
     {
-        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere) { ResolveFails = true };
+        var rig = new Rig(VpnTestConf.Conf(), Elsewhere) { ResolveFails = true };
         rig.Loop.Tick();                   // rete non pronta: nome non risolto
         Assert.Empty(rig.Hosts);
         rig.ResolveFails = false;
@@ -151,7 +150,7 @@ public class VpnServiceLoopTests
     [Fact]
     public void Stato_TieneLaPrimaAccensione_AncheDopoIlRiavvioDelTunnel()
     {
-        var rig = new Rig(VpnClientProfileTests.Conf(), Elsewhere);
+        var rig = new Rig(VpnTestConf.Conf(), Elsewhere);
         rig.Loop.Tick();
         var started = rig.Now;
         rig.Handshake = rig.Now;

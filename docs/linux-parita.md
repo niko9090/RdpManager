@@ -110,8 +110,8 @@ Percorsi Windows relativi a `src/RdpManager/UI/` salvo dove indicato; «Core» =
 | 63 | VPN WireGuard integrata: crea chiavi, profilo, copia frammento, stato tunnel | A | `VpnForm.cs`, `MainForm.Vpn.cs` | `VpnProfile`, `WireGuardConfig`, `WireGuardKeys` | dialogo; le chiavi sono in Core |
 | 64 | Collegamento della VPN dal server (provisioning del dispositivo) | A | `VpnForm.cs`, `Vpn/VpnHelper.cs` | `VpnProvisioning`, `SyncHttp` | chiamata API + dialogo |
 | 65 | Avvio/arresto del tunnel | ~ | `Vpn/WireGuardNative.cs`, `Vpn/VpnServiceHost.cs`, `Vpn/WireGuardNt*.cs` | `IWireGuardTunnel` | backend già pronto (`LinuxWireGuard`: `nmcli` o `wg-quick` con `pkexec`); manca l'interfaccia che lo usa |
-| 66 | Servizio e icona del client VPN autonomo (`RdpManagerVpn`) | NA | `src/RdpManagerVpn/*` | — | servizio Windows con driver WireGuardNT; su Linux lo sostituiscono NetworkManager / `wg-quick` |
-| 67 | Avvio automatico con il sistema | NA | `RdpManagerVpn/AutoStart.cs` | — | riguarda il client VPN Windows; su Linux sarebbe un `.desktop` in `autostart`, da decidere |
+| 66 | Servizio e icona del client VPN autonomo (`RdpManagerVpn`) | NA | repository [marshmelloVPN](https://github.com/niko9090/marshmelloVPN) (dalla 1.21) | — | servizio Windows con driver WireGuardNT; su Linux lo sostituiscono NetworkManager / `wg-quick` |
+| 67 | Avvio automatico con il sistema | NA | repository marshmelloVPN | — | riguarda il client VPN Windows; su Linux sarebbe un `.desktop` in `autostart`, da decidere |
 
 ## Numeri
 

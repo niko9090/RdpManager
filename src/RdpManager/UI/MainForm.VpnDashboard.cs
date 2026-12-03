@@ -34,7 +34,10 @@ public sealed partial class MainForm
                 return devices;
             }, OpenVpnDashboardPc,
             sendFile: (to, path, ct) => _sync.SendVpnFileAsync(to, path, ct),
-            names: () => VpnFolder.CustomNames(_doc), rename: RenameVpnPc);
+            names: () => VpnFolder.CustomNames(_doc), rename: RenameVpnPc)
+        {
+            LocalVpn = LocalVpnInfo,
+        };
         _vpnDashboard.FormClosed += (_, _) => _vpnDashboard = null;
         _vpnDashboard.Show(this);
     }

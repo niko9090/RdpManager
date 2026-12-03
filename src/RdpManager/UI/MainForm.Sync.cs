@@ -58,6 +58,9 @@ public sealed partial class MainForm
         _vpnWatch.Start();
         Shown += async (_, _) =>
         {
+            // Prima di tutto il passaggio a marshmelloVPN (se serve): poi la VPN integrata non si tocca più.
+            if (_backgroundChecks)
+                await RunVpnTransitionAsync();
             var vpnUp = false;
             if (_autoSync && !_shutdownCts.IsCancellationRequested
                 && await AutoConnectVpnAsync() is { Length: > 0 } autoLine && !IsDisposed)
@@ -75,6 +78,7 @@ public sealed partial class MainForm
             }
         };
         InitFileTransfer();
+        InitMarshmelloVpn();
         FormClosed += (_, _) =>
         {
             _syncDelay.Dispose();
@@ -129,9 +133,12 @@ public sealed partial class MainForm
     {
         try
         {
+            // marshmelloVPN installata: l'handshake si legge dal suo stato.txt (contratto §3), non dal tunnel integrato.
+            var client = await Task.Run(() => Vpn.MarshmelloVpnInstall.IsInstalled(new Vpn.ScControl()));
             for (var i = 0; i < 15 && !IsDisposed && !_shutdownCts.IsCancellationRequested; i++)
             {
-                if (CreateTunnel().Dettagli?.LastHandshakeUtc is not null)
+                var handshake = client ? Vpn.MarshmelloVpnInstall.LastHandshakeUtc() : CreateTunnel().Dettagli?.LastHandshakeUtc;
+                if (handshake is not null)
                     return;
                 await Task.Delay(1000, _shutdownCts.Token);
             }

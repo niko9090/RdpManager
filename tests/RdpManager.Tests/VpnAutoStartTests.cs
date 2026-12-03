@@ -24,7 +24,7 @@ public class VpnAutoStartTests
     private sealed class FakeControl(bool installed) : IVpnServiceControl
     {
         public TunnelState Query(string serviceName) => TunnelState.Spento;
-        public bool Exists(string serviceName) => installed;
+        public bool Exists(string serviceName) => installed && serviceName != MarshmelloVpnInstall.ServiceName;
         public void Start(string serviceName) { }
         public void Stop(string serviceName) { }
     }

@@ -47,7 +47,6 @@ public sealed class AppIconTests
 
     [Theory]
     [InlineData("src/RdpManager/RdpManager.csproj", "app.ico")]
-    [InlineData("src/RdpManagerVpn/RdpManagerVpn.csproj", "..\\RdpManager\\app.ico")]
     public void Csproj_DeclaresApplicationIcon_AndFileExists(string csproj, string expected)
     {
         var path = Path.Combine(Root, csproj.Replace('/', Path.DirectorySeparatorChar));
@@ -58,7 +57,6 @@ public sealed class AppIconTests
 
     [Theory]
     [InlineData("RdpManager.iss")]
-    [InlineData("RdpManagerVpn.iss")]
     public void Installers_UseIcon_ForSetupAndShortcuts(string iss)
     {
         var lines = File.ReadAllLines(Path.Combine(Root, "installer", iss));

@@ -8,23 +8,11 @@ namespace RdpManager.Vpn;
 /// </summary>
 public sealed class VpnExitHandler(IWireGuardTunnel tunnel, IVpnServiceControl control, Action<string>? log = null)
 {
-    /// <summary>Nome del servizio che registra l'installer di marshmelloVPN (src\RdpManagerVpn, ClientPaths.ServiceName).</summary>
-    public const string ClientServiceName = "RdpManagerVpnClient";
+    /// <summary>Nome del servizio che registra l'installer di marshmelloVPN (repository marshmelloVPN, contratto §3).</summary>
+    public const string ClientServiceName = MarshmelloVpnInstall.ServiceName;
 
-    /// <summary>Vero se marshmelloVPN è installata col suo programma.</summary>
-    public bool MarshmelloVpnInstalled()
-    {
-        try
-        {
-            return control.Exists(ClientServiceName);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-            // Nel dubbio la VPN non si spegne: meglio lasciarla accesa che toglierla a chi la usa.
-            log?.Invoke("Non riesco a capire se marshmelloVPN è installata: " + ex.Message);
-            return true;
-        }
-    }
+    /// <summary>Vero se marshmelloVPN è installata col suo programma (nel dubbio sì: la VPN non si spegne).</summary>
+    public bool MarshmelloVpnInstalled() => MarshmelloVpnInstall.IsInstalled(control, log);
 
     /// <summary>Alla chiusura vera: spegne la VPN integrata se serve. Restituisce vero se l'ha spenta.</summary>
     public bool OnExit(bool windowsEnding)

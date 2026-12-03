@@ -25,36 +25,18 @@ public class MarshmelloVpnNameTests
     public void Menu_e_finestre_di_Windows_si_chiamano_marshmelloVPN()
     {
         var menu = File.ReadAllText(RepoFile("src/RdpManager/UI/MainForm.cs"));
-        Assert.Contains("\"&marshmelloVPN (WireGuard)…\"", menu);
         Assert.Contains("\"&Plancia\"", menu);
         Assert.Contains("Text = \"marshmelloVPN (WireGuard)\";", File.ReadAllText(RepoFile("src/RdpManager/UI/VpnForm.cs")));
         Assert.Contains("\"Plancia marshmelloVPN\"", File.ReadAllText(RepoFile("src/RdpManager/UI/VpnDashboardForm.cs")));
     }
 
     [Fact]
-    public void Gli_installer_mostrano_il_nome_nuovo_ma_tengono_AppId_e_nomi_dei_file()
+    public void L_installer_mostra_il_nome_nuovo()
     {
-        var vpn = File.ReadAllText(RepoFile("installer/RdpManagerVpn.iss"));
-        Assert.Contains("#define AppName \"marshmelloVPN\"", vpn);
-        Assert.Contains("AppId={{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}", vpn);
-        Assert.Contains("OutputBaseFilename=RdpManagerVPN-Setup", vpn);
-        Assert.Contains("ValueName: \"RdpManagerVPN\"", vpn);
         var main = File.ReadAllText(RepoFile("installer/RdpManager.iss"));
         Assert.Contains("Gestore marshmelloVPN", main);
-    }
-
-    [Fact]
-    public void L_installer_VPN_toglie_la_vecchia_voce_del_menu_Start()
-    {
-        var vpn = File.ReadAllText(RepoFile("installer/RdpManagerVpn.iss"));
-        var start = vpn.IndexOf("[InstallDelete]", StringComparison.Ordinal);
-        Assert.True(start >= 0, "manca la sezione [InstallDelete]");
-        var end = vpn.IndexOf("\n[", start + 1, StringComparison.Ordinal);
-        var section = vpn[start..(end < 0 ? vpn.Length : end)];
-        Assert.Contains("Type: files; Name: \"{autoprograms}\\RdpManager VPN.lnk\"", section);
-        Assert.Contains("Type: filesandordirs; Name: \"{autoprograms}\\RdpManager VPN\"", section);
-        // la voce nuova resta
-        Assert.Contains("Name: \"{autoprograms}\\{#AppName}\"; Filename", vpn);
+        // il client marshmelloVPN ha il suo repository: qui non c'è più il suo installer
+        Assert.False(File.Exists(RepoFile("installer/RdpManagerVpn.iss")));
     }
 
     private static string RepoFile(string relative)

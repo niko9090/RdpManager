@@ -21,6 +21,8 @@ public sealed class WireGuardNtTunnel(IVpnElevator elevator, IVpnServiceControl 
 
     public const string ServiceName = "RdpManagerVpn";
 
+    public const string ManagedByClientMessage = "La VPN ora è il programma marshmelloVPN: aprilo dal menu Strumenti › Apri marshmelloVPN.";
+
     public TimeSpan StartTimeout { get; init; } = TimeSpan.FromSeconds(20);
     public Action<TimeSpan> Sleep { get; init; } = Thread.Sleep;
 
@@ -58,6 +60,9 @@ public sealed class WireGuardNtTunnel(IVpnElevator elevator, IVpnServiceControl 
             throw new ArgumentException(string.Join(" ", errors), nameof(config));
         if (Stato is TunnelState.Acceso or TunnelState.InAvvio)
             return;
+        // Con marshmelloVPN installata il servizio integrato non si ricrea mai (due tunnel, due registrazioni dello stesso PC).
+        if (MarshmelloVpnInstall.IsInstalled(control))
+            throw new VpnException(ManagedByClientMessage);
 
         var text = config.ToConf();
         if (IsInstalledWith(text) && TryStartDirectly())

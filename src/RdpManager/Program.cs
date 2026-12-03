@@ -17,6 +17,12 @@ internal static class Program
             Environment.Exit(VpnServiceHost.Run(tunnelName, programData));
             return;
         }
+        // «--vpn-migra»: lanciato come SYSTEM dal servizio (avviato con «--migra»): passaggio a marshmelloVPN. Nessun altro argomento.
+        if (VpnMigrateCommand.IsMigrateMode(args))
+        {
+            Environment.Exit(VpnMigrateCommand.Run(programData));
+            return;
+        }
         // «--vpn-helper su|giu|rimuovi …»: assistente elevato (UAC) che registra, ferma o rimuove il servizio del tunnel.
         if (VpnHelper.IsHelperMode(args))
         {

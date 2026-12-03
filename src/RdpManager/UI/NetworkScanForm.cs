@@ -137,8 +137,13 @@ internal sealed class NetworkScanForm : TouchForm
     {
         try
         {
-            return MainForm.CreateTunnel().Dettagli is { } d
-                && d.ServerUnreachable(DateTime.UtcNow, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5));
+            var control = new Vpn.ScControl();
+            var status = Vpn.MarshmelloVpnInstall.IsInstalled(control)
+                ? control.Query(Vpn.MarshmelloVpnInstall.ServiceName) == Vpn.TunnelState.Acceso
+                    ? Vpn.MarshmelloVpnInstall.ReadStatus(Vpn.MarshmelloVpnInstall.StatusFile(Vpn.MarshmelloVpnInstall.CommonAppData))
+                    : null
+                : MainForm.CreateTunnel().Dettagli;
+            return status is { } d && d.ServerUnreachable(DateTime.UtcNow, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5));
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
         {

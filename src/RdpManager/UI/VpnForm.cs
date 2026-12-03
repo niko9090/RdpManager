@@ -26,6 +26,12 @@ public sealed class VpnForm : TouchForm
     /// <summary>Dà il modo di registrare la chiave sul server (null, o risultato null, se non si è nell'account).</summary>
     internal Func<VpnRegistrar?>? Registrar { get; set; }
 
+    /// <summary>
+    /// «Passa a marshmelloVPN» (PC non ancora passati): MainForm scarica l'installer e lo avvia con un solo UAC. Null = niente
+    /// pulsante (prove). Va impostato con l'inizializzatore: il pulsante si mostra appena la finestra compare.
+    /// </summary>
+    internal Func<IWin32Window, Task>? SwitchToClient { get; init; }
+
     internal VpnForm(IWireGuardTunnel tunnel, string? profilePath = null, Func<IWin32Window, string, Task>? importFile = null)
     {
         _importFile = importFile;
@@ -53,6 +59,39 @@ public sealed class VpnForm : TouchForm
         _toggle.Click += (_, _) => Toggle();
 
         var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Dock = DockStyle.Fill };
+        // In cima, solo se MainForm lo collega: il passaggio a marshmelloVPN (avviene anche da solo, qui si fa subito).
+        var switchPanel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Visible = false, Margin = new Padding(0, 0, 0, 10) };
+        switchPanel.Controls.Add(new Label
+        {
+            Text = "La VPN diventa il programma marshmelloVPN: stesso indirizzo, si aggiorna da sola e non si ferma più con gli\n"
+                   + "aggiornamenti di RdpManager. Il passaggio avviene da solo; con il pulsante lo fai subito (serve un permesso di amministratore).",
+            AutoSize = true,
+            MaximumSize = new Size(400, 0),
+        });
+        var switchButton = new Button
+        {
+            Text = "Passa a marshmelloVPN", AutoSize = true, Padding = new Padding(10, 6, 10, 6), Margin = new Padding(3, 6, 3, 3),
+            Font = new Font(Font, FontStyle.Bold),
+        };
+        switchButton.Click += async (_, _) =>
+        {
+            if (SwitchToClient is null)
+                return;
+            switchButton.Enabled = false;
+            try
+            {
+                Persist();
+                await SwitchToClient(this);
+            }
+            finally
+            {
+                if (!switchButton.IsDisposed)
+                    switchButton.Enabled = true;
+            }
+        };
+        switchPanel.Controls.Add(switchButton);
+        layout.Controls.Add(switchPanel);
+        Load += (_, _) => switchPanel.Visible = SwitchToClient is not null;
         // Percorso normale: un file di configurazione e basta. I campi a mano stanno in «Avanzate».
         if (_importFile is not null)
         {

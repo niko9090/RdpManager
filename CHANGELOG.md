@@ -1,5 +1,17 @@
 # Novità di RdpManager
 
+## 1.21.0
+
+**La VPN diventa un programma a parte: marshmelloVPN**
+- La VPN per Windows ora è il programma **marshmelloVPN**, con una pagina sua: https://github.com/niko9090/marshmelloVPN. Si aggiorna da sola e gli aggiornamenti di RdpManager non la fermano più.
+- I PC che usavano la VPN dentro RdpManager passano a marshmelloVPN **da soli**, senza domande, e tengono **lo stesso indirizzo**: RdpManager scarica marshmelloVPN dalla sua pagina ufficiale, controlla che il file sia quello giusto e la installa. Se qualcosa non va la VPN di prima resta com'era e si riprova il giorno dopo. Alla fine compare l'icona di marshmelloVPN e una riga in basso lo dice.
+- Chi vuole farlo subito: *Strumenti › marshmelloVPN (WireGuard)… › Passa a marshmelloVPN* (chiede una volta il permesso di amministratore).
+- Nel menu *Strumenti* e nella Plancia: **«Apri marshmelloVPN»** con lo stato della VPN (collegata o no); sui PC senza VPN **«Scarica e installa marshmelloVPN…»** la scarica e la installa dall'interno di RdpManager (barra di avanzamento, controllo che il file sia quello pubblicato, una sola richiesta di amministratore) e poi ne apre l'icona.
+- Un file di configurazione `.rdpmconfig` caricato in RdpManager, se marshmelloVPN c'è, passa a lei la parte della VPN.
+- Sicurezza: la VPN non gira più da una cartella che l'utente può modificare (marshmelloVPN sta in *Programmi*).
+- L'installer di marshmelloVPN non è più allegato alle release di RdpManager: le note rimandano all'ultima release di marshmelloVPN.
+- Linux: niente di nuovo, la VPN resta quella di prima.
+
 ## 1.20.2 (03/12/2026)
 
 **Cartelle e connessioni doppie sistemate**

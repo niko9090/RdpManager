@@ -200,7 +200,7 @@ public class WireGuardTunnelTests : IDisposable
         public Action? OnStart;
 
         public TunnelState Query(string name) => Present ? State : TunnelState.Spento;
-        public bool Exists(string name) => Present;
+        public bool Exists(string name) => Present && name != MarshmelloVpnInstall.ServiceName;
         public void Create(string name, string display, string bin) { Calls.Add("create"); Present = true; BinPath = bin; }
         public void Start(string name) { Calls.Add("start"); OnStart?.Invoke(); State = StartFails ? TunnelState.Errore : TunnelState.Acceso; }
         public void Stop(string name)

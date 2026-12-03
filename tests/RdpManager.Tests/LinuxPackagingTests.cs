@@ -98,8 +98,10 @@ public class LinuxPackagingTests
         Assert.Contains("x86_64.rpm", installer);
         var release = Read("scripts", "release.ps1");
         Assert.Contains("$linux", release);
-        Assert.Contains("RdpManagerVPN-Setup.exe", release);
-        Assert.Contains("build-vpn-client.ps1", release);
+        // marshmelloVPN ha release sue (k-1.21): qui solo il collegamento, niente installer VPN fra gli allegati
+        Assert.DoesNotContain("build-vpn-client.ps1", release);
+        Assert.DoesNotContain("$vpnSetup", release);
+        Assert.Contains("https://github.com/niko9090/marshmelloVPN/releases/latest", release);
     }
 
     [Fact]

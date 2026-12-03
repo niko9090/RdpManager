@@ -13,14 +13,7 @@ public static class VpnClientGuard
 
     /// <summary>Vero se il client marshmelloVPN è installato (nel dubbio sì: meglio non creare un secondo tunnel).</summary>
     public static bool IsManagedByClient(IVpnServiceControl control, Action<string>? log = null) =>
-        new VpnExitHandler(new NullTunnel(), control, log).MarshmelloVpnInstalled();
-
-    private sealed class NullTunnel : IWireGuardTunnel
-    {
-        public TunnelState Stato => TunnelState.Spento;
-        public void Accendi(WireGuardConfig config) { }
-        public void Spegni() { }
-    }
+        MarshmelloVpnInstall.IsInstalled(control, log);
 }
 
 /// <summary>
