@@ -79,6 +79,11 @@ public sealed partial class MainWindowViewModel
     {
         if (IsLocked)
             return;
+        if (!HasMultiSelection && SelectedNode is { IsFolder: true } selectedFolder)
+        {
+            await MoveFolderAsync(selectedFolder.FolderPath);
+            return;
+        }
         var list = SelectedConnections;
         if (list.Count == 0)
             return;
@@ -118,6 +123,101 @@ public sealed partial class MainWindowViewModel
         Save();
         RebuildTree();
         StatusMessage = $"Profilo assegnato a {n} connessioni.";
+    }
+
+    // --- Spostamento delle cartelle ---
+
+    /// <summary>Voce di «Sposta in una cartella…» per portare una cartella in cima all'elenco, fuori da ogni cartella.</summary>
+    public const string TopLevelChoice = "(nessuna cartella, in cima)";
+
+    /// <summary>Destinazioni possibili per la cartella: in cima, poi le cartelle che non sono lei né sue sottocartelle.</summary>
+    public IReadOnlyList<string> FolderMoveChoices(string path) =>
+        new[] { TopLevelChoice }.Concat(Document.AllGroups().Where(g => Document.WhyCannotMoveFolder(path, g) is null)).ToList();
+
+    /// <summary>«Sposta in una cartella…» su una cartella: sceglie dove portarla (anche in cima) da un elenco.</summary>
+    public async Task MoveFolderAsync(string path)
+    {
+        var choices = FolderMoveChoices(path);
+        var current = ConnectionsDocument.ParentFolder(path);
+        var chosen = await _dialogs.ChooseAsync("Sposta cartella", $"Dove spostare la cartella «{ConnectionsDocument.FolderLeafName(path)}»?",
+            choices, current.Length > 0 ? current : TopLevelChoice, editable: false);
+        if (chosen is null || !choices.Contains(chosen))
+            return;
+        var parent = chosen == TopLevelChoice ? "" : chosen;
+        // La scelta è già esplicita: si chiede ancora solo se due cartelle si uniscono.
+        await MoveFolderToAsync(path, parent, ask: Document.FolderMoveMerges(path, parent));
+    }
+
+    /// <summary>Cartella in cui finisce una cartella lasciata su <paramref name="target"/> ("" = in cima); null sulle sezioni.</summary>
+    public static string? FolderDropParent(TreeNodeViewModel? target) => target switch
+    {
+        null => "",
+        { IsSection: true } => null,
+        { Connection: { } c } => c.Group,
+        _ => target.FolderPath,
+    };
+
+    /// <summary>Vero se lasciare <paramref name="source"/> su <paramref name="target"/> sposta davvero qualcosa (cursore ed evidenziazione).</summary>
+    public bool CanDrop(TreeNodeViewModel source, TreeNodeViewModel? target)
+    {
+        if (IsLocked || source.IsSection || target is { IsSection: true } || target == source)
+            return false;
+        if (source.Connection is not null)
+            return true;
+        return FolderDropParent(target) is { } parent
+               && Document.WhyCannotMoveFolder(source.FolderPath, parent) is null
+               && !Document.MovedFolderPath(source.FolderPath, parent).Equals(source.FolderPath, StringComparison.CurrentCultureIgnoreCase);
+    }
+
+    /// <summary>Testo della conferma per spostare la cartella <paramref name="path"/> in <paramref name="parent"/> ("" = in cima).</summary>
+    public string FolderMoveQuestion(string path, string parent)
+    {
+        var name = ConnectionsDocument.FolderLeafName(path);
+        var where = parent.Length > 0 ? $"dentro la cartella «{parent}»" : "in cima all'elenco (fuori da ogni cartella)";
+        var text = $"Spostare la cartella «{name}» {where}?";
+        if (Document.FolderMoveMerges(path, parent))
+            text += $"\n\nLì c'è già una cartella «{name}»: le due cartelle verranno unite (le connessioni uguali non si duplicano).";
+        return text;
+    }
+
+    /// <summary>
+    /// Sposta la cartella <paramref name="path"/> in <paramref name="parent"/> ("" = in cima), dopo la conferma se
+    /// <paramref name="ask"/>; spiega perché non si può quando non si può. Vero se l'ha spostata.
+    /// </summary>
+    public async Task<bool> MoveFolderToAsync(string path, string parent, bool ask)
+    {
+        if (IsLocked)
+            return false;
+        if (Document.WhyCannotMoveFolder(path, parent) is { } reason)
+        {
+            await _dialogs.ShowMessageAsync("Sposta cartella", reason);
+            return false;
+        }
+        if (Document.MovedFolderPath(path, parent).Equals(RdpConnection.NormalizeGroup(path), StringComparison.CurrentCultureIgnoreCase))
+            return false; // è già lì
+        if (ask && !await _dialogs.ConfirmAsync("Sposta cartella", FolderMoveQuestion(path, parent)))
+            return false;
+        if (Document.MoveFolder(path, parent) is not { } newPath)
+            return false;
+        _expanded.Add(newPath);
+        Save();
+        RebuildTree();
+        SelectedNode = Flatten(Roots).FirstOrDefault(n => n.Key == "f:" + newPath);
+        StatusMessage = parent.Length > 0 ? $"Cartella spostata in «{parent}»." : "Cartella spostata in cima all'elenco.";
+        return true;
+    }
+
+    /// <summary>
+    /// Riga lasciata dopo un trascinamento: le connessioni si spostano subito, le cartelle dopo la conferma (un piccolo
+    /// trascinamento involontario infilava una cartella dentro un'altra senza che l'utente se ne accorgesse).
+    /// </summary>
+    public async Task<bool> DropNodeAsync(TreeNodeViewModel source, TreeNodeViewModel? target)
+    {
+        if (IsLocked || source.IsSection || target is { IsSection: true } || target == source)
+            return false;
+        if (source.Connection is not null)
+            return MoveNode(source, target);
+        return FolderDropParent(target) is { } parent && await MoveFolderToAsync(source.FolderPath, parent, ask: true);
     }
 
     // --- Trascinamento nell'elenco (#8) ---

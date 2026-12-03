@@ -89,6 +89,94 @@ public sealed class FolderGroupTests : IDisposable
         Assert.Equal("Clienti/Rossi", doc.Connections.Single(c => c.Name == "B").Group);
     }
 
+    // Segnalazione 1.20.1: «cartelle dentro cartelle che non ho messo e che non riesco più a spostare».
+    [Fact]
+    public void Una_cartella_annidata_torna_in_cima_anche_se_li_ce_n_e_gia_una_con_lo_stesso_nome()
+    {
+        var doc = new ConnectionsDocument
+        {
+            Connections = [Conn("laptop-asus", "AUDIOSALES/HOME", "100.117.177.78"), Conn("PC-spotify", "AUDIOSALES", "192.168.1.170"),
+                Conn("Pc-fisso", "home", "100.100.60.114")],
+        };
+        doc.AddFolder("AUDIOSALES/HOME", "Vecchi");
+
+        Assert.Null(doc.WhyCannotMoveFolder("AUDIOSALES/HOME", ""));
+        Assert.True(doc.FolderMoveMerges("AUDIOSALES/HOME", ""));
+        Assert.Equal("home", doc.MoveFolder("AUDIOSALES/HOME", "")); // prende il nome della cartella che c'era già
+
+        Assert.Equal("home", doc.Connections.Single(c => c.Name == "laptop-asus").Group);
+        Assert.Equal("AUDIOSALES", doc.Connections.Single(c => c.Name == "PC-spotify").Group);
+        Assert.Equal(["AUDIOSALES", "home", "home/Vecchi"], doc.AllGroups());
+    }
+
+    [Fact]
+    public void Unendo_due_cartelle_la_stessa_connessione_non_si_duplica_e_restano_le_impostazioni_della_destinazione()
+    {
+        var (doc, profile) = Sample();
+        var other = new CredentialProfile { Name = "Altro", Username = "altro" };
+        doc.CredentialProfiles.Add(other);
+        var there = new RdpConnection { Name = "srv", Host = "10.0.0.5", Username = "u", Group = "HOME" };
+        var dup = new RdpConnection { Name = "srv (copia)", Host = "10.0.0.5", Username = "u", Group = "Clienti/HOME", Password = "pw", IsFavorite = true };
+        var differentUser = new RdpConnection { Name = "srv admin", Host = "10.0.0.5", Username = "admin", Group = "Clienti/HOME" };
+        doc.Connections.AddRange([there, dup, differentUser]);
+        doc.SetFolderSettings("HOME", profile.Id, null);
+        doc.SetFolderSettings("Clienti/HOME", other.Id, null);
+        doc.Workspaces.Add(new Workspace { Name = "Lavoro", Connections = [dup.Id], Selected = dup.Id });
+
+        Assert.Equal("HOME", doc.MoveFolder("Clienti/HOME", ""));
+
+        Assert.DoesNotContain(dup, doc.Connections);
+        Assert.Contains(differentUser, doc.Connections); // utente diverso: è un'altra connessione
+        Assert.Equal("HOME", differentUser.Group);
+        Assert.Equal("pw", there.Password);              // la connessione rimasta prende ciò che le mancava
+        Assert.True(there.IsFavorite);
+        Assert.Equal([there.Id], doc.Workspaces[0].Connections);
+        Assert.Equal(there.Id, doc.Workspaces[0].Selected);
+        Assert.Equal(profile.Id, doc.FindFolderSettings("HOME")!.CredentialProfileId);
+        Assert.Single(doc.FolderSettings, f => f.Path.Equals("HOME", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Una_cartella_si_sposta_ovunque_e_torna_in_cima()
+    {
+        var (doc, _) = Sample();
+        Assert.Equal("Vuota/Rossi", doc.MoveFolder("Clienti/Rossi", "Vuota"));
+        Assert.Equal("Vuota/Rossi", doc.Connections.Single(c => c.Name == "B").Group);
+        Assert.Equal("Vuota/Clienti", doc.MoveFolder("Clienti", "Vuota"));
+        Assert.Equal("Vuota/Clienti", doc.Connections.Single(c => c.Name == "A").Group);
+        Assert.Equal("Clienti", doc.MoveFolder("Vuota/Clienti", ""));
+        Assert.Equal("Rossi", doc.MoveFolder("Vuota/Rossi", ""));
+        Assert.Equal("Rossi", doc.MoveFolder("rossi", "")); // già lì (anche con maiuscole diverse): nessun cambiamento
+        Assert.Equal(["Clienti", "Rossi", "Vuota"], doc.AllGroups());
+    }
+
+    [Fact]
+    public void Lo_spostamento_impossibile_dice_perche_e_non_tocca_niente()
+    {
+        var (doc, _) = Sample();
+        Assert.Contains("se stessa", doc.WhyCannotMoveFolder("Clienti", "clienti"));
+        Assert.Contains("sottocartella", doc.WhyCannotMoveFolder("Clienti", "Clienti/Rossi"));
+        Assert.NotNull(doc.WhyCannotMoveFolder("", "Clienti"));
+        Assert.Null(doc.MoveFolder("Clienti", "CLIENTI/Rossi"));
+        Assert.Equal("Clienti/Rossi", doc.Connections.Single(c => c.Name == "B").Group);
+    }
+
+    [Fact]
+    public void La_cartella_della_VPN_resta_in_cima_ma_se_e_finita_dentro_un_altra_puo_tornare()
+    {
+        var doc = new ConnectionsDocument
+        {
+            Connections = [new RdpConnection { Name = "pc", Host = "10.66.0.9", AutoVpnDevice = "pc", Group = VpnFolder.FolderName }, Conn("A", "Clienti")],
+        };
+        Assert.Contains("automatico", doc.WhyCannotMoveFolder(VpnFolder.FolderName, "Clienti"));
+        Assert.Null(doc.MoveFolder(VpnFolder.FolderName, "Clienti"));
+
+        doc.Connections[0].Group = "Clienti/" + VpnFolder.FolderName; // da una versione precedente
+        Assert.Equal(VpnFolder.FolderName, doc.MoveFolder("Clienti/" + VpnFolder.FolderName, ""));
+        Assert.Equal(VpnFolder.FolderName, doc.Connections[0].Group);
+        Assert.Equal(VpnFolder.FolderName + "/Clienti", doc.MoveFolder("Clienti", VpnFolder.FolderName)); // dentro la VPN si può
+    }
+
     [Fact]
     public void Spostare_connessioni_fra_gruppi()
     {
