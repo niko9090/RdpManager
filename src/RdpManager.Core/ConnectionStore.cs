@@ -67,6 +67,8 @@ public sealed partial class ConnectionsDocument
     {
         if (string.IsNullOrWhiteSpace(newName))
             return null;
+        // Una «/» nel nome creerebbe di nascosto una cartella dentro un'altra: nel nome diventa un trattino.
+        newName = newName.Replace('/', '-').Replace('\\', '-');
         var parent = ParentFolder(path);
         var newPath = RdpConnection.NormalizeGroup(parent.Length > 0 ? $"{parent}/{newName}" : newName);
         if (newPath.Length == 0)
