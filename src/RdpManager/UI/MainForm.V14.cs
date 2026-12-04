@@ -117,6 +117,7 @@ public sealed partial class MainForm
             _reopenAfterUnlock = false;
             ReopenSessions();
         }
+        RunPendingOpenPc(); // «--apri-pc» arrivato mentre c'era la schermata del PIN
         UpdateTreeStates();
     }
 
