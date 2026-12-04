@@ -30,6 +30,13 @@ internal static class Program
             Environment.Exit(helper.Run(args));
             return;
         }
+        // «--esegui-installer <installer> <argomenti>»: avviato con UAC, esegue un installer con la cartella temporanea accanto
+        // (un processo elevato non riceve TMP e TEMP da chi lo avvia; su alcuni PC da %TEMP% non si può eseguire).
+        if (ElevatedInstallerCommand.IsMode(args))
+        {
+            Environment.Exit(ElevatedInstallerCommand.Run(args));
+            return;
+        }
         ApplicationConfiguration.Initialize();
         // «--aggiorna …»: questa è la copia di riserva avviata come programma di aggiornamento (vedi UpdateRunner).
         if (UpdateJob.IsUpdateMode(args))

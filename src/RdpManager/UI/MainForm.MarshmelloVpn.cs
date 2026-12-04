@@ -141,7 +141,8 @@ public sealed partial class MainForm
     /// </summary>
     internal async Task InstallMarshmelloVpnAsync(IWin32Window owner)
     {
-        var work = Path.Combine(Path.GetTempPath(), "RdpManager-marshmelloVPN-" + Guid.NewGuid().ToString("N"));
+        // Non in %TEMP%: su alcuni PC da lì non si può eseguire nulla (l'installer si fermava con «Accesso negato»).
+        var work = MarshmelloVpnInstallFolder;
         var result = await RunMigratorWithProgressAsync(owner, "Installazione di marshmelloVPN", status => new VpnMigrator(
             new HttpMigraDownloader(), new ProcessMigraRunner(elevate: true), work, MarshmelloVpnInstall.CommonAppData, VpnLog)
         {
@@ -163,6 +164,9 @@ public sealed partial class MainForm
         }
         MessageBox.Show(owner, result.Message, "marshmelloVPN", MessageBoxButtons.OK, result.Cancelled ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
+
+    /// <summary>Dove «Scarica e installa marshmelloVPN…» scarica l'installer: %LOCALAPPDATA%\RdpManager\vpn\installa.</summary>
+    internal static string MarshmelloVpnInstallFolder => Path.Combine(AppPaths.DataFolder, "vpn", "installa");
 
     private static void TryDeleteDirectory(string dir)
     {
