@@ -18,6 +18,13 @@
 - L'installazione non si annulla più perché la VPN è accesa: l'installer la ferma in un modo che funziona anche senza diritti di amministratore («net stop» veniva rifiutato e i file restavano in uso).
 - Linux: dopo una nuova registrazione della chiave il profilo VPN si salva nel suo file anche quando si usa una cartella dei dati diversa da quella predefinita.
 
+**Installazione bloccata nella cartella temporanea («Errore 5: Accesso negato»): sistemato**
+- Su alcuni PC un antivirus o un criterio di sicurezza vieta di eseguire programmi dalla cartella temporanea di Windows (%TEMP%). L'installer ci mette una sua parte e si fermava subito con «Impossibile eseguire un file nella cartella temporanea… Errore 5: Accesso negato».
+- Ora ogni installer avviato da RdpManager usa una cartella temporanea sua, accanto al file scaricato, e la cancella alla fine. Vale per gli aggiornamenti di RdpManager, per «Scarica e installa marshmelloVPN…» e per il passaggio a marshmelloVPN, anche quando serve il permesso di amministratore.
+- «Scarica e installa marshmelloVPN…» non scarica più nella cartella temporanea, ma nella cartella di RdpManager (%LOCALAPPDATA%\RdpManager).
+- Se un installer non riesce nemmeno a partire, il messaggio lo dice e spiega la causa più probabile, invece di indicare solo un codice d'errore.
+- I PC che già si bloccavano devono installare questa versione a mano una volta: l'aggiornamento automatico lo fa ancora la versione installata, che non ha la correzione. Dalla versione successiva gli aggiornamenti funzionano da soli.
+
 ## 1.20.2 (03/12/2026)
 
 **Cartelle e connessioni doppie sistemate**

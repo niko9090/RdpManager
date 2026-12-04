@@ -214,6 +214,9 @@ public interface IMigraDownloader
 public interface IMigraRunner
 {
     int Run(string exePath, string arguments);
+
+    /// <summary>Esegue un installer di Inno Setup (quello vero gli dà una cartella temporanea propria, vedi <see cref="InstallerTemp"/>).</summary>
+    int RunInstaller(string setupPath, string arguments) => Run(setupPath, arguments);
 }
 
 public sealed record VpnMigrationResult(bool Success, string Message, bool Cancelled = false);
@@ -320,7 +323,7 @@ public sealed class VpnMigrator(IMigraDownloader downloader, IMigraRunner runner
                             + ", SHA256 diverso): l'ho cancellato senza avviarlo. Riprova più tardi.");
                     log("SHA256 verificato, avvio l'installer " + InstallerArguments);
                     Status?.Invoke(InstallOnly ? "Installazione di marshmelloVPN…" : "Passaggio a marshmelloVPN…", null);
-                    code = runner.Run(setup, InstallerArguments);
+                    code = runner.RunInstaller(setup, InstallerArguments);
                 }
             }
             finally
@@ -488,6 +491,7 @@ public sealed class ProcessMigraRunner(bool elevate) : IMigraRunner
 {
     public static readonly TimeSpan Timeout = TimeSpan.FromMinutes(15);
 
+    /// <summary>Un programma qualsiasi (per esempio marshmelloVPN già installata, per rifare l'importazione).</summary>
     public int Run(string exePath, string arguments)
     {
         var psi = new System.Diagnostics.ProcessStartInfo(exePath, arguments)
@@ -498,9 +502,28 @@ public sealed class ProcessMigraRunner(bool elevate) : IMigraRunner
         };
         if (elevate)
             psi.Verb = "runas";
+        return Start(psi);
+    }
+
+    /// <summary>
+    /// Un installer di Inno Setup, sempre con una cartella temporanea accanto a sé (<see cref="InstallerTemp"/>): su alcuni PC da
+    /// %TEMP% non si può eseguire e l'installer si fermava con «Errore 5: Accesso negato». Con UAC le variabili d'ambiente non
+    /// arrivano al processo elevato, quindi si avvia elevato RdpManager stesso (<see cref="ElevatedInstallerCommand"/>), che
+    /// imposta la cartella e poi avvia l'installer.
+    /// </summary>
+    public int RunInstaller(string setupPath, string arguments)
+    {
+        if (!elevate)
+            return InstallerTemp.Run(setupPath, arguments, Timeout, hideWindow: true) ?? -1;
+        var self = Environment.ProcessPath ?? throw new InvalidOperationException("Percorso di RdpManager sconosciuto");
+        return Start(ElevatedInstallerCommand.ElevatedStartInfo(self, setupPath, arguments));
+    }
+
+    private static int Start(System.Diagnostics.ProcessStartInfo psi)
+    {
         try
         {
-            using var p = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("Il programma non parte: " + exePath);
+            using var p = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("Il programma non parte: " + psi.FileName);
             if (!p.WaitForExit(Timeout))
                 return -1;
             return p.ExitCode;

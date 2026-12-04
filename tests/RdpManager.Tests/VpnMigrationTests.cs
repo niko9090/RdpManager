@@ -109,11 +109,19 @@ public sealed class VpnMigrationTests : IDisposable
     private sealed class FakeRunner(Func<string, string, int> onRun) : IMigraRunner
     {
         public readonly List<(string Exe, string Args)> Runs = [];
+        /// <summary>Solo quelli avviati come installer (con la cartella temporanea propria nella versione vera).</summary>
+        public readonly List<string> InstallerRuns = [];
 
         public int Run(string exePath, string arguments)
         {
             Runs.Add((exePath, arguments));
             return onRun(exePath, arguments);
+        }
+
+        public int RunInstaller(string setupPath, string arguments)
+        {
+            InstallerRuns.Add(setupPath);
+            return Run(setupPath, arguments);
         }
     }
 
@@ -391,6 +399,7 @@ public sealed class VpnMigrationTests : IDisposable
         var run = Assert.Single(runner.Runs);
         Assert.Equal(Path.Combine(Work, VpnMigrator.SetupName), run.Exe);
         Assert.Equal(VpnMigrator.SilentArguments, run.Args);
+        Assert.Equal([run.Exe], runner.InstallerRuns); // avviato come installer: cartella temporanea propria, non %TEMP%
         Assert.False(File.Exists(MarkerPath));
         Assert.False(File.Exists(run.Exe)); // l'installer non resta in giro
     }
@@ -492,6 +501,7 @@ public sealed class VpnMigrationTests : IDisposable
         Assert.True(result.Success, result.Message);
         Assert.Empty(downloader.Requested);
         Assert.Equal([(exe, VpnMigrator.ImportArgument)], runner.Runs);
+        Assert.Empty(runner.InstallerRuns); // marshmelloVPN installata non è un installer: niente cartelle temporanee in Programmi
     }
 
     [Fact]
@@ -544,6 +554,7 @@ public sealed class VpnMigrationTests : IDisposable
         var run = Assert.Single(runner.Runs);
         Assert.Equal("/SILENT /SUPPRESSMSGBOXES /NORESTART", run.Args);
         Assert.DoesNotContain("MIGRA", run.Args);
+        Assert.Equal([run.Exe], runner.InstallerRuns);
         Assert.Contains(status, s => s.Item2 == 100);          // la barra arriva in fondo
         Assert.Contains(status, s => s.Item2 is null);         // poi l'installazione (indeterminata)
         Assert.False(File.Exists(MarkerPath));                 // nessun segno del passaggio automatico

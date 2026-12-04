@@ -34,8 +34,9 @@ public sealed class V161CoreTests : IDisposable
         private bool _installed;
 
         public bool WaitForExit(int processId, TimeSpan timeout) { Steps.Add("wait"); return AppExits; }
-        public bool FileExists(string path) => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && path.Contains("riserva")
-            ? BackupExists : InstallerExists;
+        public bool SetupLogExists = true;
+        public bool FileExists(string path) => path.EndsWith("setup.log", StringComparison.OrdinalIgnoreCase) ? SetupLogExists
+            : path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && path.Contains("riserva") ? BackupExists : InstallerExists;
         public bool VerifySha256(string path, string sha256) { Steps.Add("verify"); return HashOk; }
         public int? RunInstaller(string path, string arguments, TimeSpan timeout)
         {
@@ -121,6 +122,21 @@ public sealed class V161CoreTests : IDisposable
         Assert.Equal(UpdateRunOutcome.NoBackup, r.Outcome);
         Assert.DoesNotContain(env.Steps, s => s.StartsWith("install"));
         Assert.Single(env.Launched);
+    }
+
+    [Fact]
+    public void InstallerThatCannotEvenStart_SaysWhy_AndRestoresNothing()
+    {
+        // Codice 1 senza log: il loader di Inno Setup bloccato nella cartella temporanea (antivirus), nessun file toccato.
+        var env = new FakeEnv { InstallerExit = InstallerTemp.SetupFailedToStart, SetupLogExists = false };
+        var r = Run(Job(), env);
+        Assert.Equal(UpdateRunOutcome.InstallerFailed, r.Outcome);
+        Assert.False(r.RolledBack);
+        Assert.DoesNotContain("restore", env.Steps);
+        var (_, args) = Assert.Single(env.Launched);
+        Assert.Contains("nemmeno a partire", args[^1]);
+        Assert.Contains("cartella temporanea", args[^1]);
+        Assert.Contains("Resta in uso la versione 1.6.1", args[^1]);
     }
 
     [Theory]

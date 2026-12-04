@@ -277,6 +277,11 @@ public static class UpdateRunner
         if (code is null)
             return Fail(UpdateRunOutcome.InstallerFailed, $"l'installer non ha finito entro {InstallerTimeout.TotalMinutes:0} minuti.", restore: true);
         log("Installer terminato con codice " + code);
+        // Senza log l'installazione non è nemmeno cominciata (Inno Setup lo apre prima di toccare qualsiasi file): non c'è nulla da rimettere.
+        if (code == InstallerTemp.SetupFailedToStart && !env.FileExists(job.SetupLogPath))
+            return Fail(UpdateRunOutcome.InstallerFailed,
+                $"l'installer non è riuscito nemmeno a partire (codice {code}, nessun log). Di solito è un antivirus che blocca " +
+                "i programmi nella cartella temporanea: aggiungi un'eccezione per RdpManager o installa a mano la nuova versione.", restore: false);
         if (code != 0)
             return Fail(UpdateRunOutcome.InstallerFailed, $"l'installer è terminato con il codice {code} (log dell'installazione: {job.SetupLogPath}).", restore: true);
 
@@ -472,19 +477,8 @@ public sealed class SystemUpdateEnvironment : IUpdateEnvironment
         }
     }
 
-    public int? RunInstaller(string path, string arguments, TimeSpan timeout)
-    {
-        using var p = Process.Start(new ProcessStartInfo(path)
-        {
-            Arguments = arguments,
-            UseShellExecute = false,
-            WorkingDirectory = Path.GetDirectoryName(path)!,
-        }) ?? throw new IOException("Installer non avviato");
-        if (p.WaitForExit(timeout))
-            return p.ExitCode;
-        try { p.Kill(entireProcessTree: true); } catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-        return null;
-    }
+    /// <summary>Con una cartella temporanea accanto all'installer: su alcuni PC da %TEMP% non si può eseguire (vedi <see cref="InstallerTemp"/>).</summary>
+    public int? RunInstaller(string path, string arguments, TimeSpan timeout) => InstallerTemp.Run(path, arguments, timeout);
 
     public Version? FileVersion(string exePath)
     {
