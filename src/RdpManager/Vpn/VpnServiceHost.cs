@@ -174,19 +174,11 @@ internal static class VpnServiceHost
         SetServiceStatus(_statusHandle, ref st);
     }
 
+    /// <summary>Mai un'eccezione: se RdpManager sta leggendo il file si salta un giro (vedi <see cref="StatusFileWriter"/>).</summary>
     private static void WriteStatus(VpnStatus? status)
     {
-        if (status is null)
-            return;
-        try
-        {
-            var path = VpnPaths.Status(_programData);
-            File.WriteAllText(path + ".tmp", status.Format());
-            File.Move(path + ".tmp", path, overwrite: true);
-        }
-        catch (IOException)
-        {
-        }
+        if (status is not null)
+            StatusFileWriter.TryWrite(VpnPaths.Status(_programData), status.Format());
     }
 
     private static void LogLine(string line)

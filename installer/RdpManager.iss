@@ -37,6 +37,9 @@ VersionInfoProductTextVersion={#AppVersion}
 VersionInfoTextVersion={#AppVersion}
 VersionInfoCopyright=Copyright (C) 2026 niko9090
 PrivilegesRequired=lowest
+; Ogni installazione lascia un registro in %TEMP% («Setup Log AAAA-MM-GG #NNN.txt»): se va in errore si sa dove e perché
+; (prima solo gli aggiornamenti automatici, con /LOG, ne avevano uno).
+SetupLogging=yes
 DefaultDirName={localappdata}\Programs\{#AppName}
 DisableDirPage=yes
 DefaultGroupName={#AppName}

@@ -1,5 +1,12 @@
 # Novità di RdpManager
 
+## 1.21.1 (04/12/2026)
+
+**VPN che si spegneva da sola: sistemato**
+- Il servizio della VPN integrata riscrive ogni 2 secondi un piccolo file di stato, che RdpManager legge per mostrare se la VPN è collegata (dalla 1.21.0 anche per decidere il passaggio a marshmelloVPN). Se RdpManager lo stava leggendo proprio in quell'istante, Windows rifiutava la sostituzione del file con «Accesso negato»: il servizio si fermava e la VPN restava spenta fino al riavvio del PC. Ora il servizio riprova e, se serve, aspetta il giro dopo, senza fermarsi mai.
+- Lo stesso difetto c'era in marshmelloVPN, sistemato nella 2.0.2: aggiornala (si aggiorna da sola dall'icona).
+- L'installazione fatta a mano lascia un registro nella cartella temporanea (%TEMP%, «Setup Log … .txt»): se va in errore si vede dove e perché.
+
 ## 1.21.0 (04/12/2026)
 
 **La VPN diventa un programma a parte: marshmelloVPN**
