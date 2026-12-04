@@ -243,6 +243,9 @@ public sealed record IncomingFileDecision(IncomingFileChoice Choice, string? Fol
 /// Controlla i file in arrivo e li presenta uno alla volta (nessuna interfaccia: la finestra dell'avviso è un delegato).
 /// Un file a cui l'utente ha chiuso l'avviso senza scegliere («Più tardi») non viene richiesto di nuovo in questa
 /// sessione; resta sul server fino a scadenza.
+/// Con <paramref name="showText"/> i messaggi di testo (<see cref="VpnTextMessage.IsTextMessage"/>) non chiedono niente:
+/// si scaricano in una cartella temporanea sotto %TEMP%, si leggono, si cancellano e se ne mostra il testo, sempre uno
+/// alla volta come gli avvisi. Senza (Linux) restano file normali.
 /// </summary>
 public sealed class IncomingFilesCoordinator(
     Func<bool> signedIn,
@@ -250,7 +253,8 @@ public sealed class IncomingFilesCoordinator(
     Func<IncomingFile, CancellationToken, Task<IncomingFileDecision>> ask,
     Func<IncomingFile, string, CancellationToken, Task<string>> accept,
     Func<IncomingFile, CancellationToken, Task> reject,
-    Action<string> notify)
+    Action<string> notify,
+    Func<IncomingFile, string, CancellationToken, Task>? showText = null)
 {
     private readonly HashSet<string> _handled = [];
     private int _running;
@@ -276,6 +280,11 @@ public sealed class IncomingFilesCoordinator(
             {
                 if (ct.IsCancellationRequested || !_handled.Add(file.Id))
                     continue;
+                if (showText is not null && VpnTextMessage.IsTextMessage(file))
+                {
+                    await ReceiveTextAsync(file, showText, ct);
+                    continue;
+                }
                 var decision = await ask(file, ct);
                 try
                 {
@@ -302,5 +311,38 @@ public sealed class IncomingFilesCoordinator(
         {
             Interlocked.Exchange(ref _running, 0);
         }
+    }
+
+    /// <summary>
+    /// Messaggio di testo: scaricato in una cartella temporanea nuova, letto come UTF-8, cancellato, poi mostrato. Se il
+    /// server non risponde si riprova al giro dopo (il messaggio è ancora sul server); altri errori si segnalano una volta.
+    /// </summary>
+    private async Task ReceiveTextAsync(IncomingFile file, Func<IncomingFile, string, CancellationToken, Task> showText, CancellationToken ct)
+    {
+        string text;
+        var folder = VpnTextMessage.NewTempFolder();
+        try
+        {
+            var saved = await accept(file, folder, ct);
+            text = await VpnTextMessage.ReadAsync(saved, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _handled.Remove(file.Id); // chiusura del programma: resta sul server per il prossimo avvio
+            return;
+        }
+        catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
+                                       or HttpRequestException or IOException or UnauthorizedAccessException)
+        {
+            if (ex is SyncUnreachableException)
+                _handled.Remove(file.Id);
+            notify(VpnTextMessage.ReceiveError(file, ex));
+            return;
+        }
+        finally
+        {
+            VpnTextMessage.DeleteTempFolder(folder);
+        }
+        await showText(file, text, ct);
     }
 }

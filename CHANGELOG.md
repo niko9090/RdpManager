@@ -1,5 +1,12 @@
 # Novità di RdpManager
 
+## 1.22.0 (04/12/2026)
+
+**RdpManager e marshmelloVPN lavorano insieme**
+- Desktop remoto dalla plancia di marshmelloVPN si apre in RdpManager con le credenziali salvate: se il PC è fra le tue connessioni si usano il nome utente e la password che hai salvato, altrimenti si apre lo stesso e Windows te li chiede. Se RdpManager è già aperto si usa quello, anche se è ridotto a icona o nell'area di notifica: niente seconda finestra. Con il PIN impostato, il PC si apre appena lo inserisci.
+- Messaggi di testo da marshmelloVPN: si copiano negli appunti. Il testo mandato da un altro PC compare in una finestra «Testo da …» con il pulsante «Copia negli appunti»: non serve accettarlo né salvarlo. Un testo più grande di 64 KB arriva come un file normale.
+- Linux: niente di nuovo (i testi arrivano come file normali).
+
 ## 1.21.1 (04/12/2026)
 
 **VPN che si spegneva da sola: sistemato**

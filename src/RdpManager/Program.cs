@@ -44,6 +44,15 @@ internal static class Program
             UpdateProgressForm.RunUpdate(args);
             return;
         }
+        // «--dati <file>»: un elenco di connessioni diverso da quello predefinito (prove, PC condivisi).
+        int i = Array.FindIndex(args, a => a.Equals("--dati", StringComparison.OrdinalIgnoreCase));
+        bool otherData = i >= 0 && i + 1 < args.Length;
+        // «--apri-pc <nome> <indirizzo>» (Desktop remoto dalla plancia di marshmelloVPN): se un RdpManager è già aperto
+        // nella stessa sessione, il comando va a lui e questo processo esce subito, senza finestre. Con «--dati» no: il PC
+        // si apre in questa istanza, con il suo elenco.
+        OpenPcRequest? openPc = OpenPcCommand.TryParse(args, out var pcName, out var pcAddress) ? new OpenPcRequest(pcName, pcAddress) : null;
+        if (openPc is not null && !otherData && CommandPipe.TrySend(CommandPipe.DefaultName(), openPc))
+            return;
         AppLog.Default = new AppLog(AppLog.DefaultDirectory);
         AppLog.Default.Info($"Avvio di RdpManager {AppInfo.VersionText} ({(InstallLocation.IsPortable(Application.ExecutablePath) ? "portatile" : "installato")})");
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -55,9 +64,7 @@ internal static class Program
             "\n\nI dettagli sono in " + crash.CurrentPath, "RdpManager", MessageBoxButtons.OK, MessageBoxIcon.Warning));
         Application.ThreadException += (_, e) => crash.UiHandler(e.Exception);
         Application.ApplicationExit += (_, _) => AppLog.Default?.Info("Uscita da RdpManager");
-        // «--dati <file>»: un elenco di connessioni diverso da quello predefinito (prove, PC condivisi).
-        int i = Array.FindIndex(args, a => a.Equals("--dati", StringComparison.OrdinalIgnoreCase));
-        var form = i >= 0 && i + 1 < args.Length
+        var form = otherData
             ? new MainForm(new ConnectionStore(Path.GetFullPath(args[i + 1])), checkUpdatesOnStartup: true, backgroundChecks: true)
             : new MainForm();
         // «--aggiornamento-fallito <messaggio>»: riaperta dal programma di aggiornamento dopo un errore.
@@ -67,9 +74,17 @@ internal static class Program
         // «RdpManager.exe file.rdpmconfig» (anche col doppio clic): il file di configurazione si importa appena si apre la finestra.
         if (RdpmConfigFile.FindArgument(args) is { } configFile)
             form.PendingConfigFile = configFile;
+        // «--apri-pc» senza un'istanza già aperta: il PC si apre appena la finestra è pronta (dopo il PIN, se c'è).
+        if (openPc is not null)
+            form.PendingOpenPc = openPc;
+        else if (OpenPcCommand.IsPresent(args))
+            AppLog.Default?.Warning("«--apri-pc» con nome o indirizzo non validi: ignorato");
         // Ruolo scelto all'installazione (role.json): «Gestore VPN» apre la plancia VPN in primo piano all'avvio.
         form.OpenVpnDashboardOnStart = AppRoleStore.Load() == AppRole.VpnManager;
         form.VpnOnExit = new RdpManager.Vpn.VpnExitHandler(MainForm.CreateTunnel(), new RdpManager.Vpn.ScControl(), msg => AppLog.Default?.Info(msg));
+        // Pipe dei comandi: solo l'istanza normale (senza «--dati») e solo se nessun'altra la tiene già. Le richieste
+        // passano al thread dell'interfaccia anche prima che la finestra sia visibile: il PC resta in attesa come «--apri-pc».
+        using var commands = otherData ? null : form.StartCommandPipe(CommandPipe.DefaultName());
         ShutdownWatchdog.Enabled = true; // solo qui il cane da guardia della chiusura può far uscire il processo
         Application.Run(form);
     }

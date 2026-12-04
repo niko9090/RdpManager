@@ -124,6 +124,9 @@ public sealed class DialogLayoutTests
             ("VpnForm avanzate", () => NewVpn(withImport: true, expandAdvanced: true)),
             ("VpnForm senza file", () => NewVpn(withImport: false, expandAdvanced: false)),
             ("UpdateOfferForm", () => new UpdateOfferForm(new PendingUpdate(release, "x.exe", new string('0', 64)), "1.0.0")),
+            ("VpnTextMessageForm", () => new VpnTextMessageForm(
+                new IncomingFile("t1", "Ufficio", "Appunti con un nome abbastanza lungo da andare a capo nella finestra.mvpn.txt", 40, DateTimeOffset.UnixEpoch),
+                string.Join("\n", Enumerable.Range(1, 60).Select(i => $"riga {i} del testo copiato sull'altro PC")))),
         ];
     }
 

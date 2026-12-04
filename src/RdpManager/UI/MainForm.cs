@@ -116,6 +116,7 @@ public sealed partial class MainForm : Form
         Shown += (_, _) => ShowUpdateFailure();
         Shown += (_, _) => RunPendingConfigFile();
         Shown += (_, _) => RunRoleStartup();
+        InitOpenPc();
         if (_backgroundChecks)
         {
             Shown += async (_, _) => await CheckReachabilityAsync(_doc.Connections.ToList());
