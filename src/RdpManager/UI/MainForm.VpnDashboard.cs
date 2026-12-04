@@ -37,14 +37,36 @@ public sealed partial class MainForm
             names: () => VpnFolder.CustomNames(_doc), rename: RenameVpnPc)
         {
             LocalVpn = LocalVpnInfo,
+            IsOwn = row => _sync.IsOwnVpnDevice(row.Owner),
+            RenameOnServer = RenameVpnPcOnServerAsync,
         };
         _vpnDashboard.FormClosed += (_, _) => _vpnDashboard = null;
         _vpnDashboard.Show(this);
     }
 
     /// <summary>
-    /// «Rinomina…» della Plancia: il nome va sulla connessione del PC nella cartella marshmelloVPN (sincronizzata), così si
-    /// vede su tutti i PC, nell'elenco e nella barra della sessione.
+    /// «Rinomina…» della Plancia per un PC del proprio account: il nome cambia sul server, quindi lo vedono tutti i PC
+    /// dell'account (Plancia, cartella marshmelloVPN, marshmelloVPN). La connessione del PC nella cartella lo prende subito,
+    /// con le sue credenziali e impostazioni. Gli errori del server arrivano al dialogo, che li spiega.
+    /// </summary>
+    private async Task RenameVpnPcOnServerAsync(VpnDashboardRow row, string name, CancellationToken ct)
+    {
+        var renamed = await _sync.RenameVpnDeviceAsync(row.Device, name, ct);
+        AppLog.Default?.Info($"PC della VPN rinominato sul server: {row.Device} → {renamed.Name}");
+        if (IsDisposed)
+            return;
+        if (VpnFolder.RenameDevice(_doc, row.Device, renamed.Name, renamed.Address))
+        {
+            SaveConnections();
+            RefreshTree();
+            UpdateSessionTitles(); // le schede già aperte di quel PC prendono subito il nome nuovo
+        }
+    }
+
+    /// <summary>
+    /// «Rinomina…» della Plancia per i PC degli altri account (o se il server non dice di chi è il PC): il nome va sulla
+    /// connessione del PC nella cartella marshmelloVPN (sincronizzata), così si vede su tutti i PC dell'account, nell'elenco
+    /// e nella barra della sessione.
     /// </summary>
     private bool RenameVpnPc(VpnDashboardRow row, string name)
     {
@@ -56,12 +78,17 @@ public sealed partial class MainForm
         return true;
     }
 
-    /// <summary>Apre il desktop remoto verso l'IP VPN: usa la connessione salvata con quell'indirizzo, se c'è; altrimenti ne tiene una temporanea.</summary>
+    /// <summary>
+    /// Apre il desktop remoto verso l'IP VPN del PC <paramref name="name"/> con la connessione salvata per quel PC (anche se
+    /// salvata col nome del PC o con l'IP di casa, vedi <see cref="VpnPcConnection.Find"/>), credenziali comprese; se non
+    /// ce n'è nessuna ne tiene una temporanea.
+    /// </summary>
     private void OpenVpnDashboardPc(string name, string address)
     {
-        // Prima la connessione della cartella marshmelloVPN (ha il nome scelto nella Plancia), poi un'altra verso lo stesso IP.
-        var saved = _doc.Connections.FirstOrDefault(c => c.AutoVpnDevice is not null && string.Equals(c.Host, address, StringComparison.OrdinalIgnoreCase))
-                    ?? _doc.Connections.FirstOrDefault(c => string.Equals(c.Host, address, StringComparison.OrdinalIgnoreCase));
+        var saved = VpnPcConnection.Find(_doc.Connections, name, address);
+        // Trovata per nome: è una copia verso l'IP della VPN (sempre con lo stesso Id). Se è già aperta si torna alla sua scheda.
+        if (saved is { } copy && _doc.Find(copy.Id) is null)
+            saved = AllViews.FirstOrDefault(v => v.Connection.Id == copy.Id)?.Connection ?? copy;
         if (saved is null && !_vpnDashboardConnections.TryGetValue(address, out saved))
         {
             saved = new RdpConnection { Name = name, Host = address };

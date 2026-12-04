@@ -119,6 +119,9 @@ public sealed class DialogLayoutTests
             ("ChoiceDialog", () => new ChoiceDialog("Cartella", "Scegli", ["A", "B"], "A", editable: true)),
             ("SyncAccountDialog", () => new SyncAccountDialog(new SyncService(Path.Combine(Path.GetTempPath(), "rdpm-dl-" + Guid.NewGuid().ToString("N") + ".sync")),
                 () => Task.FromResult(new SyncOutcome(SyncStatus.UpToDate, "")), () => null)),
+            ("VpnRenameDialog", () => new VpnRenameDialog(
+                new VpnDashboardRow("Ufficio tecnico", "10.66.0.4", true, "In linea", "adesso", "UFFICIO-TECNICO-CON-UN-NOME-LUNGO", "k", "mario"),
+                (_, _) => Task.CompletedTask)),
             // Con il file di configurazione collegato c'è il pulsante grande in alto; «Avanzate» si prova chiusa e aperta.
             ("VpnForm", () => NewVpn(withImport: true, expandAdvanced: false)),
             ("VpnForm avanzate", () => NewVpn(withImport: true, expandAdvanced: true)),

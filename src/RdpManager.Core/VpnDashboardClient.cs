@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
 
 namespace RdpManager.Core;
@@ -9,6 +10,9 @@ namespace RdpManager.Core;
 /// <param name="Owner">Account proprietario (null con un server vecchio o per un peer messo a mano).</param>
 public sealed record VpnDashboardDevice(string Name, string Address, bool Connected, DateTimeOffset? LastContact,
     string? DeviceId = null, string? Owner = null);
+
+/// <summary>Risposta del server a «Rinomina…»: il nome nuovo e l'indirizzo VPN del PC (che non cambia), senza «/32».</summary>
+public sealed record VpnDeviceRenamed(string Name, string Address);
 
 /// <summary>
 /// Plancia VPN: legge l'elenco dei PC da <c>GET v1/vpn/overview</c> di rdpm-sync con il token dell'account.
@@ -30,6 +34,41 @@ public sealed class VpnDashboardClient : IDisposable
     public async Task<IReadOnlyList<VpnDashboardDevice>> GetDevicesAsync(string token, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, "v1/vpn/overview");
+        var (status, body) = await SendAsync(req, token, ct);
+        return Parse(body, status);
+    }
+
+    /// <summary>
+    /// Rinomina un PC del proprio account (<c>POST v1/vpn/devices/{nome}/rename</c>): chiave e indirizzo restano, il nome
+    /// nuovo lo vedono tutti (plancia, cartella marshmelloVPN degli altri PC, marshmelloVPN).
+    /// </summary>
+    /// <exception cref="SyncServerException">400 <c>invalid_name</c>, 404 <c>not_found</c> (non è un PC dell'account),
+    /// 409 <c>name_taken</c>, 401 <c>unauthorized</c> o altro errore del server.</exception>
+    /// <exception cref="SyncUnreachableException">Il server non risponde.</exception>
+    public async Task<VpnDeviceRenamed> RenameDeviceAsync(string token, string name, string newName, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "v1/vpn/devices/" + Uri.EscapeDataString((name ?? "").Trim()) + "/rename")
+        {
+            Content = JsonContent.Create(new { name = (newName ?? "").Trim() }),
+        };
+        var (status, body) = await SendAsync(req, token, ct);
+        try
+        {
+            var root = JsonDocument.Parse(body).RootElement;
+            var renamed = root.GetProperty("name").GetString();
+            if (string.IsNullOrWhiteSpace(renamed))
+                throw new SyncServerException(status, "invalid_response", "Risposta del server non valida.");
+            return new VpnDeviceRenamed(renamed.Trim(), VpnDashboardModel.StripMask(OptionalString(root, "address") ?? ""));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            throw new SyncServerException(status, "invalid_response", "Risposta del server non valida.");
+        }
+    }
+
+    /// <summary>Manda la richiesta col token: restituisce stato e corpo di una risposta buona, altrimenti lancia l'errore.</summary>
+    private async Task<(HttpStatusCode Status, string Body)> SendAsync(HttpRequestMessage req, string token, CancellationToken ct)
+    {
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         try
         {
@@ -40,7 +79,7 @@ public sealed class VpnDashboardClient : IDisposable
             var body = await r.Content.ReadAsStringAsync(ct);
             if (!r.IsSuccessStatusCode)
                 throw Error(r.StatusCode, body);
-            return Parse(body, r.StatusCode);
+            return (r.StatusCode, body);
         }
         catch (HttpRequestException ex)
         {
@@ -109,8 +148,9 @@ public enum VpnDashboardStatus { NotSignedIn, Ok, Empty, Unauthorized, Unreachab
 /// <param name="Name">Nome mostrato: quello scelto dall'utente (il nome della connessione nella cartella marshmelloVPN, <see cref="VpnFolder.CustomNames"/>) o quello del PC.</param>
 /// <param name="DeviceName">Nome del PC registrato nella VPN (serve per inviargli file).</param>
 /// <param name="Key">Chiave del nome personalizzato (<see cref="VpnDashboardModel.NameKey"/>).</param>
+/// <param name="IsThisPc">È il PC da cui si guarda la plancia (<see cref="VpnDashboardModel.MarkThisPc"/>).</param>
 public sealed record VpnDashboardRow(string Name, string Address, bool Connected, string StateText, string LastContactText,
-    string DeviceName = "", string Key = "", string? Owner = null)
+    string DeviceName = "", string Key = "", string? Owner = null, bool IsThisPc = false)
 {
     /// <summary>Nome del PC da usare per la VPN: quello registrato (o il nome mostrato, per righe vecchie).</summary>
     public string Device => DeviceName.Length > 0 ? DeviceName : Name;
@@ -169,6 +209,25 @@ public static class VpnDashboardModel
     }
 
     /// <summary>Riepilogo in cima alla plancia: «6 di 9 PC in linea».</summary>
+    /// <summary>
+    /// Il PC da cui si guarda la plancia (quello con uno degli indirizzi di questo PC): in linea («sei qui») perché, se ha
+    /// l'indirizzo della VPN, la sua VPN è accesa anche se il server non l'ha ancora sentito; prima nell'elenco.
+    /// </summary>
+    public static VpnDashboardView MarkThisPc(VpnDashboardView view, IReadOnlyCollection<string> localAddresses)
+    {
+        if (localAddresses.Count == 0 || view.Rows.Count == 0)
+            return view;
+        bool found = false;
+        var rows = view.Rows.Select(r =>
+        {
+            if (found || !localAddresses.Contains(r.Address.Split('/')[0].Trim(), StringComparer.OrdinalIgnoreCase))
+                return r;
+            found = true;
+            return r with { IsThisPc = true, Connected = true, StateText = "In linea · sei qui", LastContactText = "adesso" };
+        }).OrderByDescending(r => r.IsThisPc).ToList();
+        return found ? view with { Rows = rows } : view;
+    }
+
     public static string Summary(VpnDashboardView view)
     {
         if (view.Rows.Count == 0)
@@ -188,6 +247,73 @@ public static class VpnDashboardModel
                || row.Address.Contains(q, StringComparison.OrdinalIgnoreCase)
                || (row.Owner?.Contains(q, StringComparison.CurrentCultureIgnoreCase) ?? false);
     }
+
+    // --- «Rinomina…» sul server, per i PC del proprio account ---
+
+    /// <summary>Vero se il PC è dell'account <paramref name="username"/> (stesso nome senza maiuscole né spazi ai lati).</summary>
+    public static bool IsOwner(string? owner, string? username) =>
+        !string.IsNullOrWhiteSpace(owner) && !string.IsNullOrWhiteSpace(username)
+        && SyncCrypto.NormalizeUser(owner) == SyncCrypto.NormalizeUser(username);
+
+    /// <summary>
+    /// La plancia dopo che il server ha rinominato il PC <paramref name="oldName"/> in <paramref name="newName"/>, senza
+    /// aspettare la rilettura: cambiano nome del PC e chiave del nome scelto; il nome mostrato diventa quello nuovo se era
+    /// quello del PC (i nomi scelti si riapplicano con <see cref="WithNames"/>).
+    /// </summary>
+    public static VpnDashboardView WithRenamedDevice(VpnDashboardView view, string oldName, string newName)
+    {
+        var renamed = (newName ?? "").Trim();
+        if (renamed.Length == 0)
+            return view;
+        var oldKey = NameKey(oldName);
+        return view with
+        {
+            Rows = view.Rows.Select(r => r.Key != oldKey
+                ? r
+                : r with { DeviceName = renamed, Key = NameKey(renamed), Name = r.IsRenamed ? r.Name : renamed }).ToList(),
+        };
+    }
+
+    /// <summary>Lunghezza massima del nome di un PC nella VPN (la stessa del server).</summary>
+    public const int MaxDeviceNameLength = 64;
+
+    /// <summary>
+    /// Perché il nome non va bene per un PC della VPN (le stesse regole del server: da 1 a 64 caratteri fra lettere senza
+    /// accenti, cifre, spazio, «.», «_» e «-»); null se va bene. Il nome si considera senza spazi ai lati.
+    /// </summary>
+    public static string? DeviceNameProblem(string? name)
+    {
+        var n = (name ?? "").Trim();
+        if (n.Length == 0)
+            return "Scrivi il nome nuovo del PC.";
+        if (n.Length > MaxDeviceNameLength)
+            return $"Il nome è troppo lungo: al massimo {MaxDeviceNameLength} caratteri (ora sono {n.Length}).";
+        if (!n.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is ' ' or '.' or '_' or '-'))
+            return "Il nome può contenere solo lettere senza accenti, cifre, spazi e i segni . _ -";
+        return null;
+    }
+
+    /// <summary>Il messaggio per l'utente quando il server non ha rinominato il PC.</summary>
+    public static string RenameError(Exception ex, string newName) => ex switch
+    {
+        SyncServerException { Code: "invalid_name" } =>
+            "Il server non accetta questo nome: usa da 1 a 64 caratteri fra lettere senza accenti, cifre, spazi e i segni . _ -",
+        SyncServerException { Code: "name_taken" } =>
+            $"Nel tuo account c'è già un PC che si chiama «{newName.Trim()}»: scegli un altro nome.",
+        SyncServerException { Code: "not_found" } =>
+            "Questo PC non è fra quelli del tuo account (o è appena stato rinominato o tolto da un altro PC): puoi rinominare "
+            + "solo i tuoi PC. Aggiorna l'elenco e riprova.",
+        SyncServerException { Status: HttpStatusCode.NotFound } =>
+            "Il server non sa ancora rinominare i PC: va aggiornato. Intanto il nome resta quello di prima.",
+        SyncServerException { Status: HttpStatusCode.Unauthorized } =>
+            "L'accesso all'account non è più valido: rifai l'accesso da «Account e sincronizzazione».",
+        SyncServerException { Code: "vpn_disabled" } => "La VPN automatica non è attiva su questo server.",
+        SyncServerException s => "Il server ha risposto con un errore: " + s.Message,
+        SyncUnreachableException { ServerDown: true } => "Il server di sincronizzazione è spento o si sta riavviando. Riprova tra poco.",
+        SyncUnreachableException => "Il server non risponde. Controlla la connessione (e la VPN) e riprova.",
+        InvalidOperationException => "Per rinominare un PC serve l'accesso all'account: apri «Account e sincronizzazione» dal menu Strumenti.",
+        _ => "Non riesco a rinominare il PC: " + ex.Message,
+    };
 
     public static VpnDashboardView FromError(Exception ex) => ex switch
     {

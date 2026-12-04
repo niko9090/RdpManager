@@ -53,6 +53,12 @@ public static class VpnFolder
         bool changed = false;
         var nameSet = list.Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        // PC rinominato (anche da un altro PC dell'account): la connessione segue il nome nuovo invece di essere tolta e
+        // ricreata, così restano Id (e cronologia), credenziali, profilo e impostazioni. Prima delle voci vecchie qui sotto,
+        // che altrimenti prenderebbero il posto della connessione del nome nuovo.
+        if (FollowRenames(doc, list, nameSet))
+            changed = true;
+
         // Voci della cartella senza il segno AutoVpnDevice (perso da una versione che non lo conosceva): si riconoscono
         // come proprie e si uniscono in una sola per PC.
         if (AdoptLegacy(doc, list))
@@ -110,6 +116,42 @@ public static class VpnFolder
                 CopyFrom(existing, source);
                 changed = true;
             }
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// Connessioni automatiche di un PC che non è più nell'elenco col suo nome, ma con lo stesso indirizzo VPN c'è un solo PC
+    /// con un nome che non ha ancora la sua connessione: è lo stesso PC rinominato. La connessione prende il nome nuovo come
+    /// <see cref="RdpConnection.AutoVpnDevice"/> e, se l'utente non l'aveva rinominata a mano (nome uguale al nome vecchio
+    /// del PC), anche come nome; tutto il resto non cambia. Vero se il documento è cambiato.
+    /// </summary>
+    private static bool FollowRenames(ConnectionsDocument doc, List<(string Name, string Address)> list, HashSet<string> nameSet)
+    {
+        var withConnection = doc.Connections.Where(c => c.AutoVpnDevice is not null)
+            .Select(c => c.AutoVpnDevice!.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var renamedFrom = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // nome nuovo → nome vecchio
+        bool changed = false;
+        foreach (var c in doc.Connections)
+        {
+            if (c.AutoVpnDevice is not { } device || nameSet.Contains(device.Trim()))
+                continue;
+            var old = device.Trim();
+            var host = c.Host.Trim();
+            var hits = list.Where(d => d.Address.Length > 0 && host.Equals(d.Address, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (hits.Count != 1)
+                continue; // nessun PC a quell'indirizzo (tolto dalla rete) o più di uno (ambiguo): come prima
+            var renamed = hits[0].Name;
+            // Il nome nuovo ha già la sua connessione: niente da spostare (salvo le gemelle dello stesso PC, che seguono la prima).
+            if (withConnection.Contains(renamed) && !(renamedFrom.TryGetValue(renamed, out var from)
+                                                       && from.Equals(old, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            renamedFrom[renamed] = old;
+            withConnection.Add(renamed);
+            c.AutoVpnDevice = renamed;
+            if (c.Name.Trim().Equals(old, StringComparison.Ordinal))
+                c.Name = renamed;
+            changed = true;
         }
         return changed;
     }
@@ -333,7 +375,9 @@ public static class VpnFolder
     // --- Nomi scelti dall'utente (Plancia «Rinomina…») ---
     // Il nome scelto è il nome della connessione automatica del PC: la cartella è nel documento sincronizzato, quindi il nome
     // arriva su tutti i PC dell'account e si vede ovunque si veda la connessione (elenco, schede, barra della sessione).
-    // Apply non tocca mai il nome di una connessione già creata.
+    // Apply non tocca mai un nome scelto dall'utente: cambia il nome di una connessione già creata solo quando il PC è stato
+    // rinominato nella VPN e la connessione aveva ancora il nome vecchio del PC (vedi FollowRenames).
+    // Per i PC del proprio account «Rinomina…» cambia il nome sul server (RenameDevice qui sotto aggiorna la connessione).
 
     /// <summary>Nomi scelti per i PC della VPN: chiave <see cref="VpnDashboardModel.NameKey(string)"/> del PC → nome.</summary>
     public static Dictionary<string, string> CustomNames(ConnectionsDocument doc)
@@ -383,6 +427,41 @@ public static class VpnFolder
         {
             c.Name = target;
             changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// Dopo «Rinomina…» sul server di un PC del proprio account (fatto da questo PC): la sua connessione nella cartella prende
+    /// il nome nuovo, come PC e come nome mostrato (l'utente l'ha appena scelto), e l'indirizzo se il server l'ha dato; Id,
+    /// credenziali e impostazioni restano. Senza connessione non fa niente: la crea il prossimo aggiornamento della cartella.
+    /// Vero se il documento è cambiato (va salvato e sincronizzato).
+    /// </summary>
+    public static bool RenameDevice(ConnectionsDocument doc, string oldName, string newName, string? address = null)
+    {
+        var old = (oldName ?? "").Trim();
+        var renamed = (newName ?? "").Trim();
+        if (old.Length == 0 || renamed.Length == 0)
+            return false;
+        var host = VpnDashboardModel.StripMask(address ?? "");
+        bool changed = false;
+        foreach (var c in doc.Connections.Where(c => c.AutoVpnDevice is { } d && d.Trim().Equals(old, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (c.AutoVpnDevice != renamed)
+            {
+                c.AutoVpnDevice = renamed;
+                changed = true;
+            }
+            if (c.Name != renamed)
+            {
+                c.Name = renamed;
+                changed = true;
+            }
+            if (host.Length > 0 && !c.Host.Equals(host, StringComparison.Ordinal))
+            {
+                c.Host = host;
+                changed = true;
+            }
         }
         return changed;
     }

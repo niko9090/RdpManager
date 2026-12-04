@@ -5,8 +5,9 @@ namespace RdpManager.UI;
 /// <summary>
 /// Menu «Plancia»: i PC della VPN con il riepilogo «N di M in linea», la ricerca, il nome scelto dall'utente (e il nome
 /// vero del PC), IP, stato (cerchio verde o grigio) e ultimo contatto: gli stessi dati della pagina web /vpn del server.
-/// Si aggiorna da sola ogni 30 secondi finché è aperta. Da ogni PC si apre il desktop remoto, si inviano file e si
-/// sceglie il nome da mostrare: è il nome della connessione nella cartella marshmelloVPN, sincronizzato con gli altri PC.
+/// Si aggiorna da sola ogni 30 secondi finché è aperta. Da ogni PC si apre il desktop remoto, si inviano file e lo si
+/// rinomina: i PC del proprio account cambiano nome sul server (lo vedono tutti i PC dell'account), per quelli degli altri
+/// si sceglie il nome da mostrare, che è il nome della connessione nella cartella marshmelloVPN, sincronizzato con gli altri PC.
 /// </summary>
 internal sealed class VpnDashboardForm : TouchForm
 {
@@ -48,6 +49,15 @@ internal sealed class VpnDashboardForm : TouchForm
     /// null = niente riga (prove). Si rilegge a ogni aggiornamento della Plancia.
     /// </summary>
     internal Func<(string Text, string Button, Action Click)>? LocalVpn { get; init; }
+
+    /// <summary>Vero per i PC del proprio account (il proprietario è nell'elenco); null = nessuno.</summary>
+    internal Func<VpnDashboardRow, bool>? IsOwn { get; init; }
+
+    /// <summary>
+    /// «Rinomina…» per i PC del proprio account: cambia il nome sul server (lo vedono tutti i PC dell'account); null = solo il
+    /// nome locale anche per loro. Un'eccezione è un rifiuto, che il dialogo spiega.
+    /// </summary>
+    internal Func<VpnDashboardRow, string, CancellationToken, Task>? RenameOnServer { get; init; }
 
     private readonly Label _localVpnText = new() { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 8, 8, 0) };
     private readonly Button _localVpnButton = DialogStyle.Button("Apri marshmelloVPN");
@@ -98,15 +108,15 @@ internal sealed class VpnDashboardForm : TouchForm
         _list.ContextMenuStrip.Opening += (_, e) => e.Cancel = SelectedRow is null;
         _list.SelectedIndexChanged += (_, _) => UpdateButtons();
         _list.DoubleClick += (_, _) => OpenSelected();
-        _list.KeyDown += (_, e) =>
+        _list.KeyDown += async (_, e) =>
         {
-            if (e.KeyCode == Keys.F2) Rename();
+            if (e.KeyCode == Keys.F2) await RenameAsync();
             else if (e.KeyCode == Keys.Enter) OpenSelected();
         };
         _openRdp.Click += (_, _) => OpenSelected();
         _miOpen.Click += (_, _) => OpenSelected();
-        _renameButton.Click += (_, _) => Rename();
-        _miRename.Click += (_, _) => Rename();
+        _renameButton.Click += async (_, _) => await RenameAsync();
+        _miRename.Click += async (_, _) => await RenameAsync();
         _miReset.Click += (_, _) => { if (SelectedRow is { } row) ApplyName(row, ""); };
         _miCopy.Click += (_, _) => { if (SelectedRow is { } row) Clipboard.SetText(row.Address); };
         _sendFileButton.Click += async (_, _) => await SendFileAsync();
@@ -169,32 +179,71 @@ internal sealed class VpnDashboardForm : TouchForm
         return images;
     }
 
+    /// <summary>Gli indirizzi di questo PC, per riconoscerlo nell'elenco (le prove ne danno di finti).</summary>
+    internal Func<IReadOnlyCollection<string>> ThisPcAddresses { get; set; } = VpnThisDevice.LocalAddresses;
+
     private VpnDashboardRow? SelectedRow => _list.SelectedItems.Count == 1 ? _list.SelectedItems[0].Tag as VpnDashboardRow : null;
 
     private void UpdateButtons()
     {
         var row = SelectedRow;
-        _openRdp.Enabled = _miOpen.Enabled = row is not null && VpnDashboardView.CanOpen(row);
-        _sendFileButton.Enabled = _miSend.Enabled = row is not null && !_sending;
-        _renameButton.Enabled = _miRename.Enabled = _rename is not null && row is { Key.Length: > 0 };
+        // questo PC: niente desktop remoto né file verso sé stesso (restano rinomina e copia)
+        _openRdp.Enabled = _miOpen.Enabled = row is not null && !row.IsThisPc && VpnDashboardView.CanOpen(row);
+        _sendFileButton.Enabled = _miSend.Enabled = row is not null && !row.IsThisPc && !_sending;
+        _renameButton.Enabled = _miRename.Enabled = row is not null && (RenamesOnServer(row) || (_rename is not null && row.Key.Length > 0));
         _miReset.Enabled = _rename is not null && row is { IsRenamed: true };
         _miCopy.Enabled = row is { Address.Length: > 0 };
     }
 
     private void OpenSelected()
     {
-        if (SelectedRow is { } row && VpnDashboardView.CanOpen(row))
-            _open(row.Name, row.Address);
+        // Il nome del PC nella VPN, non quello mostrato: serve a trovare la connessione salvata per quel PC.
+        if (SelectedRow is { IsThisPc: false } row && VpnDashboardView.CanOpen(row))
+            _open(row.Device, row.Address);
     }
 
-    /// <summary>«Rinomina…» (anche F2): il nome da mostrare per il PC; vuoto = il nome originale.</summary>
-    private void Rename()
+    /// <summary>Il PC è del proprio account e «Rinomina…» va sul server.</summary>
+    private bool RenamesOnServer(VpnDashboardRow row) =>
+        RenameOnServer is not null && row.DeviceName.Length > 0 && IsOwn?.Invoke(row) == true;
+
+    /// <summary>
+    /// «Rinomina…» (anche F2). PC del proprio account: il nome cambia sul server, per tutto l'account. PC degli altri: il nome
+    /// da mostrare solo per questo account (vuoto = il nome originale).
+    /// </summary>
+    private async Task RenameAsync()
     {
-        if (_rename is null || SelectedRow is not { Key.Length: > 0 } row)
+        if (SelectedRow is not { } row)
+            return;
+        if (RenamesOnServer(row))
+        {
+            await RenameOnServerAsync(row);
+            return;
+        }
+        if (_rename is null || row.Key.Length == 0)
             return;
         var name = TextPromptDialog.Ask(this, "Rinomina PC", $"Nome da mostrare per «{row.Device}» (vuoto = nome originale):", row.Name);
         if (name is not null)
             ApplyName(row, name);
+    }
+
+    private async Task RenameOnServerAsync(VpnDashboardRow row)
+    {
+        string newName;
+        using (var dlg = new VpnRenameDialog(row, (name, ct) => RenameOnServer!(row, name, ct)))
+        {
+            if (dlg.ShowDialog(this) != DialogResult.OK || IsDisposed)
+                return;
+            newName = dlg.NewName;
+        }
+        // Subito il nome nuovo nell'elenco (l'indirizzo non cambia, la selezione resta), poi l'elenco si rilegge dal server.
+        Current = VpnDashboardModel.WithNames(VpnDashboardModel.WithRenamedDevice(Current, row.Device, newName), _names());
+        Fill(row.Address);
+        await RefreshAsync();
+        if (IsDisposed || Current.Status != VpnDashboardStatus.Ok)
+            return;
+        _message.ForeColor = SystemColors.ControlText;
+        _message.Text = $"«{row.Device}» ora si chiama «{newName}» per tutto l'account.";
+        _message.Visible = true;
     }
 
     private void ApplyName(VpnDashboardRow row, string name)
@@ -263,7 +312,7 @@ internal sealed class VpnDashboardForm : TouchForm
             {
                 try
                 {
-                    view = VpnDashboardModel.FromDevices(await _load(_cts.Token), _now(), _names());
+                    view = VpnDashboardModel.MarkThisPc(VpnDashboardModel.FromDevices(await _load(_cts.Token), _now(), _names()), ThisPcAddresses());
                 }
                 catch (OperationCanceledException) when (_cts.IsCancellationRequested)
                 {
@@ -303,7 +352,7 @@ internal sealed class VpnDashboardForm : TouchForm
         _list.Items.Clear();
         foreach (var row in Current.Rows.Where(r => VpnDashboardModel.Matches(r, _search.Text)))
         {
-            var item = new ListViewItem([row.Name, row.IsRenamed ? row.DeviceName : "", row.Address, row.StateText, row.LastContactText])
+            var item = new ListViewItem([row.IsThisPc ? row.Name + "  (questo PC)" : row.Name, row.IsRenamed ? row.DeviceName : "", row.Address, row.StateText, row.LastContactText])
             {
                 Tag = row, ImageIndex = row.Connected ? 0 : 1, ToolTipText = row.Owner is { } o ? "Proprietario: " + o : "",
             };

@@ -173,6 +173,138 @@ public class VpnDashboardTests
     {
         Assert.Equal(30, VpnDashboardModel.RefreshSeconds);
     }
+
+    // --- «Rinomina…» sul server: POST v1/vpn/devices/{nome}/rename ---
+
+    [Fact]
+    public async Task Rinomina_manda_il_nome_nuovo_col_token_e_legge_la_risposta()
+    {
+        string? sent = null;
+        var handler = new FakeHandler(req =>
+        {
+            sent = req.Content!.ReadAsStringAsync().Result;
+            return Json(HttpStatusCode.OK, """{"name":"Ufficio tecnico","address":"10.66.0.4/32"}""");
+        });
+        using var client = new VpnDashboardClient("https://sync.example.com:8443", handler);
+
+        var renamed = await client.RenameDeviceAsync("tok123", "Z2 TECNICO", "  Ufficio tecnico ");
+
+        Assert.Equal(new VpnDeviceRenamed("Ufficio tecnico", "10.66.0.4"), renamed); // senza «/32»
+        Assert.Equal(HttpMethod.Post, handler.Last!.Method);
+        Assert.Equal("https://sync.example.com:8443/v1/vpn/devices/Z2%20TECNICO/rename", handler.Last.RequestUri!.AbsoluteUri);
+        Assert.Equal("Bearer tok123", handler.Last.Headers.Authorization!.ToString());
+        Assert.Equal("Ufficio tecnico", System.Text.Json.JsonDocument.Parse(sent!).RootElement.GetProperty("name").GetString());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "invalid_name")]
+    [InlineData(HttpStatusCode.NotFound, "not_found")]
+    [InlineData(HttpStatusCode.Conflict, "name_taken")]
+    [InlineData(HttpStatusCode.Unauthorized, "unauthorized")]
+    public async Task Rinomina_rifiutata_porta_il_codice_del_server(HttpStatusCode status, string code)
+    {
+        using var client = new VpnDashboardClient("https://sync.example.com", new FakeHandler(_ =>
+            Json(status, $$"""{"error":"{{code}}","message":"no"}""")));
+
+        var ex = await Assert.ThrowsAsync<SyncServerException>(() => client.RenameDeviceAsync("t", "PC", "Nuovo"));
+
+        Assert.Equal(status, ex.Status);
+        Assert.Equal(code, ex.Code);
+    }
+
+    [Fact]
+    public async Task Rinomina_con_il_server_spento_o_irraggiungibile()
+    {
+        using var down = new VpnDashboardClient("https://sync.example.com", new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.BadGateway)));
+        Assert.True((await Assert.ThrowsAsync<SyncUnreachableException>(() => down.RenameDeviceAsync("t", "PC", "Nuovo"))).ServerDown);
+
+        using var gone = new VpnDashboardClient("https://sync.example.com", new ThrowingHandler(new HttpRequestException("giù")));
+        Assert.False((await Assert.ThrowsAsync<SyncUnreachableException>(() => gone.RenameDeviceAsync("t", "PC", "Nuovo"))).ServerDown);
+    }
+
+    [Fact]
+    public async Task Rinomina_con_una_risposta_senza_nome_e_un_errore_chiaro()
+    {
+        using var client = new VpnDashboardClient("https://sync.example.com", new FakeHandler(_ => Json(HttpStatusCode.OK, """{"address":"10.66.0.4"}""")));
+        Assert.Equal("invalid_response", (await Assert.ThrowsAsync<SyncServerException>(() => client.RenameDeviceAsync("t", "PC", "Nuovo"))).Code);
+    }
+
+    [Fact]
+    public async Task Rinomina_su_un_server_vecchio_senza_l_endpoint_lo_dice()
+    {
+        // Un server senza «rename» risponde 404 senza il formato degli errori.
+        using var client = new VpnDashboardClient("https://sync.example.com", new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)));
+        var ex = await Assert.ThrowsAsync<SyncServerException>(() => client.RenameDeviceAsync("t", "PC", "Nuovo"));
+
+        Assert.Contains("aggiornato", VpnDashboardModel.RenameError(ex, "Nuovo"));
+    }
+
+    [Fact]
+    public void Messaggi_chiari_per_ogni_rifiuto_della_rinomina()
+    {
+        string Msg(HttpStatusCode s, string code) => VpnDashboardModel.RenameError(new SyncServerException(s, code, "x"), " Magazzino ");
+
+        Assert.Contains("lettere senza accenti", Msg(HttpStatusCode.BadRequest, "invalid_name"));
+        Assert.Contains("c'è già un PC che si chiama «Magazzino»", Msg(HttpStatusCode.Conflict, "name_taken"));
+        Assert.Contains("solo i tuoi PC", Msg(HttpStatusCode.NotFound, "not_found"));
+        Assert.Contains("rifai l'accesso", Msg(HttpStatusCode.Unauthorized, "unauthorized"));
+        Assert.Contains("non risponde", VpnDashboardModel.RenameError(new SyncUnreachableException("x"), "M"));
+        Assert.Contains("spento", VpnDashboardModel.RenameError(new SyncUnreachableException("x", serverDown: true), "M"));
+        Assert.Contains("accesso all'account", VpnDashboardModel.RenameError(new InvalidOperationException("x"), "M"));
+    }
+
+    [Theory]
+    [InlineData("Ufficio tecnico", null)]
+    [InlineData("  PC-2.casa_1 ", null)]
+    [InlineData("", "Scrivi")]
+    [InlineData("   ", "Scrivi")]
+    [InlineData("Però", "senza accenti")]
+    [InlineData("PC/2", "senza accenti")]
+    public void Il_nome_nuovo_si_controlla_con_le_regole_del_server(string name, string? problem)
+    {
+        var found = VpnDashboardModel.DeviceNameProblem(name);
+        if (problem is null)
+            Assert.Null(found);
+        else
+            Assert.Contains(problem, found);
+    }
+
+    [Fact]
+    public void Il_nome_nuovo_al_massimo_di_64_caratteri()
+    {
+        Assert.Null(VpnDashboardModel.DeviceNameProblem(new string('a', 64)));
+        Assert.Contains("troppo lungo", VpnDashboardModel.DeviceNameProblem(new string('a', 65)));
+    }
+
+    [Theory]
+    [InlineData("mario", "mario", true)]
+    [InlineData("Mario ", "mario", true)]
+    [InlineData("luigi", "mario", false)]
+    [InlineData(null, "mario", false)]
+    [InlineData("mario", null, false)]
+    [InlineData("", "", false)]
+    public void Pc_del_proprio_account(string? owner, string? username, bool own)
+    {
+        Assert.Equal(own, VpnDashboardModel.IsOwner(owner, username));
+    }
+
+    [Fact]
+    public void Dopo_la_rinomina_la_plancia_mostra_subito_il_nome_nuovo()
+    {
+        var view = VpnDashboardModel.FromDevices(
+            [new VpnDashboardDevice("PC-AZIENDA", "10.66.0.4", true, Now, Owner: "mario"), new VpnDashboardDevice("PC-FISSO", "10.66.0.3", true, Now)],
+            Now, new Dictionary<string, string> { [VpnDashboardModel.NameKey("pc-fisso")] = "Fisso" });
+
+        var after = VpnDashboardModel.WithRenamedDevice(view, "pc-azienda", "Ufficio");
+        var row = after.Rows.Single(r => r.Address == "10.66.0.4");
+        Assert.Equal(("Ufficio", "Ufficio", VpnDashboardModel.NameKey("Ufficio")), (row.Name, row.DeviceName, row.Key));
+        Assert.False(row.IsRenamed);
+        Assert.Equal("Fisso", after.Rows.Single(r => r.Address == "10.66.0.3").Name); // gli altri non cambiano
+
+        // Un nome scelto solo per questo account resta quello mostrato.
+        var renamedRow = VpnDashboardModel.WithRenamedDevice(view, "PC-FISSO", "FISSO-2").Rows.Single(r => r.Address == "10.66.0.3");
+        Assert.Equal(("Fisso", "FISSO-2"), (renamedRow.Name, renamedRow.DeviceName));
+    }
 }
 
 public class VpnDashboardNamesTests

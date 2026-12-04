@@ -473,3 +473,202 @@ public class VpnFolderTests
         Assert.All(local.Connections, c => Assert.NotNull(c.AutoVpnDevice));
     }
 }
+
+/// <summary>
+/// Cartella «marshmelloVPN» e PC rinominati (dalla Plancia di questo PC o da un altro PC dell'account): la connessione del
+/// PC segue il nome nuovo e non viene tolta e ricreata, così restano credenziali, profilo, impostazioni e cronologia.
+/// </summary>
+public class VpnFolderRenameTests
+{
+    private static VpnDashboardDevice Dev(string name, string address) => new(name, address, true, null);
+
+    private static readonly VpnDashboardDevice[] Before = [Dev("PC-FISSO", "10.66.0.3/32"), Dev("PORTATILE", "10.66.0.4/32")];
+    private static readonly VpnDashboardDevice[] After = [Dev("UFFICIO", "10.66.0.3/32"), Dev("PORTATILE", "10.66.0.4/32")];
+
+    private static RdpConnection AutoOf(ConnectionsDocument doc, string address) =>
+        doc.Connections.Single(c => c.AutoVpnDevice is not null && c.Host == address);
+
+    /// <summary>La cartella con il PC-FISSO personalizzato dall'utente: credenziali, profilo, impostazioni, preferito, ultimo accesso.</summary>
+    private static (ConnectionsDocument Doc, RdpConnection Fisso, Guid ProfileId) Personalized()
+    {
+        var doc = new ConnectionsDocument();
+        var profile = new CredentialProfile { Name = "Ufficio", Username = "admin" };
+        doc.CredentialProfiles.Add(profile);
+        VpnFolder.Apply(doc, Before);
+        var fisso = AutoOf(doc, "10.66.0.3");
+        fisso.Username = "mario";
+        fisso.Domain = "CASA";
+        fisso.Password = "Segreta-1";
+        fisso.ProtectedPassword = "cGFzc3dvcmQ=";
+        fisso.CredentialProfileId = profile.Id;
+        fisso.Port = 3390;
+        fisso.RedirectDrives = true;
+        fisso.DesktopWidth = 1280;
+        fisso.IsFavorite = true;
+        fisso.Color = "#112233";
+        fisso.LastConnectedUtc = new DateTime(2026, 12, 1, 9, 0, 0, DateTimeKind.Utc);
+        return (doc, fisso, profile.Id);
+    }
+
+    [Fact]
+    public void Pc_rinominato_da_un_altro_pc_la_connessione_si_aggiorna_senza_perdere_niente()
+    {
+        var (doc, fisso, profileId) = Personalized();
+        var id = fisso.Id;
+        var history = new ConnectionHistory();
+        history.End(history.Start(fisso, DateTime.UtcNow.AddMinutes(-30)), DateTime.UtcNow, "Disconnessione locale", 1);
+
+        Assert.True(VpnFolder.Apply(doc, After));
+
+        var c = AutoOf(doc, "10.66.0.3");
+        Assert.Same(fisso, c);                   // la stessa connessione, non una ricreata
+        Assert.Equal(id, c.Id);                  // stesso Id: la cronologia resta sua
+        Assert.Equal("UFFICIO", c.AutoVpnDevice);
+        Assert.Equal("UFFICIO", c.Name);         // non l'aveva rinominata a mano: prende il nome nuovo
+        Assert.Equal(("mario", "CASA", "Segreta-1", "cGFzc3dvcmQ=", (Guid?)profileId),
+            (c.Username, c.Domain, c.Password, c.ProtectedPassword, c.CredentialProfileId));
+        Assert.Equal((3390, true, 1280, true, "#112233"), (c.Port, c.RedirectDrives, c.DesktopWidth, c.IsFavorite, c.Color));
+        Assert.Equal(new DateTime(2026, 12, 1, 9, 0, 0, DateTimeKind.Utc), c.LastConnectedUtc);
+        Assert.Equal(VpnFolder.FolderName, c.Group);
+        Assert.Single(history.Recent(c.Id));
+        Assert.Equal(2, doc.Connections.Count(x => x.AutoVpnDevice is not null)); // niente doppioni
+        Assert.Equal("PORTATILE", AutoOf(doc, "10.66.0.4").AutoVpnDevice);
+
+        // Al giro dopo non cambia più niente.
+        Assert.False(VpnFolder.Apply(doc, After));
+    }
+
+    [Fact]
+    public void Il_nome_scelto_dall_utente_resta_e_la_plancia_lo_trova_col_nome_nuovo()
+    {
+        var (doc, fisso, _) = Personalized();
+        VpnFolder.Rename(doc, "PC-FISSO", "Fisso in ufficio", "10.66.0.3");
+
+        Assert.True(VpnFolder.Apply(doc, After));
+
+        Assert.Equal(("UFFICIO", "Fisso in ufficio"), (fisso.AutoVpnDevice, fisso.Name));
+        Assert.Equal("Fisso in ufficio", VpnFolder.CustomNames(doc)[VpnDashboardModel.NameKey("UFFICIO")]);
+        Assert.Equal("mario", fisso.Username);
+    }
+
+    [Fact]
+    public void Pc_tolto_e_un_altro_con_un_indirizzo_diverso_non_e_un_rinomina()
+    {
+        var (doc, fisso, _) = Personalized();
+
+        Assert.True(VpnFolder.Apply(doc, [Dev("NUOVO", "10.66.0.9"), Dev("PORTATILE", "10.66.0.4")]));
+
+        Assert.DoesNotContain(fisso, doc.Connections);           // come prima: il PC non c'è più
+        var nuovo = AutoOf(doc, "10.66.0.9");
+        Assert.Equal(("NUOVO", "NUOVO", ""), (nuovo.AutoVpnDevice, nuovo.Name, nuovo.Username));
+    }
+
+    [Fact]
+    public void Se_il_nome_nuovo_ha_gia_la_sua_connessione_quella_vecchia_non_ci_si_sposta()
+    {
+        var doc = new ConnectionsDocument();
+        VpnFolder.Apply(doc, Before);
+        var fisso = AutoOf(doc, "10.66.0.3");
+        var portatile = AutoOf(doc, "10.66.0.4");
+
+        // Il PC-FISSO non c'è più e all'indirizzo che aveva ora c'è il PORTATILE (che ha già la sua connessione).
+        VpnFolder.Apply(doc, [Dev("PORTATILE", "10.66.0.3")]);
+
+        Assert.DoesNotContain(fisso, doc.Connections);
+        Assert.Equal("10.66.0.3", Assert.Single(doc.Connections, c => c.AutoVpnDevice is not null).Host);
+        Assert.Same(portatile, doc.Connections.Single());
+    }
+
+    [Fact]
+    public void Due_pc_allo_stesso_indirizzo_sono_ambigui_e_non_si_segue_nessuno()
+    {
+        var (doc, fisso, _) = Personalized();
+
+        VpnFolder.Apply(doc, [Dev("UNO", "10.66.0.3"), Dev("DUE", "10.66.0.3/32"), Dev("PORTATILE", "10.66.0.4")]);
+
+        Assert.DoesNotContain(fisso, doc.Connections);
+    }
+
+    [Fact]
+    public void Le_gemelle_dello_stesso_pc_seguono_insieme_e_resta_quella_con_le_credenziali()
+    {
+        var doc = new ConnectionsDocument();
+        VpnFolder.Apply(doc, Before);
+        var stable = AutoOf(doc, "10.66.0.3");
+        var twin = stable.Clone();
+        twin.Id = Guid.NewGuid();
+        twin.Username = "mario";
+        twin.Password = "Segreta-1";
+        doc.Connections.Add(twin);
+
+        VpnFolder.Apply(doc, After);
+
+        var only = Assert.Single(doc.Connections, c => c.AutoVpnDevice == "UFFICIO");
+        Assert.Same(twin, only);
+        Assert.Equal("mario", only.Username);
+    }
+
+    [Fact]
+    public void Due_pc_dell_account_che_seguono_il_rinomina_restano_d_accordo_nella_sincronizzazione()
+    {
+        var (shared, fisso, _) = Personalized();
+        var fp = new SyncFingerprints(new byte[32]);
+        var baseHashes = fp.Of(shared);
+        var mine = SyncMerge.Snapshot(shared);
+        var other = SyncMerge.Snapshot(shared);
+
+        VpnFolder.Apply(mine, After);   // questo PC
+        VpnFolder.Apply(other, After);  // un altro PC dell'account, prima di sincronizzare
+        SyncMerge.MergeInto(mine, other, baseHashes, fp);
+
+        var c = Assert.Single(mine.Connections, x => x.AutoVpnDevice == "UFFICIO");
+        Assert.Equal((fisso.Id, "UFFICIO", "mario"), (c.Id, c.Name, c.Username));
+        Assert.Equal(2, mine.Connections.Count);
+    }
+
+    [Fact]
+    public void Il_rinomina_arriva_agli_altri_pc_con_la_sincronizzazione_e_non_si_perde_niente()
+    {
+        var (mine, fisso, _) = Personalized();
+        var fp = new SyncFingerprints(new byte[32]);
+        var baseHashes = fp.Of(mine);
+        var other = SyncMerge.Snapshot(mine);
+
+        VpnFolder.Apply(mine, After);
+        Assert.True(SyncMerge.MergeInto(other, SyncMerge.Snapshot(mine), baseHashes, fp));
+        Assert.False(VpnFolder.Apply(other, After)); // l'altro PC trova già tutto a posto
+
+        var c = Assert.Single(other.Connections, x => x.AutoVpnDevice == "UFFICIO");
+        Assert.Equal((fisso.Id, "UFFICIO", "mario", "Segreta-1"), (c.Id, c.Name, c.Username, c.Password));
+    }
+
+    // --- Rinomina sul server fatto da questo PC (Plancia, PC del proprio account) ---
+
+    [Fact]
+    public void Dopo_il_rinomina_sul_server_la_connessione_prende_il_nome_nuovo_e_tiene_tutto_il_resto()
+    {
+        var (doc, fisso, profileId) = Personalized();
+        VpnFolder.Rename(doc, "PC-FISSO", "Fisso", "10.66.0.3"); // un nome scelto prima, solo per l'account
+        var id = fisso.Id;
+
+        Assert.True(VpnFolder.RenameDevice(doc, "pc-fisso", " UFFICIO ", "10.66.0.3/32"));
+
+        Assert.Equal((id, "UFFICIO", "UFFICIO", "10.66.0.3"), (fisso.Id, fisso.AutoVpnDevice, fisso.Name, fisso.Host));
+        Assert.Equal(("mario", (Guid?)profileId, 3390), (fisso.Username, fisso.CredentialProfileId, fisso.Port));
+        Assert.Empty(VpnFolder.CustomNames(doc)); // il nome nuovo è quello del PC per tutti
+        Assert.False(VpnFolder.RenameDevice(doc, "PC-FISSO", "UFFICIO", "10.66.0.3")); // già fatto
+        Assert.False(VpnFolder.Apply(doc, After)); // il giro della cartella col nome nuovo non cambia niente
+        Assert.Equal(2, doc.Connections.Count);
+    }
+
+    [Fact]
+    public void Rinomina_sul_server_senza_connessione_nella_cartella_non_crea_niente()
+    {
+        var doc = new ConnectionsDocument();
+        doc.Connections.Add(new RdpConnection { Name = "PC-FISSO", Host = "10.66.0.3" }); // dell'utente: non si tocca
+        Assert.False(VpnFolder.RenameDevice(doc, "PC-FISSO", "UFFICIO", "10.66.0.3"));
+        Assert.Equal("PC-FISSO", doc.Connections.Single().Name);
+        Assert.False(VpnFolder.RenameDevice(doc, "", "UFFICIO"));
+        Assert.False(VpnFolder.RenameDevice(doc, "PC-FISSO", " "));
+    }
+}

@@ -114,6 +114,30 @@ public sealed class UiOpenPcTests : IDisposable
     }
 
     [Fact]
+    public void Pc_salvato_col_suo_nome_si_apre_verso_l_indirizzo_vpn_con_le_sue_credenziali()
+    {
+        // Salvato col nome del PC (come si fa in casa), non con l'IP della VPN: si apre una copia verso l'IP, con utente e
+        // password, e l'elenco salvato non cambia.
+        var saved = new RdpConnection { Name = "Fisso in ufficio", Host = "PC-FISSO-PROVA.lan", Username = "utente", Password = "Segreta-1" };
+        WithMainForm(StoreWith(new ConnectionsDocument { Connections = [saved] }), null, form =>
+        {
+            form.RequestOpenPc("PC-FISSO-PROVA", Host);
+
+            Assert.True(PumpUntil(() => form.AllViews.Any(), 3000), "Il PC non si è aperto");
+            var view = Assert.Single(form.AllViews);
+            Assert.Equal(VpnPcConnection.CopyId(saved.Id, Host), view.Connection.Id);
+            Assert.Equal(Host, view.Connection.Host);
+            Assert.Equal(("Fisso in ufficio", "utente", "Segreta-1"), (view.Connection.Name, view.Connection.Username, view.Connection.Password));
+            Assert.Equal("PC-FISSO-PROVA.lan", Assert.Single(form.Document.Connections).Host);
+
+            // Lo stesso PC chiesto di nuovo: stessa scheda.
+            form.RequestOpenPc("PC-FISSO-PROVA", Host);
+            Pump(200);
+            Assert.Single(form.AllViews);
+        });
+    }
+
+    [Fact]
     public void Con_il_pin_il_pc_si_apre_dopo_lo_sblocco()
     {
         var doc = new ConnectionsDocument { Connections = [Saved()] };

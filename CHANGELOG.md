@@ -1,5 +1,14 @@
 # Novità di RdpManager
 
+## 1.22.1 (04/12/2026)
+
+**PC della VPN: connessioni salvate e nomi**
+- «Desktop remoto» dalla plancia di marshmelloVPN apre la connessione che hai salvato per quel PC, con il tuo nome utente e la tua password, anche se l'avevi salvata con il nome del PC (per esempio «PC-FISSO» o «PC-FISSO.lan») invece che con l'indirizzo della VPN.
+- I tuoi PC si rinominano dalla Plancia (tasto destro › «Rinomina…» oppure F2): il nome nuovo lo vedono tutti i PC del tuo account e marshmelloVPN. Per i PC degli altri account si sceglie solo il nome da mostrare, come prima.
+- La cartella marshmelloVPN segue i nomi nuovi, anche quando il PC viene rinominato da un altro computer, senza perdere credenziali, impostazioni e cronologia.
+- Nella Plancia il PC da cui la stai guardando è il primo, «(questo PC)», «In linea · sei qui»: prima poteva risultare scollegato. Desktop remoto e invio file verso sé stesso sono spenti.
+- Invio e ricezione di file usano il nome che questo PC ha nella VPN (riconosciuto dal suo indirizzo), non il nome di Windows: funzionano anche se il PC è registrato con un altro nome o è stato rinominato.
+
 ## 1.22.0 (04/12/2026)
 
 **RdpManager e marshmelloVPN lavorano insieme**

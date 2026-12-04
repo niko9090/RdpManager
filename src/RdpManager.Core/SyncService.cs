@@ -185,12 +185,47 @@ public sealed class SyncService : IDisposable
     /// <see cref="InvalidOperationException"/>.</summary>
     public async Task<IReadOnlyList<VpnDashboardDevice>> GetVpnDevicesAsync(CancellationToken ct = default)
     {
-        return await WithTokenAsync(async (url, token) =>
+        var devices = await WithTokenAsync(async (url, token) =>
         {
             using var client = new VpnDashboardClient(url);
             return await client.GetDevicesAsync(token, ct);
         }, ct);
+        LearnVpnDeviceName(devices);
+        return devices;
     }
+
+    private string? _vpnDeviceName;
+
+    /// <summary>Indirizzi IPv4 di questo PC (tutte le schede accese, anche quella della VPN): per riconoscersi nell'elenco.</summary>
+    internal Func<IReadOnlyCollection<string>> LocalAddresses { get; set; } = VpnThisDevice.LocalAddresses;
+
+    /// <summary>Dall'elenco dei PC: il nome di questo PC nella VPN è quello del PC con uno dei suoi indirizzi.</summary>
+    private void LearnVpnDeviceName(IReadOnlyList<VpnDashboardDevice> devices)
+    {
+        if (VpnThisDevice.Find(devices, LocalAddresses()) is { } name)
+            _vpnDeviceName = name;
+    }
+
+    /// <summary>
+    /// Rinomina sul server un PC della VPN del proprio account (rifà il login se il token è scaduto): il nome nuovo lo vedono
+    /// tutti i PC dell'account. Errori come <see cref="VpnDashboardClient.RenameDeviceAsync"/>; senza account
+    /// <see cref="InvalidOperationException"/>.
+    /// </summary>
+    public async Task<VpnDeviceRenamed> RenameVpnDeviceAsync(string name, string newName, CancellationToken ct = default)
+    {
+        return await WithTokenAsync(async (url, token) =>
+        {
+            using var client = new VpnDashboardClient(url);
+            var renamed = await client.RenameDeviceAsync(token, name, newName, ct);
+            // se era questo PC, il nome per lo scambio di file si rilegge dall'elenco
+            if (string.Equals(_vpnDeviceName, name, StringComparison.OrdinalIgnoreCase))
+                _vpnDeviceName = null;
+            return renamed;
+        }, ct);
+    }
+
+    /// <summary>Vero se <paramref name="owner"/> (il proprietario di un PC nella plancia) è l'account con cui si è entrati.</summary>
+    public bool IsOwnVpnDevice(string? owner) => VpnDashboardModel.IsOwner(owner, SignedIn ? State.Username : null);
 
     /// <summary>
     /// Tiene aggiornata la cartella «marshmelloVPN» con i PC della plancia VPN (vedi <see cref="VpnFolder"/>). Senza account,
@@ -239,25 +274,50 @@ public sealed class SyncService : IDisposable
         }
     }
 
-    /// <summary>Nome di questo PC nella VPN (lo stesso con cui si registra: <see cref="VpnProvisioning.SafeName"/>).</summary>
-    public static string VpnDeviceName => VpnProvisioning.SafeName(Environment.MachineName);
+    /// <summary>
+    /// Nome di questo PC nella VPN, con cui ci si presenta al server per i file: quello del PC dell'elenco che ha un indirizzo
+    /// di questo PC (può essere diverso dal nome di Windows: registrato con un altro nome, o rinominato dalla plancia); finché
+    /// l'elenco non si è letto, il nome di Windows come lo registra la VPN (<see cref="VpnProvisioning.SafeName"/>).
+    /// </summary>
+    public string VpnDeviceName => _vpnDeviceName ?? VpnProvisioning.SafeName(Environment.MachineName);
+
+    /// <summary>Prima di uno scambio di file: se il nome non è ancora noto si legge l'elenco una volta (errori ignorati).</summary>
+    private async Task EnsureVpnDeviceNameAsync(CancellationToken ct)
+    {
+        if (_vpnDeviceName is not null)
+            return;
+        try
+        {
+            await GetVpnDevicesAsync(ct);
+        }
+        catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException or HttpRequestException)
+        {
+            // si prova col nome di Windows: il server dirà se non lo conosce
+        }
+    }
 
     /// <summary>Invia un file a un altro PC dell'account (che dovrà accettarlo).</summary>
-    public Task SendVpnFileAsync(string to, string path, CancellationToken ct = default) =>
-        WithTokenAsync(async (url, token) =>
+    public async Task SendVpnFileAsync(string to, string path, CancellationToken ct = default)
+    {
+        await EnsureVpnDeviceNameAsync(ct);
+        await WithTokenAsync(async (url, token) =>
         {
             using var client = new VpnFileTransferClient(url, VpnDeviceName);
             await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             await client.SendAsync(token, to, Path.GetFileName(path), file, ct);
             return true;
         }, ct, holdGate: false);
+    }
 
-    public Task<IReadOnlyList<IncomingFile>> GetIncomingFilesAsync(CancellationToken ct = default) =>
-        WithTokenAsync(async (url, token) =>
+    public async Task<IReadOnlyList<IncomingFile>> GetIncomingFilesAsync(CancellationToken ct = default)
+    {
+        await EnsureVpnDeviceNameAsync(ct);
+        return await WithTokenAsync(async (url, token) =>
         {
             using var client = new VpnFileTransferClient(url, VpnDeviceName);
             return await client.ListIncomingAsync(token, ct);
         }, ct, holdGate: false);
+    }
 
     public Task<string> AcceptIncomingFileAsync(IncomingFile file, string folder, CancellationToken ct = default) =>
         WithTokenAsync(async (url, token) =>
