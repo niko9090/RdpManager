@@ -127,9 +127,21 @@ public sealed partial class VpnEndpoints
                 throw;
             }
 
-            var info = new TransferInfo(id, t.AccountId, me.Name, target.Name, fileName, size, _time.GetUtcNow());
-            store.InsertTransfer(info);
-            log.LogInformation("File: {User} {From} → {To} ({Size} byte)", t.Username, me.Name, target.Name, size);
+            // Il nome del destinatario si rilegge ora, sotto lo stesso lucchetto del rinomina: se il PC è stato
+            // rinominato durante il caricamento, il file va al nome nuovo invece di restare senza destinatario.
+            TransferInfo info;
+            await _gate.WaitAsync();
+            try
+            {
+                var toName = store.GetDevice(target.Id)?.Name ?? target.Name;
+                info = new TransferInfo(id, t.AccountId, me.Name, toName, fileName, size, _time.GetUtcNow());
+                store.InsertTransfer(info);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+            log.LogInformation("File: {User} {From} → {To} ({Size} byte)", t.Username, me.Name, info.ToName, size);
             return Results.Json(View(info), statusCode: 201);
         });
 

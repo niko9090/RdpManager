@@ -344,6 +344,49 @@ public sealed class Store
         cmd.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// Cambia il nome del dispositivo e, nella stessa transazione, porta al nome nuovo i file in attesa destinati a lui
+    /// (stesso account; il vecchio nome nell'account era solo suo). False se il dispositivo non esiste.
+    /// Chi chiama controlla prima che il nome sia valido e libero nell'account.
+    /// </summary>
+    public bool RenameDevice(long deviceId, string newName)
+    {
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        long accountId;
+        string oldName;
+        using (var get = c.CreateCommand())
+        {
+            get.Transaction = tx;
+            get.CommandText = "SELECT account_id, name FROM vpn_devices WHERE id = $i";
+            get.Parameters.AddWithValue("$i", deviceId);
+            using var r = get.ExecuteReader();
+            if (!r.Read())
+                return false;
+            accountId = r.GetInt64(0);
+            oldName = r.GetString(1);
+        }
+        using (var dev = c.CreateCommand())
+        {
+            dev.Transaction = tx;
+            dev.CommandText = "UPDATE vpn_devices SET name = $n WHERE id = $i";
+            dev.Parameters.AddWithValue("$n", newName);
+            dev.Parameters.AddWithValue("$i", deviceId);
+            dev.ExecuteNonQuery();
+        }
+        using (var files = c.CreateCommand())
+        {
+            files.Transaction = tx;
+            files.CommandText = "UPDATE transfers SET to_name = $n WHERE account_id = $a AND to_name = $o";
+            files.Parameters.AddWithValue("$n", newName);
+            files.Parameters.AddWithValue("$a", accountId);
+            files.Parameters.AddWithValue("$o", oldName);
+            files.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return true;
+    }
+
     public bool DeleteDevice(long deviceId) => Run("DELETE FROM vpn_devices WHERE id = $x", deviceId) == 1;
 
     // ---------- VPN: file in transito fra i PC dello stesso account ----------

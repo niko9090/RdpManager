@@ -4,6 +4,8 @@ namespace RdpmSync;
 
 public sealed record VpnDeviceRequest(string? Name, string? PublicKey);
 
+public sealed record VpnRenameRequest(string? Name);
+
 public sealed record VpnDeviceView(long Id, string Name, string Address, string Owner, bool FromHandshake, DateTimeOffset? LastContact,
     DateTimeOffset CreatedUtc, string DeviceId = "");
 
@@ -209,6 +211,45 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 }
                 log.LogInformation("VPN: tolto {User}/{Name}", t.Username, name);
                 return Results.NoContent();
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        });
+
+        // Rinomina un PC dell'account: chiave e indirizzo restano, cambiano il nome nell'elenco, i file in attesa
+        // destinati a lui e l'etichetta «# PC: …» in wg0.conf.
+        app.MapPost("/v1/vpn/devices/{name}/rename", async (HttpContext ctx, string name, VpnRenameRequest? body) =>
+        {
+            if (Gate(ctx, out var t) is { } denied)
+                return denied;
+            var newName = body?.Name?.Trim();
+            if (!ValidName(newName))
+                return SyncApp.Err(400, "invalid_name", "Nome del PC: da 1 a 64 caratteri tra lettere, cifre, spazio e . _ -");
+
+            await _gate.WaitAsync();
+            try
+            {
+                // Si cerca solo tra i dispositivi di chi chiama: quelli degli altri sono «inesistenti».
+                if (store.FindDevice(t.AccountId, name) is not { } d)
+                    return SyncApp.Err(404, "not_found", "Nessun PC con questo nome nel tuo account.");
+                // Il confronto non distingue maiuscole (colonna NOCASE): lo stesso PC può cambiarle, un altro no.
+                if (store.FindDevice(t.AccountId, newName!) is { } other && other.Id != d.Id)
+                    return SyncApp.Err(409, "name_taken", "C'è già un PC con questo nome nel tuo account.");
+                if (d.Name == newName)
+                    return Results.Json(new { name = d.Name, address = d.Address + "/32" });
+
+                store.RenameDevice(d.Id, newName!);
+                // L'etichetta in wg0.conf è solo un commento: se non si riscrive ora, il rinomina vale lo stesso
+                // (si riallinea alla prossima modifica o all'avvio). Chiave e indirizzo non cambiano: nessun riavvio del tunnel.
+                try { await wg!.ApplyAsync(Desired()); }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                {
+                    log.LogError(ex, "VPN: {User}/{Name} rinominato nel database ma non in wg0.conf", t.Username, newName);
+                }
+                log.LogInformation("VPN: rinominato {User}/{Vecchio} → {Nuovo}", t.Username, d.Name, newName);
+                return Results.Json(new { name = newName, address = d.Address + "/32" });
             }
             finally
             {
