@@ -114,6 +114,18 @@ Il `docker-compose.yml` pubblica `127.0.0.1:8787:8787`: la porta serve al conten
 (`server/rdpm-sync`), che usa la rete di questo contenitore e risponde ai client VPN su
 `http://10.66.0.1:8787`. Se ricrei questo contenitore, ricrea anche `rdpm-sync` (vedi il suo LEGGIMI).
 
+## 6c. Uscita da casa (marshmelloVPN 2.2)
+
+Con la spunta «Uscita da casa» un PC manda tutto il traffico verso Internet nel tunnel: il server lo fa uscire dalla
+propria rete con un NAT verso tutto (non solo verso la LAN). Lo mette `scripts/uscita-da-casa.sh`, che il deploy
+(`deploy-synology.ps1`) esegue ogni volta: aggiunge a `PostUp`/`PostDown` di `config/wg0.conf` la regola
+`iptables-legacy -t nat -A POSTROUTING -s 10.66.0.0/24 -o eth0 -j MASQUERADE` (copia di prima in
+`wg0.conf.prima-uscita`) e la applica subito nel contenitore, senza fermare il tunnel. Si può lanciare anche a mano:
+
+    sudo sh /volume1/docker/wireguard/scripts/uscita-da-casa.sh /volume1/docker/wireguard/config/wg0.conf
+
+Se la regola manca, marshmelloVPN se ne accorge (Internet non risponde passando dal server) e spegne l'uscita da sola.
+
 ## 7. La DLL wireguard.dll nel client
 
 Il client RdpManager **non** usa `tunnel.dll` (WireGuard non la pubblica gia' compilata e firmata):

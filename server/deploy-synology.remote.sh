@@ -88,6 +88,9 @@ $DOCKER run -d --name rdpm-upnp --restart always --net host alpine sh -c "apk ad
   && say "UPnP: 8443/TCP e 51820/UDP rinnovati ogni 20 minuti (contenitore rdpm-upnp)" \
   || say "ATTENZIONE: UPnP del router non disponibile: inoltra a mano TCP 8443 e UDP 51820 verso $LANIP"
 
+# 6c. «Uscita da casa» di marshmelloVPN: i PC della VPN escono su Internet dalla rete del NAS (NAT verso tutto, non solo la LAN)
+sh "$BASE/wireguard/scripts/uscita-da-casa.sh" "$BASE/wireguard/config/wg0.conf" "$DOCKER"   || say "ATTENZIONE: uscita da casa non attivata (vedi sopra); la VPN funziona lo stesso"
+
 # 7. Verifiche
 ok=0
 for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8787/health && { ok=1; echo; break; }; sleep 2; done
