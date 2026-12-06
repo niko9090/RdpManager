@@ -77,7 +77,7 @@ Richiesta: `{"username":"mario","password":"<segretoAccesso>","deviceName":"PC-U
 | 200 | `{"token":"rdpm_…","tokenType":"Bearer","expiresUtc":"2026-02-01T12:00:00+00:00","username":"mario","mustChangePassword":false,"generation":1}` (`generation`: sale a ogni cambio o reimpostazione della password; `mustChangePassword`: vero dopo una reimpostazione con password provvisoria) |
 | 400 `invalid_request` | campi mancanti o `password` non di 16–256 caratteri |
 | 401 `invalid_credentials` | utente inesistente o password sbagliata (stessa risposta) |
-| 401 `password_changed` | il segreto è quello **precedente** dell'account: la password è stata cambiata, accedere con la nuova. Non conta come tentativo sbagliato (un PC rimasto con la password vecchia non blocca l'account) |
+| 401 `password_changed` | il segreto è quello **precedente** dell'account: la password è stata cambiata, accedere con la nuova. Non conta come tentativo sbagliato (un PC rimasto con la password vecchia non blocca l'account). Dopo una reimpostazione il «precedente» resta la password di prima della reimpostazione, anche quando l'utente ha già scelto la sua o l'account è stato reimpostato di nuovo (dalla 1.2.2): la provvisoria non diventa mai «precedente» |
 | 429 `too_many_attempts` | troppi tentativi sbagliati; intestazione `Retry-After` (secondi) e `retryAfterSeconds` |
 
 Il token dura 30 giorni (configurabile), si può revocare, e il server ne conserva solo l'hash. Limite tentativi:
@@ -138,6 +138,17 @@ come quello del login (16–256 caratteri). `document` (blob già cifrato con la
 ultimo) sono facoltativi, ma obbligatori se l'account ha un documento della generazione attuale. Il cambio è atomico: segreto,
 generazione, documento e revoca degli altri token (resta valido solo quello della richiesta).
 
+Dopo una reimpostazione il documento rimasto è di una generazione precedente (cifrato con la password di prima, che con la
+provvisoria non si legge): il cambio dalla provvisoria si accetta anche **senza** `document`, e quel documento resta com'è. Così può
+uscire dalla provvisoria anche un cliente che il documento non lo sa rifare (marshmelloVPN); il primo RdpManager che si collega con la
+password nuova lo trova illeggibile e di una generazione precedente, e lo sostituisce (`If-Match`) con il suo elenco unito. Se
+invece `document` c'è, sostituisce quello di prima senza controllo di versione. RdpManager 1.23, finché usa la provvisoria, non scrive
+mai il documento (chi ha reimpostato la password la conosce): lo manda solo nella richiesta di cambio, già cifrato con la password
+nuova.
+
+Uscendo da una password provvisoria il segreto precedente non cambia: resta quello di prima della reimpostazione (vedi
+`password_changed` nel login).
+
 | Stato | Significato |
 |---|---|
 | 200 | `{"etag":"\"v4\"" \| null,"generation":2}`, con `X-Rdpm-Generation` |
@@ -145,7 +156,7 @@ generazione, documento e revoca degli altri token (resta valido solo quello dell
 | 400 `invalid_document` / `invalid_etag` / 413 `too_large` | come per `PUT /v1/document` |
 | 400 `same_password` | il segreto nuovo è uguale a quello attuale o al precedente |
 | 401 `invalid_credentials` / `password_changed` / 429 | `currentSecret` sbagliato, con gli stessi limiti del login |
-| 409 `document_required` | l'account ha un documento: serve quello cifrato con la password nuova |
+| 409 `document_required` | l'account ha un documento della generazione attuale: serve quello cifrato con la password nuova |
 | 409 `conflict` | `documentEtag` non è più quello attuale (`currentEtag`): rileggere, unire, riprovare |
 
 L'ETag si rimanda tale e quale. Oggi è `"v<numero>"` e il numero sale a ogni scrittura: RdpManager 1.23 lo confronta con
@@ -177,7 +188,8 @@ indirizzo `429`). Non servono al cliente di tutti i giorni.
 «Reimposta password» (`POST /vpn/account/reimposta`, campi `csrf` e `utente`, solo con l'accesso web). Il server genera una password
 provvisoria (4 gruppi di 4 caratteri tra minuscole e cifre non ambigue, es. `k7mq-x2pd-hn4r-w9tc`), la mostra una sola volta nella
 risposta (niente reindirizzamento, non finisce in nessun indirizzo né nel registro), revoca tutti i token dell'account e lo obbliga a
-sceglierne una nuova al primo accesso (`mustChangePassword`). La vecchia password dà `401 password_changed`. Rifiutati: non
+sceglierne una nuova al primo accesso (`mustChangePassword`). La vecchia password dà `401 password_changed`, anche dopo che l'utente
+ha scelto la sua e dopo una seconda reimpostazione di fila (dalla 1.2.2). Rifiutati: non
 amministratore `403`, `csrf` mancante o sbagliato `400`, il proprio account `400` (si usa «Cambia password»), utente inesistente `404`.
 
 Il modo più semplice per creare un account resta il comando sul server (deriva il segreto da sé):

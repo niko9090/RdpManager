@@ -208,6 +208,94 @@ public class AccountPasswordTests
     }
 
     [Fact]
+    public async Task Dopo_la_reimpostazione_e_la_password_scelta_la_password_di_prima_dice_password_changed()
+    {
+        const string Temporary = "provvisoria lunga";
+        await using var s = Server();
+        await s.CreateAccountAsync("anna", Password);
+        Reset(s, "anna", Temporary);
+
+        // Percorso normale: accesso con la provvisoria e subito la password scelta dall'utente.
+        var temp = await s.LoginAsync("anna", Temporary);
+        Assert.Equal(HttpStatusCode.OK, (await ChangePassword(s, temp, "anna", Temporary, NewPassword)).StatusCode);
+
+        // Gli altri PC hanno ancora la password di prima della reimpostazione: «cambiata», mai un tentativo sbagliato.
+        for (int i = 0; i < 40; i++)
+        {
+            var r = await s.LoginRawAsync("anna", Password);
+            Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
+            Assert.Equal("password_changed", await Code(r));
+        }
+        var ok = await s.LoginRawAsync("anna", NewPassword);
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        var j = await Json(ok);
+        Assert.Equal(3, j.GetProperty("generation").GetInt64());
+        Assert.False(j.GetProperty("mustChangePassword").GetBoolean());
+
+        // La password di prima resta «già usata».
+        var back = await ChangePassword(s, await s.LoginAsync("anna", NewPassword), "anna", NewPassword, Password);
+        Assert.Equal("same_password", await Code(back));
+    }
+
+    [Fact]
+    public async Task Due_reimpostazioni_di_fila_non_fanno_perdere_la_password_di_prima()
+    {
+        await using var s = Server();
+        await s.CreateAccountAsync("anna", Password);
+        Reset(s, "anna", "prima provvisoria");
+        Reset(s, "anna", "seconda provvisoria"); // per esempio la pagina di risultato ricaricata
+
+        for (int i = 0; i < 25; i++)
+            Assert.Equal("password_changed", await Code(await s.LoginRawAsync("anna", Password)));
+
+        var temp = await s.LoginAsync("anna", "seconda provvisoria");
+        Assert.Equal(HttpStatusCode.OK, (await ChangePassword(s, temp, "anna", "seconda provvisoria", NewPassword)).StatusCode);
+        for (int i = 0; i < 25; i++)
+            Assert.Equal("password_changed", await Code(await s.LoginRawAsync("anna", Password)));
+        Assert.Equal(HttpStatusCode.OK, (await s.LoginRawAsync("anna", NewPassword)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Dalla_provvisoria_si_cambia_senza_documento_se_quello_del_server_e_di_prima()
+    {
+        const string Temporary = "provvisoria lunga";
+        await using var s = Server();
+        await s.CreateAccountAsync("anna", Password);
+        var token = await s.LoginAsync("anna", Password);
+        var old = TestServer.Blob("di prima");
+        Assert.Equal(HttpStatusCode.Created, (await s.PutAsync(token, old, ifNoneMatch: "*")).StatusCode);
+        Reset(s, "anna", Temporary);
+
+        // Come marshmelloVPN, che il documento non lo sa rifare: è della generazione 1, l'account della 2.
+        var temp = await s.LoginAsync("anna", Temporary);
+        var done = await ChangePassword(s, temp, "anna", Temporary, NewPassword);
+        Assert.Equal(HttpStatusCode.OK, done.StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await Json(done)).GetProperty("etag").ValueKind);
+
+        // Il documento resta quello di prima (illeggibile con la password nuova): lo sostituirà il primo RdpManager.
+        var get = await s.GetDocAsync(temp);
+        Assert.Equal(old, await get.Content.ReadAsByteArrayAsync());
+        Assert.Equal("1", DocumentGeneration(get));
+        Assert.Equal("3", Generation(get));
+    }
+
+    [Fact]
+    public async Task Dalla_provvisoria_senza_documento_serve_quello_nuovo_se_quello_del_server_e_della_generazione_attuale()
+    {
+        const string Temporary = "provvisoria lunga";
+        await using var s = Server();
+        await s.CreateAccountAsync("anna", Password);
+        Reset(s, "anna", Temporary);
+        var temp = await s.LoginAsync("anna", Temporary);
+        Assert.Equal(HttpStatusCode.Created, (await s.PutAsync(temp, TestServer.Blob("attuale"), ifNoneMatch: "*")).StatusCode);
+
+        var refused = await ChangePassword(s, temp, "anna", Temporary, NewPassword);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Equal("document_required", await Code(refused));
+        Assert.Equal(HttpStatusCode.OK, (await s.LoginRawAsync("anna", Temporary)).StatusCode);
+    }
+
+    [Fact]
     public async Task Un_client_vecchio_non_tocca_il_documento_dopo_un_cambio_di_password()
     {
         const string TooOld = "Questa versione di RdpManager è troppo vecchia per questo account: aggiornala (serve la 1.23 o più nuova).";

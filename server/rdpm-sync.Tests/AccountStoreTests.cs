@@ -173,6 +173,62 @@ public class AccountStoreTests : IDisposable
     }
 
     [Fact]
+    public void Uscendo_dalla_provvisoria_il_segreto_precedente_resta_quello_di_prima_della_reimpostazione()
+    {
+        var s = NewStore(); // segreto vero: «uno»
+        var before = s.FindAccount("mario")!;
+        Assert.True(s.ResetPassword(before.Id, "provvisoria", Iter, out _));
+
+        var r = s.ChangePassword(before.Id, "due", Iter, null, null, 0, out var gen, out _);
+
+        Assert.Equal(PasswordChangeResult.Ok, r);
+        Assert.Equal(3, gen);
+        var after = s.FindAccount("mario")!;
+        Assert.False(after.MustChangePassword);
+        Assert.True(PasswordHasher.Verify("due", after.Hash, after.Salt, after.Iterations));
+        // Il segreto da riconoscere (password_changed) è quello salvato dagli altri PC, non la provvisoria.
+        Assert.Equal(before.Hash, after.PrevHash);
+        Assert.Equal(before.Salt, after.PrevSalt);
+        Assert.Equal(before.Iterations, after.PrevIterations);
+        Assert.True(PasswordHasher.Verify("uno", after.PrevHash!, after.PrevSalt!, after.PrevIterations!.Value));
+    }
+
+    [Fact]
+    public void Due_reimpostazioni_di_fila_tengono_il_segreto_di_prima()
+    {
+        var s = NewStore();
+        var before = s.FindAccount("mario")!;
+        Assert.True(s.ResetPassword(before.Id, "provvisoria uno", Iter, out _));
+        Assert.True(s.ResetPassword(before.Id, "provvisoria due", Iter, out var gen));
+
+        Assert.Equal(3, gen);
+        var reset = s.FindAccount("mario")!;
+        Assert.True(reset.MustChangePassword);
+        Assert.True(PasswordHasher.Verify("provvisoria due", reset.Hash, reset.Salt, reset.Iterations));
+        Assert.Equal(before.Hash, reset.PrevHash);
+
+        s.ChangePassword(before.Id, "due", Iter, null, null, 0, out _, out _);
+        Assert.Equal(before.Hash, s.FindAccount("mario")!.PrevHash);
+    }
+
+    [Fact]
+    public void Un_cambio_normale_dopo_la_provvisoria_sposta_di_nuovo_il_segreto_attuale()
+    {
+        var s = NewStore();
+        var id = s.FindAccount("mario")!.Id;
+        s.ResetPassword(id, "provvisoria", Iter, out _);
+        s.ChangePassword(id, "due", Iter, null, null, 0, out _, out _);
+        var chosen = s.FindAccount("mario")!;
+
+        s.ChangePassword(id, "tre", Iter, null, null, 0, out var gen, out _);
+
+        Assert.Equal(4, gen);
+        var after = s.FindAccount("mario")!;
+        Assert.Equal(chosen.Hash, after.PrevHash);
+        Assert.True(PasswordHasher.Verify("due", after.PrevHash!, after.PrevSalt!, after.PrevIterations!.Value));
+    }
+
+    [Fact]
     public void La_reimpostazione_senza_documento_o_con_account_inesistente()
     {
         var s = NewStore();
