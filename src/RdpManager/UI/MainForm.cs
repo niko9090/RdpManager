@@ -85,7 +85,7 @@ public sealed partial class MainForm : Form
         _updateLabel.Click += async (_, _) =>
         {
             if (_updates.Ready is not null)
-                ShowUpdateOffer();
+                ShowUpdateOffer(userAsked: true);
             else if (_availableUpdate is { } r)
                 await PrepareUpdateAsync(r, manual: true);
         };
@@ -95,6 +95,7 @@ public sealed partial class MainForm : Form
 
         Controls.Add(_root);
         Controls.Add(_statusStrip);
+        Controls.Add(_updateBar); // sotto il menu, sopra il contenuto (ordine di aggancio: vedi BuildLayout)
         BuildMenu();
         Controls.Add(_menu);
         MainMenuStrip = _menu;
@@ -105,6 +106,7 @@ public sealed partial class MainForm : Form
         ApplySettings();
         InitV12();
         InitAutoUpdate(checkUpdatesOnStartup);
+        InitUpdateBar();
         InitV14();
         InitTouch();
         InitSync();

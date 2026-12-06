@@ -9,7 +9,8 @@ namespace RdpManager.UI;
 /// Colori di un tema dell'interfaccia. Oltre ai colori di base (fondi, testo, bordo, selezione) ci sono quelli con
 /// un significato: <see cref="Accent"/> per link e testi cliccabili, <see cref="Hover"/>/<see cref="Pressed"/> per i
 /// menu e i pulsanti piatti, <see cref="Success"/>/<see cref="Warning"/>/<see cref="Danger"/> per i testi di stato
-/// (tutti almeno 4,5:1 sul fondo dei controlli, WCAG AA) e i due riquadri d'avviso (fondo + testo).
+/// (tutti almeno 4,5:1 sul fondo dei controlli, WCAG AA) e i tre riquadri d'avviso (fondo + testo): buono, cattivo e
+/// informativo (la striscia dell'aggiornamento). L'accento si legge (4,5:1) anche sui tre riquadri.
 /// </summary>
 internal sealed record ThemePalette(
     bool IsDark,
@@ -31,7 +32,9 @@ internal sealed record ThemePalette(
     Color GoodText,
     Color BadBack,
     Color BadText,
-    Color Rail);
+    Color Rail,
+    Color InfoBack,
+    Color InfoText);
 
 /// <summary>
 /// Colori che non cambiano col tema: pallini di stato delle sessioni, icone dell'elenco e superfici sempre scure
@@ -150,7 +153,8 @@ internal static class ThemeManager
         Success: Color.FromArgb(15, 123, 15), Warning: Color.FromArgb(138, 90, 0), Danger: Color.FromArgb(196, 43, 28),
         GoodBack: Color.FromArgb(214, 240, 220), GoodText: Color.FromArgb(16, 90, 36),
         BadBack: Color.FromArgb(248, 218, 214), BadText: Color.FromArgb(138, 28, 20),
-        Rail: Color.FromArgb(200, 205, 215));
+        Rail: Color.FromArgb(200, 205, 215),
+        InfoBack: Color.FromArgb(217, 234, 248), InfoText: Color.FromArgb(18, 48, 88));
 
     public static readonly ThemePalette Dark = new(true,
         Window: Color.FromArgb(32, 33, 36), Control: Color.FromArgb(43, 45, 49), Input: Color.FromArgb(52, 54, 59),
@@ -160,7 +164,8 @@ internal static class ThemeManager
         Success: Color.FromArgb(110, 210, 120), Warning: Color.FromArgb(235, 190, 90), Danger: Color.FromArgb(240, 120, 110),
         GoodBack: Color.FromArgb(31, 58, 38), GoodText: Color.FromArgb(166, 227, 180),
         BadBack: Color.FromArgb(68, 32, 29), BadText: Color.FromArgb(245, 185, 177),
-        Rail: Color.FromArgb(70, 72, 80));
+        Rail: Color.FromArgb(70, 72, 80),
+        InfoBack: Color.FromArgb(30, 48, 74), InfoText: Color.FromArgb(200, 222, 250));
 
     /// <summary>Passaggio del mouse sul pulsante principale scuro (blu un po' più chiaro della selezione).</summary>
     private static readonly Color DarkAccentHover = Color.FromArgb(58, 112, 190);

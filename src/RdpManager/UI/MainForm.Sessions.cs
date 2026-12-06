@@ -508,7 +508,7 @@ public sealed partial class MainForm
             }
             // «Alla chiusura»: la copia di riserva si prepara prima di armare il cane da guardia, così non viene interrotta a metà.
             if (_updates.InstallOnExit && !_installNowRequested && !_runnerReady)
-                PrepareUpdateRunner(quiet: true);
+                PrepareUpdateRunner();
             // Da qui l'uscita è decisa: niente più sincronizzazioni, VPN o timer, e un cane da guardia su un thread suo
             // fa uscire il programma comunque se la chiusura si blocca (vedi ShutdownWatchdog).
             BeginShutdown(armWatchdog: !windows);
@@ -548,6 +548,8 @@ public sealed partial class MainForm
                 _closeCancelledByUs = true;
                 // Durante l'attesa niente sessioni nuove né comandi (CancelShutdown riabilita la finestra).
                 Enabled = false;
+                if (_closingForUpdate)
+                    ShowUpdateStep(UpdateAppStep.ClosingSessions);
                 WaitForSessionsThenClose(views, ClosingForInstall ? TimeSpan.FromSeconds(8) : TimeSpan.FromSeconds(3));
                 return;
             }
@@ -596,6 +598,11 @@ public sealed partial class MainForm
                 _sessionsWaitTimer = null;
             LogSessionsDisconnected(views);
             _sessionsDisconnected = true;
+            if (_closingForUpdate)
+            {
+                ShowUpdateStep(UpdateAppStep.Closing); // ultimo passo nella striscia, poi lo riprende la finestra del programma di aggiornamento
+                _updateBar.Refresh();
+            }
             Close();
         };
         timer.Start();
@@ -688,6 +695,9 @@ public sealed partial class MainForm
         _installNowRequested = _closingForUpdate = false;
         if (!IsDisposed)
             Enabled = true;
+        // Chiusura per aggiornare annullata: la striscia non resta su «Chiudo le sessioni…», torna l'offerta.
+        if (!IsDisposed && IsHandleCreated && _updateBar.State == UpdateBarState.Working && !_updateFlowBusy)
+            BeginInvoke(() => ShowUpdateOffer(userAsked: true));
         if (!_shutdownInProgress)
             return;
         _shutdownInProgress = false;
@@ -973,6 +983,7 @@ public sealed partial class MainForm
         SuspendLayout();
         _menu.Visible = false;
         _statusStrip.Visible = false;
+        _updateBar.Suppressed = true; // a schermo intero la striscia non sposta le sessioni: ricompare all'uscita
         foreach (var v in AllViews.Where(v => !v.IsDetached))
             v.ToolbarVisible = false;
         WindowState = FormWindowState.Normal;
@@ -1008,6 +1019,7 @@ public sealed partial class MainForm
             Bounds = restored; // con DPI diverso fra i monitor Windows può riscalare la misura passando di schermo
         _menu.Visible = true;
         _statusStrip.Visible = true;
+        _updateBar.Suppressed = false;
         foreach (var v in AllViews)
             v.ToolbarVisible = true;
         ApplySidebarLayout();

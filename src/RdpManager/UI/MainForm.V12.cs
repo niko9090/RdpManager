@@ -38,6 +38,7 @@ public sealed partial class MainForm
             ThemeManager.Apply(d);
         _split.BackColor = ThemeManager.Current.Border;
         _edge.BackColor = ThemeManager.Current.Rail;
+        _updateBar.ApplyTheme(ThemeManager.Current);
         foreach (var v in AllViews)
             v.RefreshStateColors();
         _tree.Invalidate();
@@ -481,6 +482,8 @@ public sealed partial class MainForm
         {
             _tray = new NotifyIcon { Icon = Icon, Text = "RdpManager", ContextMenuStrip = _trayMenu, Visible = true };
             _tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
+            _tray.BalloonTipClicked += (_, _) => OnBalloonClicked();
+            _tray.BalloonTipClosed += (_, _) => _balloonOpensWindow = false;
         }
         else if (!_doc.Settings.ShowTrayIcon && _tray is not null)
         {
@@ -647,6 +650,7 @@ public sealed partial class MainForm
         if (!_trayHintShown)
         {
             _trayHintShown = true;
+            _balloonOpensWindow = false;
             _tray!.ShowBalloonTip(4000, ClosePolicy.TrayHintTitle, ClosePolicy.TrayHintText, ToolTipIcon.Info);
         }
         return true;
@@ -694,20 +698,15 @@ public sealed partial class MainForm
     private static readonly HttpClient DownloadHttp = new() { Timeout = TimeSpan.FromMinutes(15) };
     private readonly AutoUpdatePlanner _updates = new();
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60 * 60 * 1000 };
-    private UpdateOfferForm? _updateOffer;
     private bool _updating, _installNowRequested, _closingForUpdate;
 
     internal AutoUpdatePlanner Updates => _updates;
-    internal UpdateOfferForm? UpdateOffer => _updateOffer is { IsDisposed: false } f ? f : null;
 
     /// <summary>Avvio dell'installer (le prove automatiche lo sostituiscono per non eseguire nulla).</summary>
     internal Action<ProcessStartInfo> StartInstaller { get; set; } = psi => Process.Start(psi);
 
     /// <summary>Per le prove: forza installata (false) o portatile (true); null = come è davvero.</summary>
     internal bool? PortableOverride { get; set; }
-
-    /// <summary>Per le prove: risposta alla conferma di «Aggiorna ora» con sessioni aperte (null = chiede davvero).</summary>
-    internal Func<string, bool>? ConfirmOverride { get; set; }
 
     /// <summary>Cartella degli aggiornamenti (le prove ne usano una temporanea).</summary>
     internal string UpdateFolder { get; set; } = UpdateDownloader.DefaultFolder;
@@ -783,79 +782,7 @@ public sealed partial class MainForm
         if (_updates.Ready is { } ready)
             UpdateDownloader.CleanFolder(Path.GetDirectoryName(ready.InstallerPath)!, keep: ready.InstallerPath);
         if (manual || _updates.ShouldOffer(DateTime.UtcNow))
-            ShowUpdateOffer();
-    }
-
-    /// <summary>Avviso non modale con le novità e le tre scelte.</summary>
-    internal void ShowUpdateOffer()
-    {
-        // Da bloccata niente avvisi: si ripropone dopo lo sblocco (timer orario o menu).
-        if (_updates.Ready is not { } ready || IsDisposed || _locked)
-            return;
-        if (UpdateOffer is { } open)
-        {
-            open.Activate();
-            return;
-        }
-        var form = new UpdateOfferForm(ready, AppInfo.VersionText);
-        form.PlaceOver(Bounds);
-        form.Chosen += (_, choice) => OnUpdateChoice(choice);
-        form.PageRequested += (_, _) => OpenUrl(ready.Release.PageUrl);
-        form.FormClosed += (_, _) => BeginInvoke(form.Dispose);
-        _updateOffer = form;
-        if (Visible)
-            form.Show(this);
-        else
-            form.Show();
-    }
-
-    private void OnUpdateChoice(UpdateChoice choice)
-    {
-        if (_updates.Ready is not { } ready)
-            return;
-        _updates.Choose(choice, DateTime.UtcNow);
-        AppLog.Default?.Info($"Aggiornamento {ready.Release.Tag}: scelta {choice}");
-        switch (choice)
-        {
-            case UpdateChoice.Later:
-                ShowNotice($"Aggiornamento a {ready.Release.Version.ToString(3)} rimandato: te lo ripropongo tra 24 ore o al prossimo avvio.");
-                break;
-            case UpdateChoice.OnExit:
-                ShowNotice($"RdpManager {ready.Release.Version.ToString(3)} si installerà quando chiudi l'app.");
-                break;
-            case UpdateChoice.Now:
-                BeginInvoke(InstallNow);
-                break;
-        }
-    }
-
-    /// <summary>
-    /// «Aggiorna ora»: con sessioni aperte chiede conferma (verranno chiuse e riaperte), prepara il programma di
-    /// aggiornamento (copia della versione in uso, che fa anche da riserva), salva le sessioni, le disconnette in
-    /// ordine e chiude l'app; il programma di aggiornamento installa, verifica e riapre RdpManager con le sessioni.
-    /// </summary>
-    internal void InstallNow()
-    {
-        int open = AllViews.Count();
-        var question = $"Le {open} sessioni aperte verranno chiuse e, dopo l'aggiornamento, riaperte.\n\nAggiornare ora RdpManager?";
-        if (open > 0 && !(ConfirmOverride?.Invoke(question)
-                          ?? MessageBox.Show(this, question, "Aggiornamento", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes))
-            return;
-        if (_updates.VerifiedInstallerToRun() is null)
-        {
-            MessageBox.Show(this, "L'installer scaricato non corrisponde più allo SHA256 verificato ed è stato cancellato: non viene avviato nulla.",
-                "Aggiornamento", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-        if (!PrepareUpdateRunner(quiet: false))
-            return;
-        _installNowRequested = _closingForUpdate = true;
-        ExitApp();
-        if (!IsDisposed && Visible && !_shutdownInProgress)
-        {
-            _installNowRequested = _closingForUpdate = false; // uscita annullata: non si installa
-            ShowNotice("Aggiornamento annullato.");
-        }
+            ShowUpdateOffer(userAsked: manual);
     }
 
     /// <summary>Cartella del programma di aggiornamento (le prove ne usano una temporanea).</summary>
@@ -891,34 +818,54 @@ public sealed partial class MainForm
     /// <summary>
     /// Copia la cartella installata in update-runner\riserva: da lì parte il programma di aggiornamento (fuori dalla
     /// cartella che l'installer sovrascrive) e da lì si rimette la versione in uso se l'aggiornamento non riesce.
+    /// Questa è la versione che blocca la finestra: serve alla chiusura («Alla chiusura»), quando non si vede più nulla.
     /// </summary>
-    internal bool PrepareUpdateRunner(bool quiet)
+    internal bool PrepareUpdateRunner()
     {
         _runnerReady = false;
         var old = Cursor.Current;
         try
         {
             Cursor.Current = Cursors.WaitCursor;
-            if (!quiet)
-                ShowNotice("Preparazione dell'aggiornamento…");
-            AppLog.Default?.Info("Aggiornamento: copia di riserva della versione in uso");
-            // Prima si ferma il servizio della VPN, poi si copia: ritenta, e se la vecchia riserva è in uso ne usa una nuova.
-            _backupDirUsed = FolderBackup.Prepare(InstallDir, RunnerBackupDir, VpnStopper,
-                line => AppLog.Default?.Info("Aggiornamento: " + line));
-            _runnerReady = true;
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            AppLog.Default?.Error("Copia di riserva non riuscita: aggiornamento non avviato", ex);
-            if (!quiet)
-                MessageBox.Show(this, "Non riesco a preparare la copia di riserva della versione in uso, quindi l'aggiornamento non parte:\n" + ex.Message,
-                    "Aggiornamento", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return false;
+            var (dir, _) = CopyForUpdateRunner(InstallDir, RunnerBackupDir, VpnStopper);
+            _backupDirUsed = dir ?? _backupDirUsed;
+            return _runnerReady = dir is not null;
         }
         finally
         {
             Cursor.Current = old;
+        }
+    }
+
+    /// <summary>
+    /// Come <see cref="PrepareUpdateRunner"/>, ma la copia (qualche secondo: l'installazione è grande) si fa in sottofondo,
+    /// così intanto la striscia mostra «Preparo l'aggiornamento…» con l'icona che si muove. Null se è pronta, altrimenti l'errore.
+    /// </summary>
+    private async Task<string?> PrepareUpdateRunnerAsync()
+    {
+        _runnerReady = false;
+        string install = InstallDir, backup = RunnerBackupDir;
+        var stopper = VpnStopper;
+        var (dir, error) = await Task.Run(() => CopyForUpdateRunner(install, backup, stopper));
+        if (dir is null)
+            return error;
+        _backupDirUsed = dir;
+        _runnerReady = true;
+        return null;
+    }
+
+    /// <summary>Prima si ferma il servizio della VPN, poi si copia: ritenta, e se la vecchia riserva è in uso ne usa una nuova.</summary>
+    private static (string? Dir, string? Error) CopyForUpdateRunner(string installDir, string backupDir, Func<Action<string>, bool>? stopper)
+    {
+        try
+        {
+            AppLog.Default?.Info("Aggiornamento: copia di riserva della versione in uso");
+            return (FolderBackup.Prepare(installDir, backupDir, stopper, line => AppLog.Default?.Info("Aggiornamento: " + line)), null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppLog.Default?.Error("Copia di riserva non riuscita: aggiornamento non avviato", ex);
+            return (null, ex.Message);
         }
     }
 
@@ -934,7 +881,7 @@ public sealed partial class MainForm
             ready.Release.Version, AppInfo.Version,
             Path.Combine(AppLog.DefaultDirectory, "aggiornamento.log"),
             Path.Combine(AppLog.DefaultDirectory, $"setup-{ready.Release.Version.ToString(3)}-{stamp}.log"),
-            data, Environment.GetEnvironmentVariable(UpdateJob.SimulateFailureVariable) == "1", relaunch);
+            data, Environment.GetEnvironmentVariable(UpdateJob.SimulateFailureVariable) == "1", relaunch, CurrentWindowLook());
     }
 
     /// <summary>
@@ -945,7 +892,7 @@ public sealed partial class MainForm
     {
         if (_installerStarted)
             return;
-        if (!_runnerReady && !PrepareUpdateRunner(quiet: true))
+        if (!_runnerReady && !PrepareUpdateRunner())
             return;
         var job = CreateUpdateJob(relaunch);
         if (job is null)
@@ -976,13 +923,14 @@ public sealed partial class MainForm
     /// <summary>Messaggio del programma di aggiornamento quando l'aggiornamento non è riuscito (argomento --aggiornamento-fallito).</summary>
     internal string? UpdateFailureMessage { get; set; }
 
+    /// <summary>Il messaggio va nella striscia rossa in alto (dalla 1.23.0, prima era un MessageBox), finché non si preme OK.</summary>
     private void ShowUpdateFailure()
     {
         if (UpdateFailureMessage is not { } text)
             return;
         UpdateFailureMessage = null;
         AppLog.Default?.Warning("Avvio dopo un aggiornamento non riuscito");
-        BeginInvoke(() => MessageBox.Show(this, text, "Aggiornamento non riuscito", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+        _updateBar.ShowFailed(text);
     }
 
     // ---------- esportazione di un file .rdp ----------

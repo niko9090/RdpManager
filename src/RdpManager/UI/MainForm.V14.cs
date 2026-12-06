@@ -61,7 +61,6 @@ public sealed partial class MainForm
         }
         _locked = true;
         Overview?.Close();
-        UpdateOffer?.Hide();
         _doc.SealPasswords();
         foreach (var d in _detached)
             d.Hide();

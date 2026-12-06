@@ -138,8 +138,8 @@ public sealed class ScreenshotTests : IDisposable
                 form.Updates.Accept(release, new UpdateDownloadResult(UpdateDownloadStatus.Verified, setup, "ok", Sha256Sums.ComputeHex(setup)));
                 form.ShowUpdateOffer();
                 Pump(500);
-                Save(form.UpdateOffer!, Path.Combine(outDir, "9-avviso-aggiornamento.png"));
-                form.UpdateOffer!.Finish(UpdateChoice.Later);
+                Save(form, Path.Combine(outDir, "9-avviso-aggiornamento.png")); // la striscia in alto nella finestra
+                form.UpdateStrip.Controls.OfType<Button>().Single(b => b.Visible && b.Text == "Più tardi").PerformClick();
 
                 foreach (var v in views.Where(v => v.State == SessionState.Connected))
                     v.SetStateForTests(SessionState.Disconnected, "Disconnessa");

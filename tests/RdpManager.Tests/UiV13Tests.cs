@@ -234,17 +234,19 @@ public sealed class UiV13Tests : IDisposable
             Pump(300);
             PrepareVerified(form);
 
+            // Dalla 1.23.0 l'avviso è la striscia in alto nella finestra principale, con le stesse tre scelte.
             form.ShowUpdateOffer();
-            Assert.True(PumpUntil(() => form.UpdateOffer is { Visible: true }, 3000));
-            form.UpdateOffer!.Finish(UpdateChoice.Later);
+            Assert.True(PumpUntil(() => form.UpdateStrip is { Visible: true, State: UpdateBarState.Offer }, 3000));
+            ClickStrip(form, "Più tardi");
             Pump(100);
             Assert.False(form.Updates.ShouldOffer(DateTime.UtcNow));
             Assert.True(form.Updates.ShouldOffer(DateTime.UtcNow.AddHours(25)));
 
             form.ShowUpdateOffer();
-            Assert.True(PumpUntil(() => form.UpdateOffer is { Visible: true }, 3000));
-            form.UpdateOffer!.Finish(UpdateChoice.OnExit);
+            Assert.True(PumpUntil(() => form.UpdateStrip is { Visible: true, State: UpdateBarState.Offer }, 3000));
+            ClickStrip(form, "Alla chiusura");
             Pump(100);
+            Assert.False(form.UpdateStrip.Visible);
             Assert.True(form.Updates.InstallOnExit);
             Assert.Empty(started);
             form.ExitApp(); // alla chiusura: installa senza riaprire
@@ -261,7 +263,11 @@ public sealed class UiV13Tests : IDisposable
         Assert.Equal(new Version(9, 9, 9), job.ExpectedVersion);
         Assert.Equal(Environment.ProcessId, job.AppProcessId);
         Assert.True(File.Exists(Path.Combine(job.BackupDir, "runtimes", "libreria.dll")));
+        Assert.NotNull(job.Look); // la finestra del programma di aggiornamento si apre dove era quella principale
     }
+
+    private static void ClickStrip(MainForm form, string button) =>
+        Assert.Single(form.UpdateStrip.Controls.OfType<Button>(), b => b.Visible && b.Text == button).PerformClick();
 
     [Fact]
     public void UpdateNow_SavesSessionsForReopening_AndStartsTheUpdaterThatReopensTheApp()
@@ -284,9 +290,8 @@ public sealed class UiV13Tests : IDisposable
             Pump(200);
             opened = form.AllViews.Select(v => v.Connection.Id).ToArray();
             PrepareVerified(form);
-            form.InstallNow();
-            Pump(300);
-            Assert.True(form.IsDisposed);
+            form.InstallNow(); // la copia di riserva si fa in sottofondo, con i passi nella striscia
+            Assert.True(PumpUntil(() => form.IsDisposed, 10_000));
         });
         Assert.Contains("2 sessioni aperte verranno chiuse", asked);
         var psi = Assert.Single(started);

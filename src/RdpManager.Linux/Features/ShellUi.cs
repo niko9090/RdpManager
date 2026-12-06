@@ -68,7 +68,7 @@ public interface IShellUi
     Task<SessionTabViewModel?> ShowOverviewAsync(IReadOnlyList<SessionTabViewModel> tabs, SessionTabViewModel? selected);
 }
 
-/// <summary>Avanzamento dello scaricamento di un aggiornamento (come UpdateProgressForm su Windows).</summary>
+/// <summary>Avanzamento dello scaricamento di un aggiornamento (su Windows lo mostrano la striscia e la finestra del programma di aggiornamento).</summary>
 public interface IUpdateProgressView : IDisposable
 {
     /// <summary>Scatta se l'utente preme «Annulla».</summary>

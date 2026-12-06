@@ -38,10 +38,11 @@ internal static class Program
             return;
         }
         ApplicationConfiguration.Initialize();
-        // «--aggiorna …»: questa è la copia di riserva avviata come programma di aggiornamento (vedi UpdateRunner).
+        // «--aggiorna …»: questa è la copia di riserva avviata come programma di aggiornamento (vedi UpdateRunner); la sua
+        // finestra ha l'aspetto della finestra principale appena chiusa (argomento facoltativo «--finestra»).
         if (UpdateJob.IsUpdateMode(args))
         {
-            UpdateProgressForm.RunUpdate(args);
+            UpdateRunnerWindow.RunUpdate(args);
             return;
         }
         // «--dati <file>»: un elenco di connessioni diverso da quello predefinito (prove, PC condivisi).
@@ -67,10 +68,10 @@ internal static class Program
         var form = otherData
             ? new MainForm(new ConnectionStore(Path.GetFullPath(args[i + 1])), checkUpdatesOnStartup: true, backgroundChecks: true)
             : new MainForm();
-        // «--aggiornamento-fallito <messaggio>»: riaperta dal programma di aggiornamento dopo un errore.
-        int f = Array.FindIndex(args, a => a.Equals(UpdateJob.FailedArgument, StringComparison.OrdinalIgnoreCase));
-        if (f >= 0 && f + 1 < args.Length)
-            form.UpdateFailureMessage = args[f + 1];
+        // «--aggiornamento-fallito <messaggio>»: riaperta dal programma di aggiornamento dopo un errore (striscia rossa).
+        form.UpdateFailureMessage = UpdateJob.FailureMessage(args);
+        // «--aggiornato»: riaperta dal programma di aggiornamento dopo un aggiornamento riuscito (striscia verde «Fatto!»).
+        form.JustUpdated = UpdateJob.IsJustUpdated(args);
         // «RdpManager.exe file.rdpmconfig» (anche col doppio clic): il file di configurazione si importa appena si apre la finestra.
         if (RdpmConfigFile.FindArgument(args) is { } configFile)
             form.PendingConfigFile = configFile;

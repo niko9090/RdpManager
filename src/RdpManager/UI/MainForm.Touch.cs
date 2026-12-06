@@ -82,6 +82,7 @@ public sealed partial class MainForm
         // 40 px logici sempre (come dalla 1.6.2); 48 e le altre comodità del dito solo in modalità tocco.
         int min = TouchUi.Px(this, TouchPolicy.TargetSize(_touchActive));
         TouchUi.Apply(_sidebar, min);
+        _updateBar.SetTouchTarget(min);
         TouchUi.TouchifyStrip(_menu, min);
         TouchUi.TouchifyStrip(_treeMenu, min);
         TouchUi.TouchifyStrip(_tabMenu, min);

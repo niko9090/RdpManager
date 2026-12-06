@@ -90,10 +90,6 @@ public sealed class DialogLayoutTests
         };
         var history = new ConnectionHistory();
         history.End(history.Start(doc.Connections[0], DateTime.UtcNow.AddMinutes(-5)), DateTime.UtcNow, "Disconnessione locale", 1);
-        var release = new ReleaseInfo("v9.9.9", new Version(9, 9, 9), "https://example.invalid/r", "9.9.9")
-        {
-            Notes = string.Join("\n", Enumerable.Range(1, 40).Select(i => $"- novità numero {i} con una frase abbastanza lunga da andare a capo nel riquadro delle note")),
-        };
         var table = new CsvTable(';', ["Nome", "Host"], [["A", "a.invalid"], ["B", "b.invalid"]]);
         return
         [
@@ -126,7 +122,6 @@ public sealed class DialogLayoutTests
             ("VpnForm", () => NewVpn(withImport: true, expandAdvanced: false)),
             ("VpnForm avanzate", () => NewVpn(withImport: true, expandAdvanced: true)),
             ("VpnForm senza file", () => NewVpn(withImport: false, expandAdvanced: false)),
-            ("UpdateOfferForm", () => new UpdateOfferForm(new PendingUpdate(release, "x.exe", new string('0', 64)), "1.0.0")),
             ("VpnTextMessageForm", () => new VpnTextMessageForm(
                 new IncomingFile("t1", "Ufficio", "Appunti con un nome abbastanza lungo da andare a capo nella finestra.mvpn.txt", 40, DateTimeOffset.UnixEpoch),
                 string.Join("\n", Enumerable.Range(1, 60).Select(i => $"riga {i} del testo copiato sull'altro PC")))),
