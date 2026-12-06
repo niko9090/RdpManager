@@ -15,11 +15,11 @@ public class AccountPasswordTests
 
     private static string NewKey() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 
-    private static TestServer Server() => new(o =>
+    private static TestServer Server(FakeWireGuard? wg = null) => new(o =>
     {
         o.VpnServerPublicKey = ServerKey;
         o.VpnEndpoint = "vpn.example.com:51820";
-    }, wireGuard: new FakeWireGuard());
+    }, wireGuard: wg ?? new FakeWireGuard());
 
     private static async Task<JsonElement> Json(HttpResponseMessage r) => await r.Content.ReadFromJsonAsync<JsonElement>();
 
@@ -175,9 +175,9 @@ public class AccountPasswordTests
         return (await Json(r)).GetProperty("devices").EnumerateArray().ToArray();
     }
 
-    private static async Task<JsonElement> Register(TestServer s, string token, string name)
+    private static async Task<JsonElement> Register(TestServer s, string token, string name, string? key = null)
     {
-        var r = await Send(s, token, HttpMethod.Post, "/v1/vpn/devices", new { name, publicKey = NewKey() });
+        var r = await Send(s, token, HttpMethod.Post, "/v1/vpn/devices", new { name, publicKey = key ?? NewKey() });
         Assert.Equal(HttpStatusCode.Created, r.StatusCode);
         return await Json(r);
     }
@@ -219,5 +219,113 @@ public class AccountPasswordTests
         var moved = (await Overview(s, newToken)).Single(d => d.GetProperty("name").GetString() == "Studio");
         Assert.Equal("nuovo", moved.GetProperty("owner").GetString());
         Assert.Equal(pc.GetProperty("address").GetString(), moved.GetProperty("address").GetString() + "/32");
+    }
+
+    private static Task<HttpResponseMessage> RawChange(TestServer s, string token, object body) =>
+        Send(s, token, HttpMethod.Post, "/v1/account/password", body);
+
+    [Fact]
+    public async Task Il_cambio_password_rifiuta_i_corpi_non_validi()
+    {
+        await using var s = Server();
+        await s.CreateAccountAsync("anna", Password);
+        var token = await s.LoginAsync("anna", Password);
+        var cur = TestServer.Secret("anna", Password);
+        var next = TestServer.Secret("anna", NewPassword);
+
+        async Task Expect(object body, HttpStatusCode status, string code)
+        {
+            var r = await RawChange(s, token, body);
+            Assert.Equal(status, r.StatusCode);
+            Assert.Equal(code, await Code(r));
+        }
+
+        await Expect(new { newSecret = next }, HttpStatusCode.BadRequest, "invalid_request");
+        await Expect(new { currentSecret = cur }, HttpStatusCode.BadRequest, "invalid_request");
+        await Expect(new { currentSecret = "corto", newSecret = next }, HttpStatusCode.BadRequest, "invalid_request");
+        await Expect(new { currentSecret = cur, newSecret = "corto" }, HttpStatusCode.BadRequest, "invalid_request");
+        await Expect(new { currentSecret = cur, newSecret = next, document = "!!non base64!!" }, HttpStatusCode.BadRequest, "invalid_document");
+        await Expect(new { currentSecret = cur, newSecret = next, document = Convert.ToBase64String(new byte[28]) },
+            HttpStatusCode.BadRequest, "invalid_document");
+        await Expect(new { currentSecret = cur, newSecret = next, document = Convert.ToBase64String(new byte[s.Options.MaxDocumentBytes + 1]) },
+            HttpStatusCode.RequestEntityTooLarge, "too_large");
+        await Expect(new { currentSecret = cur, newSecret = next, documentEtag = "v1" }, HttpStatusCode.BadRequest, "invalid_etag");
+
+        // Nulla è cambiato: la password vecchia vale ancora.
+        Assert.Equal(HttpStatusCode.OK, (await s.LoginRawAsync("anna", Password)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Il_documento_senza_etag_con_un_documento_esistente_e_un_conflitto()
+    {
+        await using var s = Server();
+        await s.CreateAccountAsync("anna", Password);
+        var token = await s.LoginAsync("anna", Password);
+        var put = await s.PutAsync(token, TestServer.Blob("vecchio"), ifNoneMatch: "*");
+        var r = await ChangePassword(s, token, "anna", Password, NewPassword, TestServer.Blob("nuovo"));
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        var j = await Json(r);
+        Assert.Equal("conflict", j.GetProperty("error").GetString());
+        Assert.Equal(put.Headers.ETag!.Tag, j.GetProperty("currentEtag").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await s.LoginRawAsync("anna", Password)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Sposta_rifiuta_corpi_non_validi_e_passa_gli_errori_delle_credenziali()
+    {
+        await using var s = Server();
+        await s.CreateAccountAsync("vecchio", Password);
+        await s.CreateAccountAsync("nuovo", Password);
+        var oldToken = await s.LoginAsync("vecchio", Password);
+        var newToken = await s.LoginAsync("nuovo", Password);
+        await Register(s, oldToken, "Studio");
+        var path = "/v1/vpn/devices/Studio/sposta";
+
+        foreach (var body in new object[]
+                 {
+                     new { fromSecret = TestServer.Secret("vecchio", Password) },
+                     new { fromUsername = "vecchio" },
+                     new { fromUsername = "vecchio", fromSecret = "corto" },
+                 })
+        {
+            var r = await Send(s, newToken, HttpMethod.Post, path, body);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Equal("invalid_request", await Code(r));
+        }
+
+        // Il vecchio account ha cambiato password: il segreto di prima dice password_changed, senza blocchi.
+        Assert.Equal(HttpStatusCode.OK, (await ChangePassword(s, oldToken, "vecchio", Password, NewPassword)).StatusCode);
+        var changed = await Move(s, newToken, "Studio", "vecchio", Password);
+        Assert.Equal(HttpStatusCode.Unauthorized, changed.StatusCode);
+        Assert.Equal("password_changed", await Code(changed));
+
+        // Tentativi sbagliati ripetuti: il limite dell'accesso vale anche qui.
+        HttpResponseMessage last = changed;
+        for (int i = 0; i < 6; i++)
+            last = await Move(s, newToken, "Studio", "vecchio", "sbagliata davvero " + i);
+        Assert.Equal((HttpStatusCode)429, last.StatusCode);
+        Assert.Equal("too_many_attempts", await Code(last));
+    }
+
+    [Fact]
+    public async Task Sposta_non_cambia_il_tunnel()
+    {
+        var wg = new FakeWireGuard();
+        await using var s = Server(wg);
+        await s.CreateAccountAsync("vecchio", Password);
+        await s.CreateAccountAsync("nuovo", Password);
+        var oldToken = await s.LoginAsync("vecchio", Password);
+        var newToken = await s.LoginAsync("nuovo", Password);
+        var key = NewKey();
+        await Register(s, oldToken, "Studio", key);
+        await Register(s, oldToken, "Cucina");
+        var before = wg.Peers.Select(p => (p.PublicKey, p.Address)).OrderBy(p => p.PublicKey).ToList();
+        Assert.Equal(2, before.Count);
+
+        Assert.Equal(HttpStatusCode.OK, (await Move(s, newToken, "Studio", "vecchio", Password)).StatusCode);
+
+        var after = wg.Peers.Select(p => (p.PublicKey, p.Address)).OrderBy(p => p.PublicKey).ToList();
+        Assert.Equal(before, after);
+        Assert.Contains(wg.Peers, p => p.PublicKey == key);
     }
 }
