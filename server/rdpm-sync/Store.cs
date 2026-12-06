@@ -381,9 +381,14 @@ public sealed class Store
     /// Scrive il documento solo se la versione attuale è <paramref name="expectedVersion"/> (0 = non esiste ancora):
     /// un'unica istruzione SQL, quindi due scritture insieme non si sovrascrivono.
     /// </summary>
-    public PutResult PutDocument(long accountId, long expectedVersion, byte[] blob, out long newVersion)
+    public PutResult PutDocument(long accountId, long expectedVersion, byte[] blob, out long newVersion) =>
+        PutDocument(accountId, expectedVersion, blob, out newVersion, out _);
+
+    /// <param name="generation">Generazione con cui il documento è stato scritto (quella dell'account in quel momento).</param>
+    public PutResult PutDocument(long accountId, long expectedVersion, byte[] blob, out long newVersion, out long generation)
     {
         newVersion = expectedVersion + 1;
+        generation = 0;
         using var c = Open();
         using var cmd = c.CreateCommand();
         if (expectedVersion == 0)
@@ -391,6 +396,7 @@ public sealed class Store
                 INSERT INTO documents(account_id, version, blob, updated_utc, generation)
                 SELECT id, 1, $b, $t, generation FROM accounts WHERE id = $a
                 ON CONFLICT(account_id) DO NOTHING
+                RETURNING generation
                 """;
         else
         {
@@ -398,13 +404,17 @@ public sealed class Store
                 UPDATE documents SET version = $v + 1, blob = $b, updated_utc = $t,
                   generation = (SELECT generation FROM accounts WHERE id = $a)
                 WHERE account_id = $a AND version = $v
+                RETURNING generation
                 """;
             cmd.Parameters.AddWithValue("$v", expectedVersion);
         }
         cmd.Parameters.AddWithValue("$a", accountId);
         cmd.Parameters.AddWithValue("$b", blob);
         cmd.Parameters.AddWithValue("$t", Now);
-        return cmd.ExecuteNonQuery() == 1 ? PutResult.Ok : PutResult.Conflict;
+        if (cmd.ExecuteScalar() is not long written)
+            return PutResult.Conflict;
+        generation = written;
+        return PutResult.Ok;
     }
 
     // ---------- VPN: dispositivi (peer WireGuard) ----------

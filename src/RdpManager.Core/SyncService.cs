@@ -637,6 +637,10 @@ public sealed class SyncService : IDisposable
         var baseHashes = st.Base ?? new Dictionary<string, string>();
         // Vero = si rilegge il documento intero (senza If-None-Match): modifiche locali, conflitto o generazione nuova.
         bool localChanged = st.Base is null || !SameHashes(fp.Of(local0), baseHashes);
+        // Vero = la base non corrisponde più al documento del server per tutto il resto del giro (anche dopo un conflitto):
+        // il documento è sparito, o è stato ricreato.
+        bool baseGone = false;
+        var savedVersion = EtagVersion(st.Etag);
 
         for (int attempt = 0; attempt < MaxAttempts; attempt++)
         {
@@ -664,24 +668,41 @@ public sealed class SyncService : IDisposable
             }
 
             bool missing = remote.Kind == RemoteDocumentKind.Missing;
+            // Documento ricreato: ETag con una versione più bassa di quella dell'ultima sincronizzazione (sparito e rifatto da
+            // un altro PC, che può non avere tutto ciò che è nella base; o server ripristinato da un backup).
+            bool recreated = !missing && savedVersion is { } sv && EtagVersion(remote.Etag) is { } rv && rv < sv;
+            baseGone |= missing || recreated;
             bool replaceUnreadable = false;
             ConnectionsDocument remoteDoc;
             if (missing)
                 remoteDoc = new ConnectionsDocument();
             else
             {
-                var read = await Task.Run(() => ReadRemote(key, user, password, remote.Blob!), ct);
-                if (read is null && !newGeneration)
-                    return new SyncOutcome(SyncStatus.Unreadable,
-                        "Documento sul server non leggibile: password diversa o dati danneggiati. Non ho cambiato niente.");
-                // Generazione nuova e documento illeggibile: è quello cifrato con la password di prima (reimpostazione).
-                // Si tratta come mancante, ma si sostituisce con l'ETag appena letto.
-                replaceUnreadable = read is null;
+                var (result, read) = await Task.Run(() => ReadRemote(key, user, password, remote.Blob!), ct);
+                switch (result)
+                {
+                    case RemoteRead.NewerFormat:
+                        return new SyncOutcome(SyncStatus.Unreadable,
+                            "Documento sul server scritto da una versione più recente di RdpManager: aggiorna il programma. Non ho cambiato niente.");
+                    case RemoteRead.Damaged:
+                        return new SyncOutcome(SyncStatus.Unreadable, UnreadableMessage);
+                    case RemoteRead.NotDecrypted:
+                        // Si sostituisce solo un documento che il server dice scritto con una generazione precedente: cifrato,
+                        // per costruzione, con una password di prima (reimpostazione), quindi nessuno lo legge più. Un documento
+                        // della generazione attuale che non si decifra è danneggiato: non si tocca (e con un server vecchio,
+                        // che non lo dice, mai). Si unisce come mancante, ma si sostituisce con l'ETag appena letto.
+                        if (remote.DocumentGeneration is not { } documentGeneration || remote.Generation is not { } accountGeneration
+                            || documentGeneration >= accountGeneration)
+                            return new SyncOutcome(SyncStatus.Unreadable, UnreadableMessage);
+                        replaceUnreadable = true;
+                        break;
+                }
                 remoteDoc = read ?? new ConnectionsDocument();
             }
 
-            // Documento mancante o generazione nuova: si unisce come al primo collegamento (niente cancellazioni).
-            var mergeBase = missing || newGeneration ? NoBase : baseHashes;
+            // Documento mancante, ricreato o da sostituire, o generazione nuova: si unisce come al primo collegamento
+            // (niente cancellazioni). Con un documento vuoto e la base di prima si cancellerebbe tutto.
+            var mergeBase = baseGone || newGeneration || replaceUnreadable ? NoBase : baseHashes;
             var merged = SyncMerge.Snapshot(local0);
             SyncMerge.MergeInto(merged, remoteDoc, mergeBase, fp);
             var mergedHashes = fp.Of(merged);
@@ -724,19 +745,48 @@ public sealed class SyncService : IDisposable
         return new SyncOutcome(SyncStatus.Error, "Il server cambia di continuo: riprovo più tardi.");
     }
 
-    private ConnectionsDocument? ReadRemote(byte[] key, string user, string password, byte[] blob)
+    private const string UnreadableMessage =
+        "Documento sul server non leggibile: password diversa o dati danneggiati. Non ho cambiato niente.";
+
+    /// <summary>Esito della lettura del documento del server.</summary>
+    private enum RemoteRead
+    {
+        Ok,
+        /// <summary>Non si decifra con la chiave di questa password.</summary>
+        NotDecrypted,
+        /// <summary>Si decifra, ma è un .rdpm di una versione più recente.</summary>
+        NewerFormat,
+        /// <summary>Si decifra, ma non si importa (dati o password delle connessioni danneggiati).</summary>
+        Damaged,
+    }
+
+    private static (RemoteRead Result, ConnectionsDocument? Doc) ReadRemote(byte[] key, string user, string password, byte[] blob)
     {
         var plain = SyncCrypto.Open(key, user, blob);
         if (plain is null)
-            return null;
+            return (RemoteRead.NotDecrypted, null);
+        var json = Encoding.UTF8.GetString(plain);
         try
         {
-            return RdpmFile.Import(Encoding.UTF8.GetString(plain), password);
+            return (RemoteRead.Ok, RdpmFile.Import(json, password));
         }
         catch (Exception ex) when (ex is InvalidDataException or RdpmPasswordException)
         {
-            return null;
+            return (RdpmFile.IsNewerFormat(json) ? RemoteRead.NewerFormat : RemoteRead.Damaged, null);
         }
+    }
+
+    /// <summary>Numero di versione di un ETag del server (<c>"v12"</c>); null se il formato è un altro.</summary>
+    internal static long? EtagVersion(string? etag)
+    {
+        var s = etag?.Trim();
+        if (s is null)
+            return null;
+        if (s.StartsWith("W/", StringComparison.Ordinal))
+            s = s[2..];
+        return s.Length > 3 && s[0] == '"' && s[^1] == '"' && s[1] == 'v'
+               && long.TryParse(s[2..^1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var v)
+            ? v : null;
     }
 
     private static bool SameHashes(Dictionary<string, string> a, IReadOnlyDictionary<string, string> b) =>

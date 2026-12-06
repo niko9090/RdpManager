@@ -452,6 +452,22 @@ public static class RdpmFile
         return new ImportResult(added, skipped, removed, profilesAdded, quickTextsAdded, settingsApplied, passwords, linked);
     }
 
+    /// <summary>Vero se <paramref name="json"/> è un .rdpm di una versione del formato più recente di questa (serve un
+    /// RdpManager più nuovo per leggerlo).</summary>
+    public static bool IsNewerFormat(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<RdpmDocument>(json, JsonOptions) is { } file
+                && string.Equals(file.Format, FormatName, StringComparison.OrdinalIgnoreCase)
+                && file.Version > FormatVersion;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private static RdpmDocument ReadDocument(string json)
     {
         RdpmDocument? file;

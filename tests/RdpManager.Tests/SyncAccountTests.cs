@@ -182,9 +182,22 @@ public sealed class SyncAccountTests : IAsyncLifetime
         }
     }
 
-    private static byte[] SealDocument(ConnectionsDocument doc, string password, string user = "mario") =>
-        SyncCrypto.Seal(SyncCrypto.Derive(user, password, Iterations).EncryptionKey, user,
-            Encoding.UTF8.GetBytes(RdpmFile.Export(doc, password, Iterations)));
+    private static byte[] SealDocument(ConnectionsDocument doc, string password, string user = "mario", bool newerFormat = false)
+    {
+        var json = RdpmFile.Export(doc, password, Iterations);
+        if (newerFormat)
+        {
+            // .rdpm di una versione del formato che questo RdpManager non conosce ancora.
+            var marker = $"\"version\": {RdpmFile.FormatVersion}";
+            var at = json.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(at >= 0, "versione non trovata nel .rdpm");
+            json = json[..at] + $"\"version\": {RdpmFile.FormatVersion + 1}" + json[(at + marker.Length)..];
+        }
+        return SyncCrypto.Seal(SyncCrypto.Derive(user, password, Iterations).EncryptionKey, user, Encoding.UTF8.GetBytes(json));
+    }
+
+    private const string UnreadableText =
+        "Documento sul server non leggibile: password diversa o dati danneggiati. Non ho cambiato niente.";
 
     // ---------- sincronizzazione che non cancella (Task 5) ----------
 
@@ -372,6 +385,128 @@ public sealed class SyncAccountTests : IAsyncLifetime
         Assert.Equal(["Due", "Uno"], Names(c.Doc));
         AssertPasswordsReadable(a.Doc);
         AssertPasswordsReadable(c.Doc);
+    }
+
+    [Fact]
+    public async Task Un_documento_di_formato_piu_recente_non_si_sostituisce()
+    {
+        await CreateAccountAsync();
+        var newer = SealDocument(new ConnectionsDocument { Connections = [Conn("Futuro")] }, Password, newerFormat: true);
+        var (http, token) = await LoginDirectAsync();
+        using (http)
+            Assert.False((await http.PutDocumentAsync(token, newer, null)).Conflict);
+
+        // Generazione 2 con la stessa password: il documento (generazione 1) si decifra ancora, ma non si importa.
+        ResetPassword(Password);
+        var pc = await SignedInPcAsync(); // PC nuovo: generazione sconosciuta = 1, «diversa» da 2
+        pc.Doc.Connections.Add(Conn("Uno"));
+        var outcome = await pc.SyncAsync();
+        Assert.Equal(SyncStatus.Unreadable, outcome.Status);
+        Assert.Equal("Documento sul server scritto da una versione più recente di RdpManager: aggiorna il programma. Non ho cambiato niente.",
+            outcome.Message);
+        Assert.Equal(["Uno"], Names(pc.Doc));
+
+        var (http2, token2) = await LoginDirectAsync();
+        using (http2)
+        {
+            var after = await http2.GetDocumentAsync(token2, null);
+            Assert.Equal(newer, after.Blob);
+            Assert.Equal(1, after.DocumentGeneration);
+            Assert.Equal(2, after.Generation);
+        }
+    }
+
+    [Fact]
+    public async Task Un_documento_illeggibile_della_generazione_attuale_non_si_sostituisce()
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.AddRange([Conn("Uno"), Conn("Due")]);
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+
+        // Un altro PC cambia la password e rifà il documento (generazione 2)...
+        var (doc, remote) = await ServerDocumentAsync(Password);
+        var (http, token) = await LoginDirectAsync();
+        using (http)
+            await http.ChangePasswordAsync(token, Auth("mario", Password), Auth("mario", NewPassword),
+                SealDocument(doc, NewPassword), remote.Etag);
+
+        // ...poi il documento si rovina sul server, alla stessa generazione.
+        var (http2, token2) = await LoginDirectAsync(password: NewPassword);
+        using (http2)
+        {
+            var current = await http2.GetDocumentAsync(token2, null);
+            var damaged = (byte[])current.Blob!.Clone();
+            damaged[20] ^= 1;
+            Assert.False((await http2.PutDocumentAsync(token2, damaged, current.Etag)).Conflict);
+
+            // Un PC nuovo (generazione sconosciuta = 1, «diversa» da 2) non lo sostituisce: per gli altri PC sarebbe una
+            // cancellazione di tutto ciò che lui non ha.
+            var pc = await SignedInPcAsync(password: NewPassword);
+            pc.Doc.Connections.Add(Conn("Tre"));
+            var outcome = await pc.SyncAsync();
+            Assert.Equal(SyncStatus.Unreadable, outcome.Status);
+            Assert.Equal(UnreadableText, outcome.Message);
+            Assert.Equal(["Tre"], Names(pc.Doc));
+            var after = await http2.GetDocumentAsync(token2, null);
+            Assert.Equal(damaged, after.Blob);
+            Assert.Equal(2, after.DocumentGeneration);
+            Assert.Equal(2, after.Generation);
+        }
+    }
+
+    [Fact]
+    public async Task Dopo_un_documento_sparito_un_conflitto_non_riporta_la_base_vecchia()
+    {
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.AddRange([Conn("Uno"), Conn("Due"), Conn("Tre")]);
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        var uno = a.Doc.Connections.Single(c => c.Name == "Uno").Clone();
+
+        DeleteServerDocument();
+
+        // Mentre A lo ricrea, un altro PC che ha solo «Uno» lo ricrea per primo: il PUT di A va in conflitto.
+        a.Service.BeforePutForTests = async () =>
+        {
+            var (http, token) = await LoginDirectAsync();
+            using (http)
+                Assert.False((await http.PutDocumentAsync(token,
+                    SealDocument(new ConnectionsDocument { Connections = [uno] }, Password), null)).Conflict);
+        };
+        var outcome = await a.SyncAsync();
+        Assert.True(outcome.Ok, outcome.Message);
+        Assert.Equal(["Due", "Tre", "Uno"], Names(a.Doc));
+        Assert.Equal(["Due", "Tre", "Uno"], Names((await ServerDocumentAsync(Password)).Doc));
+    }
+
+    [Fact]
+    public async Task Documento_ricreato_da_un_altro_PC_non_cancella_quello_che_non_aveva()
+    {
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        var c = await SignedInPcAsync();
+        Assert.True((await c.SyncAsync()).Ok);
+        a.Doc.Connections.Add(Conn("Due"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        a.Doc.Connections.Add(Conn("Tre"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+
+        DeleteServerDocument();
+
+        // C, rimasto spento con solo «Uno», ricrea il documento per primo (versione 1).
+        Assert.True((await c.SyncAsync()).Ok);
+        Assert.Equal(["Uno"], Names((await ServerDocumentAsync(Password)).Doc));
+
+        // A trova una versione più bassa della sua: non è il documento su cui ha la base, quindi unisce senza.
+        Assert.True((await a.SyncAsync()).Ok);
+        Assert.Equal(["Due", "Tre", "Uno"], Names(a.Doc));
+        Assert.True((await c.SyncAsync()).Ok);
+        Assert.Equal(["Due", "Tre", "Uno"], Names(c.Doc));
+        Assert.Equal(["Due", "Tre", "Uno"], Names((await ServerDocumentAsync(Password)).Doc));
     }
 
     [Fact]

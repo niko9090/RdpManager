@@ -25,7 +25,11 @@ public sealed class SyncUnreachableException(string message, Exception? inner = 
 
 public enum RemoteDocumentKind { Missing, NotModified, Found }
 
-public sealed record RemoteDocument(RemoteDocumentKind Kind, byte[]? Blob, string? Etag, long? Generation = null);
+/// <param name="Generation">Generazione attuale dell'account (<c>X-Rdpm-Generation</c>; null = server vecchio).</param>
+/// <param name="DocumentGeneration">Generazione con cui il documento è stato scritto (<c>X-Rdpm-Document-Generation</c>;
+/// null = server vecchio o documento mancante). Più bassa di <paramref name="Generation"/> = cifrato con una password di prima.</param>
+public sealed record RemoteDocument(RemoteDocumentKind Kind, byte[]? Blob, string? Etag, long? Generation = null,
+    long? DocumentGeneration = null);
 
 /// <param name="Conflict">Vero se la versione è cambiata: nulla è stato scritto.</param>
 public sealed record PutOutcome(bool Conflict, string? Etag, long? Generation = null);
@@ -238,10 +242,18 @@ public sealed class SyncHttp : IDisposable
         return new PasswordChanged(etag, g.GetInt64());
     }
 
-    private static long? Generation(HttpResponseMessage r) =>
-        r.Headers.TryGetValues("X-Rdpm-Generation", out var v)
+    private static long? Generation(HttpResponseMessage r) => NumberHeader(r, "X-Rdpm-Generation");
+
+    private static long? DocumentGeneration(HttpResponseMessage r) => NumberHeader(r, "X-Rdpm-Document-Generation");
+
+    private static long? NumberHeader(HttpResponseMessage r, string name) =>
+        r.Headers.TryGetValues(name, out var v)
         && long.TryParse(v.FirstOrDefault(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var g)
             ? g : null;
+
+    /// <summary>Le richieste del documento dicono al server che questo cliente conosce la generazione (dalla 1.23): senza,
+    /// dopo un cambio o una reimpostazione della password il server risponde 409 <c>client_too_old</c>.</summary>
+    private static void MarkSyncClient(HttpRequestMessage req) => req.Headers.TryAddWithoutValidation("X-Rdpm-Sync", "2");
 
     public async Task LogoutAsync(string token, CancellationToken ct = default)
     {
@@ -253,15 +265,17 @@ public sealed class SyncHttp : IDisposable
     public async Task<RemoteDocument> GetDocumentAsync(string token, string? ifNoneMatch, CancellationToken ct = default)
     {
         using var req = Authorized(HttpMethod.Get, "v1/document", token);
+        MarkSyncClient(req);
         if (ifNoneMatch is not null)
             req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
         using var r = await SendAsync(req, ct);
         switch (r.StatusCode)
         {
             case HttpStatusCode.NotModified:
-                return new RemoteDocument(RemoteDocumentKind.NotModified, null, ifNoneMatch, Generation(r));
+                return new RemoteDocument(RemoteDocumentKind.NotModified, null, ifNoneMatch, Generation(r), DocumentGeneration(r));
             case HttpStatusCode.OK:
-                return new RemoteDocument(RemoteDocumentKind.Found, await r.Content.ReadAsByteArrayAsync(ct), r.Headers.ETag?.ToString(), Generation(r));
+                return new RemoteDocument(RemoteDocumentKind.Found, await r.Content.ReadAsByteArrayAsync(ct), r.Headers.ETag?.ToString(),
+                    Generation(r), DocumentGeneration(r));
             default:
                 var error = await ErrorAsync(r, ct);
                 if (error.Code == "no_document")
@@ -274,6 +288,7 @@ public sealed class SyncHttp : IDisposable
     public async Task<PutOutcome> PutDocumentAsync(string token, byte[] blob, string? ifMatch, CancellationToken ct = default)
     {
         using var req = Authorized(HttpMethod.Put, "v1/document", token);
+        MarkSyncClient(req);
         req.Content = new ByteArrayContent(blob);
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         req.Headers.TryAddWithoutValidation(ifMatch is null ? "If-None-Match" : "If-Match", ifMatch ?? "*");

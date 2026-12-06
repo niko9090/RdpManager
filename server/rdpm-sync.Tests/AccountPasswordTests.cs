@@ -164,6 +164,96 @@ public class AccountPasswordTests
         Assert.Equal("2", Generation(await s.GetDocAsync(token)));
     }
 
+    private static string? DocumentGeneration(HttpResponseMessage r) =>
+        r.Headers.TryGetValues("X-Rdpm-Document-Generation", out var v) ? v.Single() : null;
+
+    private static void Reset(TestServer s, string user, string temporary)
+    {
+        var store = new Store(s.Options.DatabasePath, TimeProvider.System);
+        Assert.True(store.ResetPassword(store.FindAccount(user)!.Id, TestServer.Secret(user, temporary), 1000, out _));
+    }
+
+    [Fact]
+    public async Task Il_documento_porta_la_generazione_con_cui_e_stato_scritto()
+    {
+        await using var s = Server();
+        await s.CreateAccountAsync("anna", Password);
+        var token = await s.LoginAsync("anna", Password);
+
+        var none = await s.GetDocAsync(token);
+        Assert.Equal(HttpStatusCode.NotFound, none.StatusCode);
+        Assert.Null(DocumentGeneration(none));
+
+        var put = await s.PutAsync(token, TestServer.Blob("a"), ifNoneMatch: "*");
+        Assert.Equal(HttpStatusCode.Created, put.StatusCode);
+        Assert.Equal("1", DocumentGeneration(put));
+        var get = await s.GetDocAsync(token);
+        Assert.Equal("1", DocumentGeneration(get));
+        var notModified = await s.SendAsync(token, HttpMethod.Get, "/v1/document", ifNoneMatch: get.Headers.ETag!.Tag);
+        Assert.Equal(HttpStatusCode.NotModified, notModified.StatusCode);
+        Assert.Equal("1", DocumentGeneration(notModified));
+
+        // Dopo la reimpostazione il documento resta quello di prima: generazione del documento 1, dell'account 2.
+        Reset(s, "anna", "provvisoria lunga");
+        var temp = await s.LoginAsync("anna", "provvisoria lunga");
+        var old = await s.GetDocAsync(temp);
+        Assert.Equal(HttpStatusCode.OK, old.StatusCode);
+        Assert.Equal("2", Generation(old));
+        Assert.Equal("1", DocumentGeneration(old));
+
+        var rewritten = await s.PutAsync(temp, TestServer.Blob("b"), ifMatch: old.Headers.ETag!.Tag);
+        Assert.Equal(HttpStatusCode.OK, rewritten.StatusCode);
+        Assert.Equal("2", DocumentGeneration(rewritten));
+        Assert.Equal("2", DocumentGeneration(await s.GetDocAsync(temp)));
+    }
+
+    [Fact]
+    public async Task Un_client_vecchio_non_tocca_il_documento_dopo_un_cambio_di_password()
+    {
+        const string TooOld = "Questa versione di RdpManager è troppo vecchia per questo account: aggiornala (serve la 1.23 o più nuova).";
+        await using var s = Server();
+        await s.CreateAccountAsync("anna", Password);
+        var token = await s.LoginAsync("anna", Password);
+
+        // Generazione 1: un RdpManager vecchio (senza X-Rdpm-Sync) lavora come sempre.
+        var created = await s.PutAsync(token, TestServer.Blob("vecchio"), ifNoneMatch: "*", oldClient: true);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var read = await s.GetDocAsync(token, oldClient: true);
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        var updated = await s.PutAsync(token, TestServer.Blob("vecchio 2"), ifMatch: read.Headers.ETag!.Tag, oldClient: true);
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+
+        var fresh = TestServer.Blob("nuovo");
+        Assert.Equal(HttpStatusCode.OK,
+            (await ChangePassword(s, token, "anna", Password, NewPassword, fresh, updated.Headers.ETag!.Tag)).StatusCode);
+
+        // Generazione 2: il cliente vecchio è respinto, sia in lettura sia in scrittura, e niente cambia.
+        var get = await s.GetDocAsync(token, oldClient: true);
+        Assert.Equal(HttpStatusCode.Conflict, get.StatusCode);
+        var refused = await Json(get);
+        Assert.Equal("client_too_old", refused.GetProperty("error").GetString());
+        Assert.Equal(TooOld, refused.GetProperty("message").GetString());
+        var current = await s.GetDocAsync(token);
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        var put = await s.PutAsync(token, TestServer.Blob("dal vecchio"), ifMatch: current.Headers.ETag!.Tag, oldClient: true);
+        Assert.Equal(HttpStatusCode.Conflict, put.StatusCode);
+        Assert.Equal("client_too_old", await Code(put));
+        Assert.Equal(fresh, await (await s.GetDocAsync(token)).Content.ReadAsByteArrayAsync());
+
+        // Il cliente nuovo (X-Rdpm-Sync: 2) legge e scrive.
+        var ok = await s.PutAsync(token, TestServer.Blob("dal nuovo"), ifMatch: current.Headers.ETag!.Tag);
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+
+        // Anche senza documento: alla generazione 2 il cliente vecchio non lo crea.
+        await s.CreateAccountAsync("bruno", Password);
+        var bruno = await s.LoginAsync("bruno", Password);
+        Assert.Equal(HttpStatusCode.OK, (await ChangePassword(s, bruno, "bruno", Password, NewPassword)).StatusCode);
+        Assert.Equal("client_too_old", await Code(await s.GetDocAsync(bruno, oldClient: true)));
+        var create = await s.PutAsync(bruno, TestServer.Blob("x"), ifNoneMatch: "*", oldClient: true);
+        Assert.Equal("client_too_old", await Code(create));
+        Assert.Equal(HttpStatusCode.NotFound, (await s.GetDocAsync(bruno)).StatusCode);
+    }
+
     private static Task<HttpResponseMessage> Move(TestServer s, string token, string name, string fromUser, string fromPassword) =>
         Send(s, token, HttpMethod.Post, $"/v1/vpn/devices/{Uri.EscapeDataString(name)}/sposta",
             new { fromUsername = fromUser, fromSecret = TestServer.Secret(fromUser, fromPassword) });

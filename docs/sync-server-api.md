@@ -98,11 +98,23 @@ Revoca tutti i token dell'account (tutti i PC dovranno rifare il login). `200 {"
 Le risposte `200`, `304` e `404` (e quelle di `PUT`, anche `409`) portano `X-Rdpm-Generation: <n>`: la generazione **attuale**
 dell'account. Un cliente che ha in cache una generazione più bassa sa che la password è cambiata altrove.
 
+Le risposte `200` e `304` (e il `PUT` riuscito) portano anche `X-Rdpm-Document-Generation: <n>`: la generazione con cui il
+documento è stato **scritto**. Più bassa di `X-Rdpm-Generation` = il documento è di prima dell'ultimo cambio o reimpostazione
+della password, quindi cifrato con una password precedente: il cliente che non lo decifra lo può sostituire (con `If-Match`).
+Un documento della generazione attuale che non si decifra è danneggiato e non si sostituisce.
+
+**Clienti vecchi (dalla 1.2.1).** `GET` e `PUT /v1/document` vogliono la richiesta con `X-Rdpm-Sync: 2` (cliente che conosce la
+generazione: RdpManager 1.23 e successivi) quando la generazione dell'account è maggiore di 1; senza, `409 client_too_old`
+(«Questa versione di RdpManager è troppo vecchia per questo account: aggiornala (serve la 1.23 o più nuova).») e nulla cambia.
+Un RdpManager vecchio unirebbe col suo stato di prima un documento rifatto da un altro PC dopo il cambio di password e
+cancellerebbe connessioni. Gli account alla generazione 1 (mai cambiata la password) funzionano come prima con ogni cliente.
+
 | Stato | Significato |
 |---|---|
-| 200 | corpo = blob; intestazioni `ETag: "v3"` e `Last-Modified` |
+| 200 | corpo = blob; intestazioni `ETag: "v3"`, `Last-Modified` e `X-Rdpm-Document-Generation` |
 | 304 | se `If-None-Match` è uguale all'ETag attuale (nessun corpo) |
 | 404 `no_document` | l'account non ha ancora un documento |
+| 409 `client_too_old` | generazione dell'account maggiore di 1 e richiesta senza `X-Rdpm-Sync: 2` |
 
 ### `PUT /v1/document`
 Corpo = blob (`application/octet-stream`). **La condizione è obbligatoria**:
@@ -111,9 +123,10 @@ Corpo = blob (`application/octet-stream`). **La condizione è obbligatoria**:
 
 | Stato | Significato |
 |---|---|
-| 201 | creato; `ETag: "v1"`, corpo `{"etag":"\"v1\"","version":1}` |
+| 201 | creato; `ETag: "v1"` e `X-Rdpm-Document-Generation`, corpo `{"etag":"\"v1\"","version":1}` |
 | 200 | aggiornato; `ETag: "v4"`, corpo `{"etag":"\"v4\"","version":4}` |
 | 409 `conflict` | la versione è cambiata (un altro PC ha salvato): nulla è stato scritto; `ETag` e `currentEtag` indicano la versione attuale (`null` se il documento non esiste) |
+| 409 `client_too_old` | come per `GET`: generazione dell'account maggiore di 1 e richiesta senza `X-Rdpm-Sync: 2` |
 | 400 `invalid_etag` | `If-Match` non nel formato `"vN"`, o mescolato con `If-None-Match` |
 | 400 `invalid_document` | corpo troppo corto (< 29 byte) |
 | 413 `too_large` | oltre il limite |
@@ -135,8 +148,9 @@ generazione, documento e revoca degli altri token (resta valido solo quello dell
 | 409 `document_required` | l'account ha un documento: serve quello cifrato con la password nuova |
 | 409 `conflict` | `documentEtag` non è più quello attuale (`currentEtag`): rileggere, unire, riprovare |
 
-L'ETag è **opaco** per il cliente (oggi `"v<numero>"`): lo si rimanda tale e quale, senza interpretarlo né
-confrontarlo oltre l'uguaglianza.
+L'ETag si rimanda tale e quale. Oggi è `"v<numero>"` e il numero sale a ogni scrittura: RdpManager 1.23 lo confronta con
+quello dell'ultima sincronizzazione e, se è **più basso** (documento sparito e ricreato, o server ripristinato da un backup),
+unisce senza la base di prima (niente cancellazioni). Un ETag in un altro formato vale solo per l'uguaglianza.
 
 #### Comportamento del cliente consigliato
 1. All'avvio e a intervalli: `GET` con `If-None-Match: <ultimo ETag>`; se `200`, decifrare, **unire** al documento

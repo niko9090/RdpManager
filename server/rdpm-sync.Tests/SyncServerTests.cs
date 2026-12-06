@@ -80,11 +80,14 @@ public sealed class TestServer : IAsyncDisposable
         return (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
     }
 
+    /// <param name="oldClient">Vero = come RdpManager 1.22 e precedenti, senza <c>X-Rdpm-Sync: 2</c>.</param>
     public Task<HttpResponseMessage> SendAsync(string token, HttpMethod method, string path, byte[]? body = null,
-        string? ifMatch = null, string? ifNoneMatch = null)
+        string? ifMatch = null, string? ifNoneMatch = null, bool oldClient = false)
     {
         var req = new HttpRequestMessage(method, path);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (!oldClient)
+            req.Headers.TryAddWithoutValidation("X-Rdpm-Sync", "2");
         if (ifMatch is not null)
             req.Headers.TryAddWithoutValidation("If-Match", ifMatch);
         if (ifNoneMatch is not null)
@@ -94,10 +97,12 @@ public sealed class TestServer : IAsyncDisposable
         return Http.SendAsync(req);
     }
 
-    public Task<HttpResponseMessage> PutAsync(string token, byte[] blob, string? ifMatch = null, string? ifNoneMatch = null) =>
-        SendAsync(token, HttpMethod.Put, "/v1/document", blob, ifMatch, ifNoneMatch);
+    public Task<HttpResponseMessage> PutAsync(string token, byte[] blob, string? ifMatch = null, string? ifNoneMatch = null,
+        bool oldClient = false) =>
+        SendAsync(token, HttpMethod.Put, "/v1/document", blob, ifMatch, ifNoneMatch, oldClient);
 
-    public Task<HttpResponseMessage> GetDocAsync(string token) => SendAsync(token, HttpMethod.Get, "/v1/document");
+    public Task<HttpResponseMessage> GetDocAsync(string token, bool oldClient = false) =>
+        SendAsync(token, HttpMethod.Get, "/v1/document", oldClient: oldClient);
 
     public static byte[] Blob(string text) =>
         ClientKeys.Seal(new byte[32], "x", Encoding.UTF8.GetBytes(text));

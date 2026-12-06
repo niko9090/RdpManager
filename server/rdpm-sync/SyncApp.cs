@@ -13,7 +13,7 @@ public sealed record CredentialsRequest(string? Username, string? Password, stri
 /// <summary>Costruisce l'applicazione web (minimal API). Contratto: docs/sync-server-api.md.</summary>
 public static class SyncApp
 {
-    public const string Version = "1.2.0";
+    public const string Version = "1.2.1";
     private const int MinSecretLength = 16, MaxSecretLength = 256;
 
     public static WebApplication Build(SyncOptions options, TimeProvider? time = null, string? url = null,
@@ -206,10 +206,26 @@ public static class SyncApp
             return Err(401, "unauthorized", "Token mancante, scaduto o revocato: rifai il login.");
         }
 
-        // Generazione attuale dell'account (sale a ogni cambio o reimpostazione della password).
-        void SetGeneration(HttpContext ctx, TokenInfo t) =>
-            ctx.Response.Headers["X-Rdpm-Generation"] =
-                (store.FindAccount(t.Username)?.Generation ?? 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // Generazione attuale dell'account (sale a ogni cambio o reimpostazione della password): nell'intestazione e restituita.
+        long SetGeneration(HttpContext ctx, TokenInfo t)
+        {
+            var generation = store.FindAccount(t.Username)?.Generation ?? 1;
+            ctx.Response.Headers["X-Rdpm-Generation"] = generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return generation;
+        }
+
+        // RdpManager 1.22 e precedenti non conoscono la generazione: dopo un cambio o una reimpostazione della password
+        // unirebbero col loro stato vecchio un documento rifatto da un altro PC e cancellerebbero connessioni. Dalla
+        // generazione 2 il documento lo legge e lo scrive solo chi manda «X-Rdpm-Sync: 2»; alla generazione 1 tutto come prima.
+        static bool NewSyncClient(HttpContext ctx) =>
+            int.TryParse(ctx.Request.Headers["X-Rdpm-Sync"].ToString().Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var v) && v >= 2;
+
+        static IResult ClientTooOld() => Err(409, "client_too_old",
+            "Questa versione di RdpManager è troppo vecchia per questo account: aggiornala (serve la 1.23 o più nuova).");
+
+        static void SetDocumentGeneration(HttpContext ctx, long generation) =>
+            ctx.Response.Headers["X-Rdpm-Document-Generation"] = generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         app.MapGet("/v1/session", (HttpContext ctx) =>
             Authenticate(ctx) is { } t
@@ -292,11 +308,14 @@ public static class SyncApp
         {
             if (Authenticate(ctx) is not { } t)
                 return Unauthorized(ctx);
-            SetGeneration(ctx, t);
+            if (SetGeneration(ctx, t) > 1 && !NewSyncClient(ctx))
+                return ClientTooOld();
             if (store.GetDocument(t.AccountId) is not { } doc)
                 return Err(404, "no_document", "Questo account non ha ancora un documento.");
             var etag = Etag(doc.Version);
             ctx.Response.Headers.ETag = etag;
+            // Generazione con cui il documento è stato scritto: più bassa di quella dell'account = cifrato con una password di prima.
+            SetDocumentGeneration(ctx, doc.Generation);
             ctx.Response.Headers["Last-Modified"] = doc.UpdatedUtc.ToString("R");
             if (ctx.Request.Headers.IfNoneMatch.ToString().Trim() == etag)
                 return Results.StatusCode(304);
@@ -307,7 +326,8 @@ public static class SyncApp
         {
             if (Authenticate(ctx) is not { } t)
                 return Unauthorized(ctx);
-            SetGeneration(ctx, t);
+            if (SetGeneration(ctx, t) > 1 && !NewSyncClient(ctx))
+                return ClientTooOld();
 
             var ifMatch = ctx.Request.Headers.IfMatch.ToString().Trim();
             var ifNoneMatch = ctx.Request.Headers.IfNoneMatch.ToString().Trim();
@@ -339,7 +359,7 @@ public static class SyncApp
             if (ms.Length < 1 + 12 + 16)
                 return Err(400, "invalid_document", "Documento vuoto o troppo corto: dev'essere il blob cifrato dal cliente.");
 
-            if (store.PutDocument(t.AccountId, expected, ms.ToArray(), out var version) == PutResult.Conflict)
+            if (store.PutDocument(t.AccountId, expected, ms.ToArray(), out var version, out var documentGeneration) == PutResult.Conflict)
             {
                 var current = store.GetDocument(t.AccountId);
                 string? currentEtag = current is null ? null : Etag(current.Version);
@@ -348,6 +368,7 @@ public static class SyncApp
                 return Results.Json(new ErrorBody("conflict", "Il documento è cambiato: leggilo, uniscilo e riprova.", currentEtag), statusCode: 409);
             }
             ctx.Response.Headers.ETag = Etag(version);
+            SetDocumentGeneration(ctx, documentGeneration);
             return Results.Json(new { etag = Etag(version), version }, statusCode: expected == 0 ? 201 : 200);
         });
 
