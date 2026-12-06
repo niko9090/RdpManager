@@ -17,6 +17,14 @@ internal sealed class SyncAccountDialog : TouchForm
     private readonly Button _create = new() { Text = "Registrati", AutoSize = true };
     private readonly Button _syncButton = new() { Text = "Sincronizza ora", AutoSize = true };
     private readonly Button _signOut = new() { Text = "Esci dall'account", AutoSize = true };
+    private readonly Button _changePassword = new() { Text = "Cambia password…", AutoSize = true };
+    private readonly Func<IWin32Window, string?, bool>? _changePasswordFlow;
+    private readonly FlowLayoutPanel _temporaryBanner = new()
+    {
+        AutoSize = true, MaximumSize = new Size(380, 0), WrapContents = true, Visible = false, Padding = new Padding(6),
+        Margin = new Padding(3, 10, 3, 0), BackColor = Color.FromArgb(255, 244, 191),
+    };
+    private readonly Button _chooseOwn = new() { Text = "Scegli la tua password…", AutoSize = true };
     private readonly Func<Task<string>>? _afterSignIn;
     private readonly Func<string, Task>? _importFile;
     private readonly Button _import = new() { Text = "Importa configurazione…", AutoSize = true };
@@ -24,8 +32,10 @@ internal sealed class SyncAccountDialog : TouchForm
     private bool _busy;
 
     public SyncAccountDialog(SyncService sync, Func<Task<SyncOutcome>> syncNow, Func<SyncOutcome?> lastOutcome,
-        Func<Task<string>>? afterSignIn = null, Func<string, Task>? importFile = null)
+        Func<Task<string>>? afterSignIn = null, Func<string, Task>? importFile = null,
+        Func<IWin32Window, string?, bool>? changePassword = null)
     {
+        _changePasswordFlow = changePassword;
         _importFile = importFile;
         _afterSignIn = afterSignIn;
         _sync = sync;
@@ -60,8 +70,15 @@ internal sealed class SyncAccountDialog : TouchForm
         layout.Controls.Add(_passwordLabel);
         layout.Controls.Add(_password);
         var buttons = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 10, 0, 0) };
-        buttons.Controls.AddRange([_signIn, _create, _syncButton, _signOut, _import]);
+        buttons.Controls.AddRange([_signIn, _create, _syncButton, _changePassword, _signOut, _import]);
         layout.Controls.Add(buttons);
+        _temporaryBanner.Controls.Add(new Label
+        {
+            Text = "Stai usando una password provvisoria: sceglierne una tua", AutoSize = true, MaximumSize = new Size(360, 0),
+            ForeColor = Color.Black, Margin = new Padding(0, 0, 0, 4),
+        });
+        _temporaryBanner.Controls.Add(_chooseOwn);
+        layout.Controls.Add(_temporaryBanner);
         layout.Controls.Add(_status);
         var bottom = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.Right };
         bottom.Controls.Add(close);
@@ -74,6 +91,8 @@ internal sealed class SyncAccountDialog : TouchForm
         _create.Click += async (_, _) => await SignInAsync(create: true);
         _syncButton.Click += async (_, _) => await SyncNowAsync();
         _signOut.Click += async (_, _) => await SignOutAsync();
+        _changePassword.Click += (_, _) => ChangePassword(null);
+        _chooseOwn.Click += (_, _) => ChangePassword(SavedPassword());
         _import.Click += (_, _) => ImportConfig();
 
         _server.Text = sync.State.ServerUrl;
@@ -91,7 +110,10 @@ internal sealed class SyncAccountDialog : TouchForm
         _password.Enabled = !_busy;
         _signIn.Visible = _create.Visible = _import.Visible = !inside;
         _syncButton.Visible = _signOut.Visible = inside;
+        _changePassword.Visible = inside && _changePasswordFlow is not null;
+        _temporaryBanner.Visible = inside && _changePasswordFlow is not null && _sync.State.MustChangePassword;
         _signIn.Enabled = _create.Enabled = _import.Enabled = _syncButton.Enabled = _signOut.Enabled = !_busy;
+        _changePassword.Enabled = _chooseOwn.Enabled = !_busy;
         AcceptButton = inside ? _syncButton : _signIn;
         if (_busy)
             return;
@@ -140,8 +162,17 @@ internal sealed class SyncAccountDialog : TouchForm
         {
             if (create)
                 await RegisterAsync();
-            await _sync.SignInAsync(_server.Text, _user.Text, _password.Text);
+            var typed = _password.Text;
+            var signedIn = await _sync.SignInAsync(_server.Text, _user.Text, typed);
             _password.Clear();
+            // Password provvisoria dell'amministratore: si sceglie subito la propria (la provvisoria è appena stata usata,
+            // non si richiede). Se si annulla, resta la riga gialla con il pulsante.
+            if (signedIn.MustChangePassword && _changePasswordFlow is not null)
+            {
+                SetBusy(false);
+                ChangePassword(typed);
+                SetBusy(true, "Sincronizzo…");
+            }
             SetBusy(true, "Sincronizzo…");
             var outcome = await _syncNow();
             SetBusy(false);
@@ -221,6 +252,19 @@ internal sealed class SyncAccountDialog : TouchForm
             _server.Text = config.ServerUrl;
         if (config.RegistrationCode.Length > 0)
             _registrationCode = config.RegistrationCode;
+    }
+
+    /// <summary>La password dell'account ricordata su questo PC (per «Scegli la tua password» dopo la provvisoria).</summary>
+    private string? SavedPassword() =>
+        PasswordProtector.TryUnprotect(_sync.State.ProtectedPassword, out var saved) ? saved : null;
+
+    private void ChangePassword(string? knownCurrent)
+    {
+        if (_busy || _changePasswordFlow is null)
+            return;
+        if (_changePasswordFlow(this, knownCurrent))
+            _status.Text = "Password cambiata. Gli altri PC dell'account devono accedere con quella nuova.";
+        Refresh_();
     }
 
     private async Task SyncNowAsync()

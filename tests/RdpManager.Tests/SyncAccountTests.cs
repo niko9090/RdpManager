@@ -753,6 +753,44 @@ public sealed class SyncAccountTests : IAsyncLifetime
         AssertPasswordsReadable(b.Doc);
     }
 
+    /// <summary>
+    /// Una chiamata della VPN o dei file partita prima di un cambio password aspetta il suo turno: quando tocca a lei deve
+    /// usare la password nuova (riletta dentro il blocco), non quella vecchia letta prima di aspettare, altrimenti il server
+    /// la rifiuta e il PC resterebbe bloccato («password cambiata»).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Una_chiamata_partita_prima_del_cambio_password_usa_la_password_nuova(bool registraVpn)
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+
+        Task? late = null;
+        a.Service.BeforePutForTests = () =>
+        {
+            // Il cambio tiene il blocco: la chiamata parte ora, legge la password di prima e si mette in attesa.
+            late = registraVpn
+                ? a.Service.RequestVpnAsync("pc-prova", "chiave")
+                : a.Service.GetVpnDevicesAsync();
+            return Task.CompletedTask;
+        };
+        // Appena il cambio è fatto il token salvato scade: quando tocca alla chiamata deve rifare l'accesso.
+        a.Service.AfterChangeForTests = () => a.Service.State.ProtectedToken = "";
+        await a.Service.ChangePasswordAsync(a.Access, Password, NewPassword);
+        Assert.NotNull(late);
+        try { await late!; }
+        catch (SyncServerException ex) { Assert.NotEqual("password_changed", ex.Code); Assert.NotEqual("invalid_credentials", ex.Code); }
+
+        Assert.False(a.Service.State.PasswordChanged);
+        Assert.False(a.Service.State.CredentialsRejected);
+        Assert.Equal(NewPassword, SavedPassword(a.Service.State));
+        Assert.True((await a.SyncAsync()).Ok);
+    }
+
     [Fact]
     public async Task Cambio_password_con_salvataggi_continui_si_ferma_e_non_cambia_niente()
     {

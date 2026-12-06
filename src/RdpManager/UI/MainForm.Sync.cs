@@ -252,10 +252,31 @@ public sealed partial class MainForm
         return outcome;
     }
 
+    /// <summary>
+    /// «Cambia password…» / «Scegli la tua password». Con l'app bloccata dal PIN non si fa: l'elenco ha le password delle
+    /// connessioni ancora sigillate e il cambio le rimanderebbe al server così. Vero = password cambiata.
+    /// </summary>
+    internal bool ShowChangePassword(IWin32Window owner, string? knownCurrentPassword)
+    {
+        if (_locked)
+        {
+            MessageBox.Show(owner, "L'app è bloccata con il PIN: sbloccala e poi cambia la password.", "Cambia password",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return false;
+        }
+        using var dlg = new ChangePasswordDialog(_sync, new FormSyncAccess(this), knownCurrentPassword);
+        ThemeManager.Apply(dlg);
+        var changed = dlg.ShowDialog(owner) == DialogResult.OK;
+        if (changed)
+            AppLog.Default?.Info("Password dell'account cambiata da questo PC");
+        return changed;
+    }
+
     internal void ShowSyncAccount()
     {
         using var dlg = new SyncAccountDialog(_sync, () => RunSyncAsync(manual: true), () => _lastSync, EnsureVpnAsync,
-            importFile: path => ImportConfigFileAsync(path, Form.ActiveForm));
+            importFile: path => ImportConfigFileAsync(path, Form.ActiveForm),
+            changePassword: ShowChangePassword);
         ThemeManager.Apply(dlg);
         dlg.ShowDialog(this);
     }

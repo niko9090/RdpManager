@@ -152,6 +152,9 @@ public sealed class SyncService : IDisposable
     /// PC che salva nel frattempo).</summary>
     internal Func<Task>? BeforePutForTests { get; set; }
 
+    /// <summary>Per le prove: eseguito a cambio password riuscito, ancora dentro il blocco (simula il token che scade subito dopo).</summary>
+    internal Action? AfterChangeForTests { get; set; }
+
     /// <param name="iterations">Costo delle derivazioni (PBKDF2): solo le prove lo abbassano.</param>
     public SyncService(string statePath, int iterations = SyncCrypto.Iterations)
     {
@@ -196,13 +199,17 @@ public sealed class SyncService : IDisposable
     /// <summary>Chiede al server la VPN per questo PC con l'account attuale (rifà il login se il token è scaduto).</summary>
     public async Task<VpnGrant> RequestVpnAsync(string pcName, string publicKey, CancellationToken ct = default)
     {
-        if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
+        if (!SignedIn)
             throw new InvalidOperationException("Per la VPN serve prima l'accesso all'account.");
-        if (SavedPasswordRefused() is { } refused)
-            throw refused; // il token è revocato e la password salvata non vale più: niente rete
         await EnterAsync(ct);
         try
         {
+            // La password si legge dentro il blocco: un cambio password finito mentre si aspettava l'ha già sostituita, e
+            // rifare l'accesso con quella vecchia farebbe bloccare il PC («password cambiata»).
+            if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
+                throw new InvalidOperationException("Per la VPN serve prima l'accesso all'account.");
+            if (SavedPasswordRefused() is { } refused)
+                throw refused; // il token è revocato e la password salvata non vale più: niente rete
             var http = Http(State.ServerUrl);
             var token = PasswordProtector.TryUnprotect(State.ProtectedToken, out var saved) && saved is not null
                 ? saved
@@ -385,13 +392,17 @@ public sealed class SyncService : IDisposable
     /// </summary>
     private async Task<T> WithTokenAsync<T>(Func<string, string, Task<T>> call, CancellationToken ct, bool holdGate = true)
     {
-        if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
+        if (!SignedIn)
             throw new InvalidOperationException("Serve prima l'accesso all'account.");
-        if (SavedPasswordRefused() is { } refused)
-            throw refused;
 
+        // Da chiamare solo dentro il blocco: la password si rilegge ogni volta, perché un cambio password finito mentre si
+        // aspettava l'ha già sostituita (con quella vecchia il server direbbe «cambiata» e il PC resterebbe bloccato).
         async Task<(string Url, string Token)> Credentials(bool renew)
         {
+            if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
+                throw new InvalidOperationException("Serve prima l'accesso all'account.");
+            if (SavedPasswordRefused() is { } refused)
+                throw refused;
             var url = State.ServerUrl;
             var token = !renew && PasswordProtector.TryUnprotect(State.ProtectedToken, out var saved) && saved is not null
                 ? saved
@@ -593,7 +604,10 @@ public sealed class SyncService : IDisposable
                 {
                     // In memoria è giusto e la prossima sincronizzazione risalva (o dice che non riesce a scrivere). Dire
                     // «cambio non riuscito» farebbe credere che la password sia ancora quella di prima.
+                    AppLog.Default?.Warning("Password cambiata sul server, ma non riesco a salvare lo stato della sincronizzazione su questo PC: "
+                        + ex.Message);
                 }
+                AfterChangeForTests?.Invoke();
             }
             finally
             {
@@ -645,6 +659,19 @@ public sealed class SyncService : IDisposable
             throw new ArgumentException("Indica il nome utente dell'account.");
         if (string.IsNullOrEmpty(password))
             throw new ArgumentException("Indica la password dell'account.");
+    }
+
+    /// <summary>
+    /// Controllo della password nuova prima di cambiarla (le regole minime sono quelle della registrazione: non vuota; in più
+    /// va scritta due volte uguale). Restituisce il motivo in italiano, o <c>null</c> se va bene.
+    /// </summary>
+    public static string? NewPasswordProblem(string? newPassword, string? repeat)
+    {
+        if (string.IsNullOrEmpty(newPassword))
+            return "Indica la password nuova.";
+        if (!string.Equals(newPassword, repeat, StringComparison.Ordinal))
+            return "Le due password nuove non sono uguali: riscrivile.";
+        return null;
     }
 
     /// <summary>Esce dall'account: revoca il token (se il server risponde) e dimentica password, token e stato.</summary>
