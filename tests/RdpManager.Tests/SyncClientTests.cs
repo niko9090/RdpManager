@@ -506,7 +506,7 @@ public sealed class SyncClientServerTests : IAsyncLifetime
         using var http = new HttpClient { BaseAddress = new Uri(_url) };
         using var client = new SyncHttp(_url);
         var auth = SyncCrypto.Derive("mario", "frase segreta lunga", Iterations).AuthSecret;
-        var token = await client.LoginAsync("mario", auth, "prova");
+        var token = (await client.LoginAsync("mario", auth, "prova")).Token;
         var doc = await client.GetDocumentAsync(token, null);
         var text = Encoding.UTF8.GetString(doc.Blob!);
         Assert.DoesNotContain("SegretissimoNome", text);
@@ -626,7 +626,7 @@ public sealed class SyncClientServerTests : IAsyncLifetime
 
         // Un blob scritto con un'altra chiave (stesso account sul server, ma cifrato diversamente).
         using var client = new SyncHttp(_url);
-        var token = await client.LoginAsync("mario", SyncCrypto.Derive("mario", "frase segreta lunga", Iterations).AuthSecret, "prova");
+        var token = (await client.LoginAsync("mario", SyncCrypto.Derive("mario", "frase segreta lunga", Iterations).AuthSecret, "prova")).Token;
         var current = await client.GetDocumentAsync(token, null);
         var foreign = SyncCrypto.Seal(new byte[32], "mario", Encoding.UTF8.GetBytes("{}"));
         Assert.False((await client.PutDocumentAsync(token, foreign, current.Etag)).Conflict);
@@ -681,7 +681,7 @@ public sealed class SyncClientServerTests : IAsyncLifetime
 
         // Revoco tutti i token dell'account da un altro accesso.
         using var client = new SyncHttp(_url);
-        var token = await client.LoginAsync("mario", SyncCrypto.Derive("mario", "frase segreta lunga", Iterations).AuthSecret, "altro");
+        var token = (await client.LoginAsync("mario", SyncCrypto.Derive("mario", "frase segreta lunga", Iterations).AuthSecret, "altro")).Token;
         using var http = new HttpClient { BaseAddress = new Uri(_url) };
         var req = new HttpRequestMessage(HttpMethod.Post, "/v1/logout-all");
         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);

@@ -1,5 +1,23 @@
 # Novità di RdpManager
 
+## 1.23.0 (06/12/2026)
+
+**Password dell'account**
+- Da «Account e sincronizzazione» › «Cambia password…» scegli una password nuova per l'account: le tue connessioni, con le loro password, restano tutte e si cifrano di nuovo con quella nuova. Gli altri tuoi PC, alla prossima sincronizzazione, ti dicono di accedere con la password nuova.
+- Se hai dimenticato la password, l'amministratore del server te ne dà una provvisoria dalla pagina web: al primo accesso RdpManager ti chiede subito di scegliere la tua («Scegli la tua password»). Se annulli, resta un avviso giallo con il pulsante per farlo dopo.
+- Finché usi la password provvisoria, RdpManager non sincronizza le connessioni («Scegli la tua password per sincronizzare le connessioni.»): la provvisoria la conosce anche l'amministratore, e con lei le password delle connessioni non vanno mai sul server. Appena scegli la tua password partono tutte, cifrate con quella.
+- Dopo un cambio o una reimpostazione della password non si perde nessuna connessione, nemmeno quelle modificate su un altro PC nel frattempo.
+- Le versioni di RdpManager precedenti alla 1.23.0 non sanno cambiare la password e, dopo un cambio fatto sull'account, non si sincronizzano più: aggiornale su tutti i tuoi PC.
+- Se sbagli la password attuale o scegli una uguale a una già usata, la finestra lo spiega e resta aperta per correggere. Se la rete cade proprio mentre cambi, ti dice che il server potrebbe aver già ricevuto il cambio.
+
+**L'aggiornamento si vede dentro RdpManager**
+- Quando una nuova versione è pronta non si apre più una finestra a parte: in alto nella finestra di RdpManager compare una striscia «RdpManager X è pronto» con l'icona che saltella, «Cosa c'è di nuovo» e le solite tre scelte (Aggiorna ora, Alla chiusura, Più tardi). Se RdpManager è nell'area di notifica lo dice un fumetto: un clic e la finestra si apre con la striscia già lì.
+- «Aggiorna ora» mostra i passi nella stessa striscia: «Preparo l'aggiornamento…», «Chiudo le sessioni…», «Chiudo e installo RdpManager X: si riapre da solo». Se ci sono sessioni aperte la conferma è nella striscia, senza finestre di dialogo.
+- Se mentre prepara apri un'altra finestra di RdpManager o il programma si blocca, RdpManager non si chiude: la striscia dice perché e basta premere di nuovo «Aggiorna ora». Lo stesso se la preparazione non finisce entro due minuti. Chiudere RdpManager mentre prepara vuol dire «aggiorna e chiudi»; chiudendolo una seconda volta esce subito, senza aggiornare.
+- Durante l'installazione, al posto della finestrella con la barra, c'è una finestra con l'aspetto di RdpManager, al posto e della misura di quella appena chiusa e con il tuo tema (chiaro o scuro): «Installo RdpManager X…», poi «Riapro RdpManager…». Non resta sopra alle altre finestre e sparisce quando RdpManager si è riaperto.
+- Appena riaperto, una striscia verde dice «Fatto! RdpManager è aggiornato alla X.», con «Cosa c'è di nuovo»; si chiude da sola dopo un po' o con OK. Se l'aggiornamento non riesce, il motivo è in una striscia rossa con «Apri i log», invece che in una finestra di messaggio.
+- La striscia «Fatto!» compare già al primo avvio della 1.23.0, e anche quando aggiorni lanciando l'installer a mano. Il resto (la striscia con l'offerta e i passi, la finestra durante l'installazione) si vede dal prossimo aggiornamento: il passaggio alla 1.23.0 lo fa ancora la versione che hai adesso.
+
 ## 1.22.1 (04/12/2026)
 
 **PC della VPN: connessioni salvate e nomi**

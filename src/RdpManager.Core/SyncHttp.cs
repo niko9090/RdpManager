@@ -25,10 +25,20 @@ public sealed class SyncUnreachableException(string message, Exception? inner = 
 
 public enum RemoteDocumentKind { Missing, NotModified, Found }
 
-public sealed record RemoteDocument(RemoteDocumentKind Kind, byte[]? Blob, string? Etag);
+/// <param name="Generation">Generazione attuale dell'account (<c>X-Rdpm-Generation</c>; null = server vecchio).</param>
+/// <param name="DocumentGeneration">Generazione con cui il documento è stato scritto (<c>X-Rdpm-Document-Generation</c>;
+/// null = server vecchio o documento mancante). Più bassa di <paramref name="Generation"/> = cifrato con una password di prima.</param>
+public sealed record RemoteDocument(RemoteDocumentKind Kind, byte[]? Blob, string? Etag, long? Generation = null,
+    long? DocumentGeneration = null);
 
 /// <param name="Conflict">Vero se la versione è cambiata: nulla è stato scritto.</param>
-public sealed record PutOutcome(bool Conflict, string? Etag);
+public sealed record PutOutcome(bool Conflict, string? Etag, long? Generation = null);
+
+/// <summary>Esito dell'accesso: token, obbligo di cambiare la password (provvisoria) e generazione dell'account (null = server vecchio).</summary>
+public sealed record LoginResult(string Token, bool MustChangePassword, long? Generation);
+
+/// <summary>Esito del cambio password: nuovo ETag del documento (null se l'account non ne ha) e nuova generazione.</summary>
+public sealed record PasswordChanged(string? Etag, long Generation);
 
 /// <summary>Chiamate HTTP del contratto v1 (docs/sync-server-api.md), senza logica di sincronizzazione.</summary>
 public sealed class SyncHttp : IDisposable
@@ -192,7 +202,7 @@ public sealed class SyncHttp : IDisposable
             throw await ErrorAsync(r, ct);
     }
 
-    public async Task<string> LoginAsync(string username, string authSecret, string deviceName, CancellationToken ct = default)
+    public async Task<LoginResult> LoginAsync(string username, string authSecret, string deviceName, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, "v1/login")
         {
@@ -202,9 +212,48 @@ public sealed class SyncHttp : IDisposable
         if (!r.IsSuccessStatusCode)
             throw await ErrorAsync(r, ct);
         var body = await r.Content.ReadFromJsonAsync<JsonElement>(ct);
-        return body.GetProperty("token").GetString()
-               ?? throw new SyncServerException(r.StatusCode, "invalid_response", "Risposta del server non valida.");
+        var token = body.GetProperty("token").GetString()
+                    ?? throw new SyncServerException(r.StatusCode, "invalid_response", "Risposta del server non valida.");
+        var must = body.TryGetProperty("mustChangePassword", out var m) && m.ValueKind == JsonValueKind.True;
+        long? generation = body.TryGetProperty("generation", out var g) && g.ValueKind == JsonValueKind.Number ? g.GetInt64() : null;
+        return new LoginResult(token, must, generation);
     }
+
+    /// <summary>Cambia la password dell'account. Con un documento sul server serve quello già cifrato con la password nuova
+    /// (<paramref name="document"/> e l'ETag letto: <paramref name="documentEtag"/>).</summary>
+    public async Task<PasswordChanged> ChangePasswordAsync(string token, string currentSecret, string newSecret,
+        byte[]? document, string? documentEtag, CancellationToken ct = default)
+    {
+        using var req = Authorized(HttpMethod.Post, "v1/account/password", token);
+        req.Content = JsonContent.Create(new
+        {
+            currentSecret,
+            newSecret,
+            document = document is null ? null : Convert.ToBase64String(document),
+            documentEtag,
+        });
+        using var r = await SendAsync(req, ct);
+        if (!r.IsSuccessStatusCode)
+            throw await ErrorAsync(r, ct);
+        var body = await r.Content.ReadFromJsonAsync<JsonElement>(ct);
+        var etag = body.TryGetProperty("etag", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+        if (!body.TryGetProperty("generation", out var g) || g.ValueKind != JsonValueKind.Number)
+            throw new SyncServerException(r.StatusCode, "invalid_response", "Risposta del server non valida.");
+        return new PasswordChanged(etag, g.GetInt64());
+    }
+
+    private static long? Generation(HttpResponseMessage r) => NumberHeader(r, "X-Rdpm-Generation");
+
+    private static long? DocumentGeneration(HttpResponseMessage r) => NumberHeader(r, "X-Rdpm-Document-Generation");
+
+    private static long? NumberHeader(HttpResponseMessage r, string name) =>
+        r.Headers.TryGetValues(name, out var v)
+        && long.TryParse(v.FirstOrDefault(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var g)
+            ? g : null;
+
+    /// <summary>Le richieste del documento dicono al server che questo cliente conosce la generazione (dalla 1.23): senza,
+    /// dopo un cambio o una reimpostazione della password il server risponde 409 <c>client_too_old</c>.</summary>
+    private static void MarkSyncClient(HttpRequestMessage req) => req.Headers.TryAddWithoutValidation("X-Rdpm-Sync", "2");
 
     public async Task LogoutAsync(string token, CancellationToken ct = default)
     {
@@ -216,19 +265,21 @@ public sealed class SyncHttp : IDisposable
     public async Task<RemoteDocument> GetDocumentAsync(string token, string? ifNoneMatch, CancellationToken ct = default)
     {
         using var req = Authorized(HttpMethod.Get, "v1/document", token);
+        MarkSyncClient(req);
         if (ifNoneMatch is not null)
             req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
         using var r = await SendAsync(req, ct);
         switch (r.StatusCode)
         {
             case HttpStatusCode.NotModified:
-                return new RemoteDocument(RemoteDocumentKind.NotModified, null, ifNoneMatch);
+                return new RemoteDocument(RemoteDocumentKind.NotModified, null, ifNoneMatch, Generation(r), DocumentGeneration(r));
             case HttpStatusCode.OK:
-                return new RemoteDocument(RemoteDocumentKind.Found, await r.Content.ReadAsByteArrayAsync(ct), r.Headers.ETag?.ToString());
+                return new RemoteDocument(RemoteDocumentKind.Found, await r.Content.ReadAsByteArrayAsync(ct), r.Headers.ETag?.ToString(),
+                    Generation(r), DocumentGeneration(r));
             default:
                 var error = await ErrorAsync(r, ct);
                 if (error.Code == "no_document")
-                    return new RemoteDocument(RemoteDocumentKind.Missing, null, null);
+                    return new RemoteDocument(RemoteDocumentKind.Missing, null, null, Generation(r));
                 throw error;
         }
     }
@@ -237,15 +288,16 @@ public sealed class SyncHttp : IDisposable
     public async Task<PutOutcome> PutDocumentAsync(string token, byte[] blob, string? ifMatch, CancellationToken ct = default)
     {
         using var req = Authorized(HttpMethod.Put, "v1/document", token);
+        MarkSyncClient(req);
         req.Content = new ByteArrayContent(blob);
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         req.Headers.TryAddWithoutValidation(ifMatch is null ? "If-None-Match" : "If-Match", ifMatch ?? "*");
         using var r = await SendAsync(req, ct);
         if (r.StatusCode == HttpStatusCode.Conflict)
-            return new PutOutcome(true, null);
+            return new PutOutcome(true, null, Generation(r));
         if (!r.IsSuccessStatusCode)
             throw await ErrorAsync(r, ct);
-        return new PutOutcome(false, r.Headers.ETag?.ToString());
+        return new PutOutcome(false, r.Headers.ETag?.ToString(), Generation(r));
     }
 
     public void Dispose() => _http.Dispose();

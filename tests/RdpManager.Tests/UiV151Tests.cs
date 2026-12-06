@@ -251,7 +251,7 @@ public sealed class UiV151Tests : IDisposable
         });
     }
 
-    [Fact]
+    [RealScreenFact] // la finestra (1280x800) e quindi la larghezza massima della barra dipendono dallo schermo vero
     public void WindowSidebar_AutoHide_DragTheEdge()
     {
         var store = StoreWith(d => d.Settings.SidebarMode = SidebarMode.AutoHide, Unreachable("Uno"));

@@ -60,6 +60,12 @@ public sealed class DialogLayoutTests
         Activator.CreateInstance(type, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
             null, args, null)!;
 
+    private sealed class NoSyncAccess : ISyncDocumentAccess
+    {
+        public ConnectionsDocument Snapshot() => new();
+        public bool Apply(Func<ConnectionsDocument, bool> change) => false;
+    }
+
     private sealed class OffTunnel : RdpManager.Vpn.IWireGuardTunnel
     {
         public RdpManager.Vpn.TunnelState Stato => RdpManager.Vpn.TunnelState.Spento;
@@ -115,6 +121,10 @@ public sealed class DialogLayoutTests
             ("ChoiceDialog", () => new ChoiceDialog("Cartella", "Scegli", ["A", "B"], "A", editable: true)),
             ("SyncAccountDialog", () => new SyncAccountDialog(new SyncService(Path.Combine(Path.GetTempPath(), "rdpm-dl-" + Guid.NewGuid().ToString("N") + ".sync")),
                 () => Task.FromResult(new SyncOutcome(SyncStatus.UpToDate, "")), () => null)),
+            ("ChangePasswordDialog", () => new ChangePasswordDialog(new SyncService(Path.Combine(Path.GetTempPath(), "rdpm-dl-" + Guid.NewGuid().ToString("N") + ".sync")),
+                new NoSyncAccess(), null)),
+            ("ChangePasswordDialog provvisoria", () => new ChangePasswordDialog(new SyncService(Path.Combine(Path.GetTempPath(), "rdpm-dl-" + Guid.NewGuid().ToString("N") + ".sync")),
+                new NoSyncAccess(), "provvisoria")),
             ("VpnRenameDialog", () => new VpnRenameDialog(
                 new VpnDashboardRow("Ufficio tecnico", "10.66.0.4", true, "In linea", "adesso", "UFFICIO-TECNICO-CON-UN-NOME-LUNGO", "k", "mario"),
                 (_, _) => Task.CompletedTask)),

@@ -220,7 +220,20 @@ public sealed class Store
     public int RevokeAllTokens(long accountId) => Run("UPDATE tokens SET revoked = 1 WHERE account_id = $x AND revoked = 0", accountId);
 
     /// <summary>
-    /// Cambio password dell'account in un'unica transazione: il segreto attuale passa in <c>prev_*</c>, la generazione sale di uno,
+    /// Il segreto attuale passa in <c>prev_*</c>, salvo quando l'attuale è una password provvisoria (<c>must_change_password</c>):
+    /// allora resta quello di prima della reimpostazione. La provvisoria la conoscono solo l'amministratore e il PC dove è stata
+    /// scritta; il segreto salvato da tutti gli altri PC è quello vero, e deve continuare a rispondere <c>password_changed</c>
+    /// (senza contare nei limiti) anche dopo la password scelta dall'utente o una seconda reimpostazione.
+    /// </summary>
+    private const string KeepPrevious = """
+        prev_hash = CASE WHEN must_change_password = 1 AND prev_hash IS NOT NULL THEN prev_hash ELSE hash END,
+          prev_salt = CASE WHEN must_change_password = 1 AND prev_hash IS NOT NULL THEN prev_salt ELSE salt END,
+          prev_iterations = CASE WHEN must_change_password = 1 AND prev_hash IS NOT NULL THEN prev_iterations ELSE iterations END
+        """;
+
+    /// <summary>
+    /// Cambio password dell'account in un'unica transazione: il segreto attuale passa in <c>prev_*</c> (non una provvisoria: vedi
+    /// <see cref="KeepPrevious"/>), l'obbligo di cambiarla si toglie, la generazione sale di uno,
     /// i token tranne <paramref name="keepTokenId"/> si revocano. Non controlla né limiti né segreto attuale: lo fa chi chiama.
     /// Un documento della generazione attuale impone <paramref name="document"/> (cifrato con la password nuova) e la versione attesa.
     /// </summary>
@@ -260,8 +273,8 @@ public sealed class Store
         using (var upd = c.CreateCommand())
         {
             upd.Transaction = tx;
-            upd.CommandText = """
-                UPDATE accounts SET prev_hash = hash, prev_salt = salt, prev_iterations = iterations,
+            upd.CommandText = $"""
+                UPDATE accounts SET {KeepPrevious},
                   hash = $h, salt = $s, iterations = $i, must_change_password = 0, generation = $g
                 WHERE id = $a
                 """;
@@ -303,7 +316,8 @@ public sealed class Store
     }
 
     /// <summary>
-    /// Reimpostazione della password (password provvisoria): stesso passaggio in <c>prev_*</c> e generazione + 1, ma l'account deve
+    /// Reimpostazione della password (password provvisoria): stesso passaggio in <c>prev_*</c> (una seconda reimpostazione di fila
+    /// tiene il segreto di prima della prima) e generazione + 1, ma l'account deve
     /// cambiarla, tutti i token si revocano e l'eventuale documento resta com'è con la versione + 1 (così i PC lo riscaricano).
     /// False se l'account non esiste.
     /// </summary>
@@ -320,8 +334,8 @@ public sealed class Store
         using (var upd = c.CreateCommand())
         {
             upd.Transaction = tx;
-            upd.CommandText = """
-                UPDATE accounts SET prev_hash = hash, prev_salt = salt, prev_iterations = iterations,
+            upd.CommandText = $"""
+                UPDATE accounts SET {KeepPrevious},
                   hash = $h, salt = $s, iterations = $i, must_change_password = 1, generation = $g
                 WHERE id = $a
                 """;
@@ -332,8 +346,8 @@ public sealed class Store
             upd.Parameters.AddWithValue("$a", accountId);
             upd.ExecuteNonQuery();
         }
-        Exec(tx, c, $"UPDATE tokens SET revoked = 1 WHERE account_id = {accountId} AND revoked = 0");
-        Exec(tx, c, $"UPDATE documents SET version = version + 1, updated_utc = {Now} WHERE account_id = {accountId}");
+        Exec(tx, c, "UPDATE tokens SET revoked = 1 WHERE account_id = $a AND revoked = 0", accountId);
+        Exec(tx, c, "UPDATE documents SET version = version + 1, updated_utc = $t WHERE account_id = $a", accountId, Now);
         tx.Commit();
         generation = newGeneration;
         return true;
@@ -348,11 +362,14 @@ public sealed class Store
         return cmd.ExecuteScalar() is long g ? g : null;
     }
 
-    private static void Exec(SqliteTransaction tx, SqliteConnection c, string sql)
+    private static void Exec(SqliteTransaction tx, SqliteConnection c, string sql, long accountId, long? now = null)
     {
         using var cmd = c.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = sql;
+        cmd.Parameters.AddWithValue("$a", accountId);
+        if (now is { } t)
+            cmd.Parameters.AddWithValue("$t", t);
         cmd.ExecuteNonQuery();
     }
 
@@ -381,9 +398,14 @@ public sealed class Store
     /// Scrive il documento solo se la versione attuale è <paramref name="expectedVersion"/> (0 = non esiste ancora):
     /// un'unica istruzione SQL, quindi due scritture insieme non si sovrascrivono.
     /// </summary>
-    public PutResult PutDocument(long accountId, long expectedVersion, byte[] blob, out long newVersion)
+    public PutResult PutDocument(long accountId, long expectedVersion, byte[] blob, out long newVersion) =>
+        PutDocument(accountId, expectedVersion, blob, out newVersion, out _);
+
+    /// <param name="generation">Generazione con cui il documento è stato scritto (quella dell'account in quel momento).</param>
+    public PutResult PutDocument(long accountId, long expectedVersion, byte[] blob, out long newVersion, out long generation)
     {
         newVersion = expectedVersion + 1;
+        generation = 0;
         using var c = Open();
         using var cmd = c.CreateCommand();
         if (expectedVersion == 0)
@@ -391,6 +413,7 @@ public sealed class Store
                 INSERT INTO documents(account_id, version, blob, updated_utc, generation)
                 SELECT id, 1, $b, $t, generation FROM accounts WHERE id = $a
                 ON CONFLICT(account_id) DO NOTHING
+                RETURNING generation
                 """;
         else
         {
@@ -398,13 +421,17 @@ public sealed class Store
                 UPDATE documents SET version = $v + 1, blob = $b, updated_utc = $t,
                   generation = (SELECT generation FROM accounts WHERE id = $a)
                 WHERE account_id = $a AND version = $v
+                RETURNING generation
                 """;
             cmd.Parameters.AddWithValue("$v", expectedVersion);
         }
         cmd.Parameters.AddWithValue("$a", accountId);
         cmd.Parameters.AddWithValue("$b", blob);
         cmd.Parameters.AddWithValue("$t", Now);
-        return cmd.ExecuteNonQuery() == 1 ? PutResult.Ok : PutResult.Conflict;
+        if (cmd.ExecuteScalar() is not long written)
+            return PutResult.Conflict;
+        generation = written;
+        return PutResult.Ok;
     }
 
     // ---------- VPN: dispositivi (peer WireGuard) ----------
