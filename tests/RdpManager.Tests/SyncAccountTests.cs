@@ -1,5 +1,9 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Hosting;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using RdpManager.Core;
 
@@ -56,6 +60,11 @@ public sealed class SyncAccountTests : IAsyncLifetime
     /// <summary>Percorso del database SQLite del server di prova (per le prove che lo guardano da vicino).</summary>
     private string DatabasePath => Path.Combine(_dir, "db.sqlite");
 
+    /// <summary>Richieste a <c>/v1/login</c> arrivate al server di prova (contate prima degli endpoint).</summary>
+    private int _logins;
+
+    private int Logins => Volatile.Read(ref _logins);
+
     public Task InitializeAsync()
     {
         var options = new RdpmSync.SyncOptions
@@ -67,6 +76,12 @@ public sealed class SyncAccountTests : IAsyncLifetime
             MaxDocumentBytes = 1024 * 1024,
         };
         _app = RdpmSync.SyncApp.Build(options, new ManualTime(), "http://127.0.0.1:0");
+        _app.Use(async (HttpContext ctx, RequestDelegate next) =>
+        {
+            if (ctx.Request.Path.Equals("/v1/login", StringComparison.OrdinalIgnoreCase))
+                Interlocked.Increment(ref _logins);
+            await next(ctx);
+        });
         _app.Start();
         _url = _app.Urls.First();
         return Task.CompletedTask;
@@ -117,6 +132,272 @@ public sealed class SyncAccountTests : IAsyncLifetime
     }
 
     private static byte[] FakeBlob(byte seed) => Enumerable.Range(0, 64).Select(i => (byte)(seed + i)).ToArray();
+
+    private const string PasswordChangedText = "La password dell'account è cambiata: esci e accedi con quella nuova";
+
+    /// <summary>Connessione con password (per controllare alla fine che la password si legga ancora).</summary>
+    private static RdpConnection Conn(string name) =>
+        new() { Name = name, Host = "host-" + name.ToLowerInvariant(), Username = "utente", Password = "pw-" + name };
+
+    private static string[] Names(ConnectionsDocument d) => d.Connections.Select(c => c.Name).Order().ToArray();
+
+    private static void AssertPasswordsReadable(ConnectionsDocument d) =>
+        Assert.All(d.Connections, c => Assert.Equal("pw-" + c.Name, c.Password));
+
+    private RdpmSync.Store ServerStore() => new(DatabasePath, new ManualTime());
+
+    /// <summary>Esegue un'istruzione direttamente sul database del server; restituisce le righe toccate.</summary>
+    private int ServerSql(string sql)
+    {
+        var cs = new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString();
+        using var c = new SqliteConnection(cs);
+        c.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = sql;
+        return cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Toglie il documento direttamente dal database del server (come se sparisse).</summary>
+    private void DeleteServerDocument() => Assert.Equal(1, ServerSql("DELETE FROM documents"));
+
+    /// <summary>Reimpostazione dell'amministratore (come la pagina web): password provvisoria, generazione + 1, token revocati.</summary>
+    private void ResetPassword(string temporary, string user = "mario")
+    {
+        var store = ServerStore();
+        var account = store.FindAccount(user) ?? throw new InvalidOperationException("account mancante");
+        Assert.True(store.ResetPassword(account.Id, Auth(user, temporary), 1000, out _));
+    }
+
+    /// <summary>Il documento del server aperto con la password data (chiave e password delle connessioni).</summary>
+    private async Task<(ConnectionsDocument Doc, RemoteDocument Remote)> ServerDocumentAsync(string password, string user = "mario")
+    {
+        var (http, token) = await LoginDirectAsync(user, password);
+        using (http)
+        {
+            var remote = await http.GetDocumentAsync(token, null);
+            Assert.Equal(RemoteDocumentKind.Found, remote.Kind);
+            var plain = SyncCrypto.Open(SyncCrypto.Derive(user, password, Iterations).EncryptionKey, user, remote.Blob!);
+            Assert.NotNull(plain);
+            return (RdpmFile.Import(Encoding.UTF8.GetString(plain), password), remote);
+        }
+    }
+
+    private static byte[] SealDocument(ConnectionsDocument doc, string password, string user = "mario") =>
+        SyncCrypto.Seal(SyncCrypto.Derive(user, password, Iterations).EncryptionKey, user,
+            Encoding.UTF8.GetBytes(RdpmFile.Export(doc, password, Iterations)));
+
+    // ---------- sincronizzazione che non cancella (Task 5) ----------
+
+    [Fact]
+    public async Task Documento_sparito_dal_server_non_cancella_le_connessioni()
+    {
+        await CreateAccountAsync();
+        var pc = await SignedInPcAsync();
+        pc.Doc.Connections.AddRange([Conn("Uno"), Conn("Due"), Conn("Tre")]);
+        Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
+
+        DeleteServerDocument();
+
+        var outcome = await pc.SyncAsync();
+        Assert.True(outcome.Ok, outcome.Message);
+        Assert.Equal(["Due", "Tre", "Uno"], Names(pc.Doc));
+        AssertPasswordsReadable(pc.Doc);
+        var (server, _) = await ServerDocumentAsync(Password);
+        Assert.Equal(["Due", "Tre", "Uno"], Names(server));
+        AssertPasswordsReadable(server);
+        Assert.Equal(1, pc.Service.State.Generation);
+    }
+
+    [Fact]
+    public async Task Dopo_la_reimpostazione_le_modifiche_non_sincronizzate_restano()
+    {
+        const string Temporary = "abcd-efgh-jkmn-pqrs";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.AddRange([Conn("Uno"), Conn("Due")]);
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        var b = await SignedInPcAsync();
+        Assert.True((await b.SyncAsync()).Ok);
+        Assert.Equal(["Due", "Uno"], Names(b.Doc));
+
+        // B aggiunge «Tre» e sincronizza (A spento: non la riceve), poi «Quattro» senza sincronizzare.
+        b.Doc.Connections.Add(Conn("Tre"));
+        Assert.Equal(SyncStatus.Synced, (await b.SyncAsync()).Status);
+        b.Doc.Connections.Add(Conn("Quattro"));
+
+        ResetPassword(Temporary);
+
+        // A entra con la provvisoria: il documento (cifrato con la password di prima) non si legge, si sostituisce.
+        await a.Service.SignInAsync(_url, "mario", Temporary);
+        var syncA = await a.SyncAsync();
+        Assert.Equal(SyncStatus.Synced, syncA.Status);
+        Assert.Equal(["Due", "Uno"], Names(a.Doc));
+
+        // B ha ancora la password di prima.
+        var refused = await b.SyncAsync();
+        Assert.Equal(SyncStatus.AuthFailed, refused.Status);
+        Assert.Equal(PasswordChangedText, refused.Message);
+
+        // B entra con la provvisoria (senza uscire: tiene la sua base) e unisce senza cancellare niente.
+        await b.Service.SignInAsync(_url, "mario", Temporary);
+        Assert.True((await b.SyncAsync()).Ok);
+        Assert.True((await a.SyncAsync()).Ok);
+
+        string[] all = ["Due", "Quattro", "Tre", "Uno"];
+        Assert.Equal(all, Names(a.Doc));
+        Assert.Equal(all, Names(b.Doc));
+        AssertPasswordsReadable(a.Doc);
+        AssertPasswordsReadable(b.Doc);
+        var (server, remote) = await ServerDocumentAsync(Temporary);
+        Assert.Equal(all, Names(server));
+        AssertPasswordsReadable(server);
+        Assert.Equal(remote.Generation, a.Service.State.Generation);
+        Assert.Equal(remote.Generation, b.Service.State.Generation);
+        Assert.Equal(2, remote.Generation);
+    }
+
+    [Fact]
+    public async Task Con_la_stessa_generazione_un_documento_illeggibile_non_si_tocca()
+    {
+        await CreateAccountAsync();
+        var pc = await SignedInPcAsync();
+        pc.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
+
+        // Un blob cifrato con un'altra chiave, scritto senza cambi di password (stessa generazione).
+        var (http, token) = await LoginDirectAsync();
+        using (http)
+        {
+            var current = await http.GetDocumentAsync(token, null);
+            var foreign = SyncCrypto.Seal(new byte[32], "mario", Encoding.UTF8.GetBytes("{}"));
+            var put = await http.PutDocumentAsync(token, foreign, current.Etag);
+            Assert.False(put.Conflict);
+            Assert.Equal(current.Generation, put.Generation);
+
+            pc.Doc.Connections.Add(Conn("Due"));
+            foreach (var oldState in new[] { false, true })
+            {
+                // Anche con lo stato di RdpManager 1.22 (generazione sconosciuta = 1).
+                if (oldState)
+                    pc.Service.State.Generation = null;
+                var outcome = await pc.SyncAsync();
+                Assert.Equal(SyncStatus.Unreadable, outcome.Status);
+                Assert.Equal("Documento sul server non leggibile: password diversa o dati danneggiati. Non ho cambiato niente.",
+                    outcome.Message);
+                Assert.Equal(["Due", "Uno"], Names(pc.Doc));
+                var after = await http.GetDocumentAsync(token, null);
+                Assert.Equal(foreign, after.Blob);
+                Assert.Equal(put.Etag, after.Etag);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Password_cambiata_altrove_niente_riaccessi_a_ripetizione()
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var pc = await SignedInPcAsync();
+        pc.Doc.Connections.AddRange([Conn("Uno"), Conn("Due")]);
+        Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
+
+        // Un altro PC cambia la password e rifà il documento con quella nuova.
+        var (doc, remote) = await ServerDocumentAsync(Password);
+        var (http, token) = await LoginDirectAsync();
+        using (http)
+            await http.ChangePasswordAsync(token, Auth("mario", Password), Auth("mario", NewPassword),
+                SealDocument(doc, NewPassword), remote.Etag);
+
+        var before = Logins;
+        for (int i = 0; i < 3; i++)
+        {
+            var outcome = await pc.SyncAsync();
+            Assert.Equal(SyncStatus.AuthFailed, outcome.Status);
+            Assert.Equal(PasswordChangedText, outcome.Message);
+        }
+        Assert.Equal(1, Logins - before);
+        Assert.True(pc.Service.State.PasswordChanged);
+
+        // Neanche le chiamate della VPN e dei file rifanno l'accesso.
+        var vpn = await Assert.ThrowsAsync<SyncServerException>(() => pc.Service.GetVpnDevicesAsync());
+        Assert.Equal("password_changed", vpn.Code);
+        Assert.Equal(PasswordChangedText, vpn.Message);
+        var files = await Assert.ThrowsAsync<SyncServerException>(() => pc.Service.GetIncomingFilesAsync());
+        Assert.Equal("password_changed", files.Code);
+        var register = await Assert.ThrowsAsync<SyncServerException>(() => pc.Service.RequestVpnAsync("pc-prova", "chiave"));
+        Assert.Equal("password_changed", register.Code);
+        Assert.Equal(1, Logins - before);
+
+        // Dopo un riavvio del programma vale ancora (salvato in sync.json).
+        using (var restarted = new SyncService(pc.StatePath, Iterations))
+        {
+            var outcome = await restarted.SyncAsync(pc.Access);
+            Assert.Equal(SyncStatus.AuthFailed, outcome.Status);
+            Assert.Equal(PasswordChangedText, outcome.Message);
+        }
+        Assert.Equal(1, Logins - before);
+
+        // Rifatto l'accesso con la password nuova, si sincronizza di nuovo e non si perde niente.
+        await pc.Service.SignInAsync(_url, "mario", NewPassword);
+        Assert.False(pc.Service.State.PasswordChanged);
+        Assert.True((await pc.SyncAsync()).Ok);
+        Assert.Equal(["Due", "Uno"], Names(pc.Doc));
+        AssertPasswordsReadable(pc.Doc);
+    }
+
+    [Fact]
+    public async Task Il_documento_illeggibile_di_prima_si_rifa_anche_con_l_elenco_vuoto()
+    {
+        const string Temporary = "abcd-efgh-jkmn-pqrs";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+
+        ResetPassword(Temporary);
+
+        // Il primo a entrare con la provvisoria è un PC senza connessioni: il documento di prima va rifatto lo stesso,
+        // altrimenti al giro dopo (stessa generazione) resterebbe «non leggibile» per sempre.
+        var c = await SignedInPcAsync(password: Temporary);
+        Assert.True((await c.SyncAsync()).Ok);
+        Assert.Empty(Names((await ServerDocumentAsync(Temporary)).Doc));
+        c.Doc.Connections.Add(Conn("Due"));
+        Assert.Equal(SyncStatus.Synced, (await c.SyncAsync()).Status);
+
+        // A (con la sua connessione) entra con la provvisoria e unisce: niente si perde.
+        await a.Service.SignInAsync(_url, "mario", Temporary);
+        Assert.True((await a.SyncAsync()).Ok);
+        Assert.True((await c.SyncAsync()).Ok);
+        Assert.Equal(["Due", "Uno"], Names(a.Doc));
+        Assert.Equal(["Due", "Uno"], Names(c.Doc));
+        AssertPasswordsReadable(a.Doc);
+        AssertPasswordsReadable(c.Doc);
+    }
+
+    [Fact]
+    public async Task Generazione_nuova_con_il_documento_invariato_si_rilegge_lo_stesso()
+    {
+        const string Temporary = "abcd-efgh-jkmn-pqrs";
+        await CreateAccountAsync();
+        var pc = await SignedInPcAsync();
+        pc.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
+
+        // Reimpostazione che non cambia l'ETag del documento: senza modifiche locali il server risponderebbe 304.
+        ResetPassword(Temporary);
+        Assert.Equal(1, ServerSql("UPDATE documents SET version = version - 1"));
+
+        await pc.Service.SignInAsync(_url, "mario", Temporary);
+        Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
+        var (server, remote) = await ServerDocumentAsync(Temporary);
+        Assert.Equal(["Uno"], Names(server));
+        Assert.Equal(remote.Generation, pc.Service.State.Generation);
+
+        pc.Doc.Connections.Add(Conn("Due"));
+        Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
+        Assert.Equal(["Due", "Uno"], Names((await ServerDocumentAsync(Temporary)).Doc));
+        AssertPasswordsReadable(pc.Doc);
+    }
 
     [Fact]
     public async Task Il_login_porta_generazione_e_obbligo_di_cambio()

@@ -36,6 +36,12 @@ public sealed class SyncState
     /// <summary>Il server ha chiesto di cambiare la password (provvisoria) all'ultimo accesso.</summary>
     public bool MustChangePassword { get; set; }
 
+    /// <summary>
+    /// Il server ha risposto <c>password_changed</c>: la password salvata è quella di prima (cambiata da un altro PC o
+    /// reimpostata). Niente più accessi automatici finché l'utente non rifà l'accesso (lo azzera <c>SignInAsync</c>).
+    /// </summary>
+    public bool PasswordChanged { get; set; }
+
     public bool SignedIn => Username.Length > 0 && !string.IsNullOrEmpty(ProtectedPassword);
 
     public static string PathFor(ConnectionStore store) => store.FilePath + ".sync";
@@ -99,6 +105,14 @@ public sealed record SyncOutcome(SyncStatus Status, string Message, bool LocalCh
 public sealed class SyncService : IDisposable
 {
     private const int MaxAttempts = 5;
+
+    /// <summary>Testo quando la password salvata è quella di prima (cambiata da un altro PC o reimpostata).</summary>
+    internal const string PasswordChangedMessage = "La password dell'account è cambiata: esci e accedi con quella nuova";
+
+    private static SyncServerException PasswordChangedError() =>
+        new(HttpStatusCode.Unauthorized, "password_changed", PasswordChangedMessage);
+
+    private static readonly IReadOnlyDictionary<string, string> NoBase = new Dictionary<string, string>();
 
     private readonly string _statePath;
     private readonly int _iterations;
@@ -164,6 +178,8 @@ public sealed class SyncService : IDisposable
     {
         if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
             throw new InvalidOperationException("Per la VPN serve prima l'accesso all'account.");
+        if (State.PasswordChanged)
+            throw PasswordChangedError(); // il token è revocato e la password salvata non vale più: niente rete
         await EnterAsync(ct);
         try
         {
@@ -343,12 +359,15 @@ public sealed class SyncService : IDisposable
     /// <summary>
     /// Esegue una chiamata col token salvato; se è scaduto rifà il login e riprova una volta. Con
     /// <paramref name="holdGate"/> falso il blocco della sincronizzazione si tiene solo per leggere o rinnovare il token:
-    /// un file grande non ferma la sincronizzazione del documento.
+    /// un file grande non ferma la sincronizzazione del documento. Dopo un <c>password_changed</c> lancia subito
+    /// <see cref="SyncServerException"/> (codice <c>password_changed</c>) senza chiamare il server.
     /// </summary>
     private async Task<T> WithTokenAsync<T>(Func<string, string, Task<T>> call, CancellationToken ct, bool holdGate = true)
     {
         if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
             throw new InvalidOperationException("Serve prima l'accesso all'account.");
+        if (State.PasswordChanged)
+            throw PasswordChangedError();
 
         async Task<(string Url, string Token)> Credentials(bool renew)
         {
@@ -428,11 +447,15 @@ public sealed class SyncService : IDisposable
                 State.Etag = null;
                 State.Base = null;
                 State.LastSyncUtc = null;
+                State.Generation = null; // la generazione è dell'account di prima
             }
+            // La generazione NON si prende dall'accesso: con lo stesso account, dopo un cambio o una reimpostazione della
+            // password, deve restare quella dell'ultima sincronizzazione, così RunAsync vede che è cambiata e unisce senza base.
             State.ServerUrl = url;
             State.Username = username;
             State.ProtectedPassword = PasswordProtector.Protect(password);
             State.ProtectedToken = PasswordProtector.Protect(token);
+            State.PasswordChanged = false;
             State.Save(_statePath);
             _auth = auth;
             _key = key;
@@ -467,6 +490,7 @@ public sealed class SyncService : IDisposable
             State.Etag = null;
             State.Base = null;
             State.LastSyncUtc = null;
+            State.PasswordChanged = false;
             State.Save(_statePath);
             if (_key is not null)
                 CryptographicOperations.ZeroMemory(_key);
@@ -515,11 +539,18 @@ public sealed class SyncService : IDisposable
         await EnterAsync(ct);
         try
         {
+            // Già saputo che la password salvata non vale più: niente rete finché l'utente non rifà l'accesso.
+            if (State.PasswordChanged)
+                return new SyncOutcome(SyncStatus.AuthFailed, PasswordChangedMessage);
             return await RunAsync(access, ct);
         }
         catch (SyncUnreachableException ex)
         {
             return new SyncOutcome(SyncStatus.Offline, ex.Message + " Lavoro in locale e riprovo più tardi.");
+        }
+        catch (SyncServerException ex) when (ex.Code == "password_changed")
+        {
+            return new SyncOutcome(SyncStatus.AuthFailed, PasswordChangedMessage);
         }
         catch (SyncServerException ex) when (ex.Code is "invalid_credentials" or "unauthorized")
         {
@@ -543,10 +574,34 @@ public sealed class SyncService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Nuovo accesso automatico con la password salvata (token scaduto o revocato). Se il server risponde
+    /// <c>password_changed</c> lo ricorda in <see cref="SyncState.PasswordChanged"/> e da lì in poi non riprova più.
+    /// La generazione restituita dall'accesso non si salva (vedi <see cref="SignInAsync"/>).
+    /// </summary>
     private async Task<string> LoginAsync(string url, string user, string password, CancellationToken ct)
     {
+        if (State.PasswordChanged)
+            throw PasswordChangedError();
         var (auth, _) = await Task.Run(() => Keys(user, password), ct);
-        var token = (await Http(url).LoginAsync(user, auth, Device, ct)).Token;
+        string token;
+        try
+        {
+            token = (await Http(url).LoginAsync(user, auth, Device, ct)).Token;
+        }
+        catch (SyncServerException ex) when (ex.Code == "password_changed")
+        {
+            State.PasswordChanged = true;
+            try
+            {
+                State.Save(_statePath);
+            }
+            catch (Exception saveEx) when (saveEx is IOException or UnauthorizedAccessException)
+            {
+                // resta in memoria: fino alla chiusura del programma non si riprova comunque
+            }
+            throw PasswordChangedError();
+        }
         State.ProtectedToken = PasswordProtector.Protect(token);
         State.Save(_statePath);
         return token;
@@ -580,6 +635,7 @@ public sealed class SyncService : IDisposable
 
         var local0 = access.Snapshot();
         var baseHashes = st.Base ?? new Dictionary<string, string>();
+        // Vero = si rilegge il documento intero (senza If-None-Match): modifiche locali, conflitto o generazione nuova.
         bool localChanged = st.Base is null || !SameHashes(fp.Of(local0), baseHashes);
 
         for (int attempt = 0; attempt < MaxAttempts; attempt++)
@@ -587,32 +643,54 @@ public sealed class SyncService : IDisposable
             // Senza modifiche locali basta sapere se il server è cambiato (304 = niente da fare).
             var cond = localChanged ? null : st.Etag;
             var remote = await Authed(t => http.GetDocumentAsync(t, cond, ct));
+
+            // Generazione dell'account diversa da quella dell'ultima sincronizzazione: la password è cambiata (da un altro PC
+            // o reimpostata) e il documento è stato rifatto, o va rifatto. La base di prima non vale più: confrontarla col
+            // documento rifatto farebbe sembrare cancellato tutto ciò che quel PC non aveva. Stato di RdpManager 1.22 o
+            // precedente (generazione sconosciuta) = generazione 1. Server vecchio (nessuna generazione) = come prima.
+            bool newGeneration = remote.Generation is { } serverGeneration && serverGeneration != (st.Generation ?? 1);
+
             if (remote.Kind == RemoteDocumentKind.NotModified)
             {
+                if (newGeneration)
+                {
+                    localChanged = true; // stesso documento ma generazione nuova: lo rileggo e lo unisco senza base
+                    continue;
+                }
+                st.Generation = remote.Generation ?? st.Generation;
                 st.LastSyncUtc = DateTime.UtcNow;
                 st.Save(_statePath);
                 return new SyncOutcome(SyncStatus.UpToDate, "Tutto aggiornato.");
             }
 
+            bool missing = remote.Kind == RemoteDocumentKind.Missing;
+            bool replaceUnreadable = false;
             ConnectionsDocument remoteDoc;
-            if (remote.Kind == RemoteDocumentKind.Missing)
+            if (missing)
                 remoteDoc = new ConnectionsDocument();
             else
             {
                 var read = await Task.Run(() => ReadRemote(key, user, password, remote.Blob!), ct);
-                if (read is null)
+                if (read is null && !newGeneration)
                     return new SyncOutcome(SyncStatus.Unreadable,
                         "Documento sul server non leggibile: password diversa o dati danneggiati. Non ho cambiato niente.");
-                remoteDoc = read;
+                // Generazione nuova e documento illeggibile: è quello cifrato con la password di prima (reimpostazione).
+                // Si tratta come mancante, ma si sostituisce con l'ETag appena letto.
+                replaceUnreadable = read is null;
+                remoteDoc = read ?? new ConnectionsDocument();
             }
 
+            // Documento mancante o generazione nuova: si unisce come al primo collegamento (niente cancellazioni).
+            var mergeBase = missing || newGeneration ? NoBase : baseHashes;
             var merged = SyncMerge.Snapshot(local0);
-            SyncMerge.MergeInto(merged, remoteDoc, baseHashes, fp);
+            SyncMerge.MergeInto(merged, remoteDoc, mergeBase, fp);
             var mergedHashes = fp.Of(merged);
 
             string? etag = remote.Etag;
             bool pushed = false;
-            if (!SameHashes(mergedHashes, fp.Of(remoteDoc)))
+            // Un documento illeggibile si riscrive sempre, anche se l'elenco di qui è vuoto: altrimenti al giro dopo
+            // (stessa generazione) resterebbe «non leggibile» per sempre.
+            if (replaceUnreadable || !SameHashes(mergedHashes, fp.Of(remoteDoc)))
             {
                 var blob = await Task.Run(() =>
                     SyncCrypto.Seal(key, user, Encoding.UTF8.GetBytes(RdpmFile.Export(merged, password, _iterations))), ct);
@@ -621,7 +699,8 @@ public sealed class SyncService : IDisposable
                     BeforePutForTests = null;
                     await hook();
                 }
-                var put = await Authed(t => http.PutDocumentAsync(t, blob, remote.Kind == RemoteDocumentKind.Missing ? null : remote.Etag, ct));
+                // Mancante: si crea (If-None-Match: *). Letto, anche se illeggibile: si sostituisce quello (If-Match).
+                var put = await Authed(t => http.PutDocumentAsync(t, blob, missing ? null : remote.Etag, ct));
                 if (put.Conflict)
                 {
                     localChanged = true; // rileggo senza condizione, unisco e riprovo
@@ -637,6 +716,7 @@ public sealed class SyncService : IDisposable
 
             st.Etag = etag;
             st.Base = mergedHashes;
+            st.Generation = remote.Generation ?? st.Generation; // quella letta col documento appena unito
             st.LastSyncUtc = DateTime.UtcNow;
             st.Save(_statePath);
             return new SyncOutcome(SyncStatus.Synced, Describe(changed, pushed), changed, pushed);
