@@ -74,9 +74,10 @@ Richiesta: `{"username":"mario","password":"<segretoAccesso>","deviceName":"PC-U
 
 | Stato | Significato |
 |---|---|
-| 200 | `{"token":"rdpm_…","tokenType":"Bearer","expiresUtc":"2026-02-01T12:00:00+00:00","username":"mario"}` |
+| 200 | `{"token":"rdpm_…","tokenType":"Bearer","expiresUtc":"2026-02-01T12:00:00+00:00","username":"mario","mustChangePassword":false,"generation":1}` (`generation`: sale a ogni cambio o reimpostazione della password; `mustChangePassword`: vero dopo una reimpostazione con password provvisoria) |
 | 400 `invalid_request` | campi mancanti o `password` non di 16–256 caratteri |
 | 401 `invalid_credentials` | utente inesistente o password sbagliata (stessa risposta) |
+| 401 `password_changed` | il segreto è quello **precedente** dell'account: la password è stata cambiata, accedere con la nuova. Non conta come tentativo sbagliato (un PC rimasto con la password vecchia non blocca l'account) |
 | 429 `too_many_attempts` | troppi tentativi sbagliati; intestazione `Retry-After` (secondi) e `retryAfterSeconds` |
 
 Il token dura 30 giorni (configurabile), si può revocare, e il server ne conserva solo l'hash. Limite tentativi:
@@ -94,6 +95,9 @@ Revoca il token usato. `204`.
 Revoca tutti i token dell'account (tutti i PC dovranno rifare il login). `200 {"revoked":N}`.
 
 ### `GET /v1/document`
+Le risposte `200`, `304` e `404` (e quelle di `PUT`, anche `409`) portano `X-Rdpm-Generation: <n>`: la generazione **attuale**
+dell'account. Un cliente che ha in cache una generazione più bassa sa che la password è cambiata altrove.
+
 | Stato | Significato |
 |---|---|
 | 200 | corpo = blob; intestazioni `ETag: "v3"` e `Last-Modified` |
@@ -114,6 +118,22 @@ Corpo = blob (`application/octet-stream`). **La condizione è obbligatoria**:
 | 400 `invalid_document` | corpo troppo corto (< 29 byte) |
 | 413 `too_large` | oltre il limite |
 | 428 `precondition_required` | manca `If-Match`/`If-None-Match` |
+
+### `POST /v1/account/password` (Bearer)
+Corpo: `{"currentSecret":"…","newSecret":"…","document":"<base64>","documentEtag":"\"v3\""}`. I due segreti sono derivati dal cliente
+come quello del login (16–256 caratteri). `document` (blob già cifrato con la password **nuova**) e `documentEtag` (ETag letto per
+ultimo) sono facoltativi, ma obbligatori se l'account ha un documento della generazione attuale. Il cambio è atomico: segreto,
+generazione, documento e revoca degli altri token (resta valido solo quello della richiesta).
+
+| Stato | Significato |
+|---|---|
+| 200 | `{"etag":"\"v4\"" \| null,"generation":2}`, con `X-Rdpm-Generation` |
+| 400 `invalid_request` | segreti mancanti o di lunghezza non valida |
+| 400 `invalid_document` / `invalid_etag` / 413 `too_large` | come per `PUT /v1/document` |
+| 400 `same_password` | il segreto nuovo è uguale a quello attuale o al precedente |
+| 401 `invalid_credentials` / `password_changed` / 429 | `currentSecret` sbagliato, con gli stessi limiti del login |
+| 409 `document_required` | l'account ha un documento: serve quello cifrato con la password nuova |
+| 409 `conflict` | `documentEtag` non è più quello attuale (`currentEtag`): rileggere, unire, riprovare |
 
 L'ETag è **opaco** per il cliente (oggi `"v<numero>"`): lo si rimanda tale e quale, senza interpretarlo né
 confrontarlo oltre l'uguaglianza.
@@ -138,6 +158,13 @@ indirizzo `429`). Non servono al cliente di tutti i giorni.
   `400 invalid_username` (3–64 caratteri tra lettere, cifre, `.` `_` `-` `@`); `400 invalid_password`; `409 account_exists`.
 - `GET /v1/admin/accounts` → `200 [{"username","createdUtc","disabled","hasDocument"}]`.
 - `DELETE /v1/admin/accounts/{username}` → `204`, o `404 not_found`. Toglie anche token e documento.
+
+**Reimposta password dal web.** Gli utenti in `RDPM_SYNC_WEB_ADMINS` vedono nella plancia `/vpn` la sezione «Account» con il pulsante
+«Reimposta password» (`POST /vpn/account/reimposta`, campi `csrf` e `utente`, solo con l'accesso web). Il server genera una password
+provvisoria (4 gruppi di 4 caratteri tra minuscole e cifre non ambigue, es. `k7mq-x2pd-hn4r-w9tc`), la mostra una sola volta nella
+risposta (niente reindirizzamento, non finisce in nessun indirizzo né nel registro), revoca tutti i token dell'account e lo obbliga a
+sceglierne una nuova al primo accesso (`mustChangePassword`). La vecchia password dà `401 password_changed`. Rifiutati: non
+amministratore `403`, `csrf` mancante o sbagliato `400`, il proprio account `400` (si usa «Cambia password»), utente inesistente `404`.
 
 Il modo più semplice per creare un account resta il comando sul server (deriva il segreto da sé):
 `docker exec -it rdpm-sync dotnet rdpm-sync.dll crea-account mario`.
@@ -184,8 +211,13 @@ Il PC genera la coppia di chiavi WireGuard e manda **solo la chiave pubblica**. 
   `400 invalid_name`, `404 not_found` (`{name}` non è un PC dell'account, anche se è di un altro), `409 name_taken` (un altro PC
   dell'account ha già quel nome, senza distinguere maiuscole). Un PC rinominato che si registra di nuovo con il nome vecchio e la
   stessa chiave riceve `200` con il profilo e il nome nuovo, senza doppioni: il client deve usare il `name` della risposta.
+- `POST /v1/vpn/devices/{name}/sposta` `{"fromUsername":"vecchio","fromSecret":"…"}` (Bearer del **nuovo** account) → `200
+  {"name":"Studio","address":"10.66.0.N/32"}`. Passa al nuovo account il PC `{name}` del vecchio account, di cui si danno le
+  credenziali: chiave e indirizzo restano (il tunnel non cambia), il PC conserva il nome. Errori: `400 invalid_request`, `400
+  same_account` (stesso account del token), `401`/`429` dalle credenziali del vecchio account (stessi limiti del login),
+  `404 not_found` (`{name}` non è un PC del vecchio account), `409 name_taken` (il nuovo account ha già un PC con quel nome:
+  nulla si sposta).
 
 ## 5. Cose volutamente non nella v1
-- Cambio password (richiederebbe di ricifrare il documento e cambiare il segreto di accesso in un solo passo).
 - Documenti multipli per account, cronologia delle versioni.
 - HTTPS: il server parla HTTP semplice; l'HTTPS per i PC senza VPN lo dà il proxy inverso del Synology (il contratto non cambia).

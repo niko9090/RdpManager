@@ -6,16 +6,18 @@ namespace RdpmSync;
 
 public sealed record ErrorBody(string Error, string Message, string? CurrentEtag = null, int? RetryAfterSeconds = null);
 
+public sealed record PasswordChangeRequest(string? CurrentSecret, string? NewSecret, string? Document = null, string? DocumentEtag = null);
+
 public sealed record CredentialsRequest(string? Username, string? Password, string? DeviceName, string? RegistrationCode = null);
 
 /// <summary>Costruisce l'applicazione web (minimal API). Contratto: docs/sync-server-api.md.</summary>
 public static class SyncApp
 {
-    public const string Version = "1.1.0";
+    public const string Version = "1.2.0";
     private const int MinSecretLength = 16, MaxSecretLength = 256;
 
     public static WebApplication Build(SyncOptions options, TimeProvider? time = null, string? url = null,
-        IWireGuardPeers? wireGuard = null)
+        IWireGuardPeers? wireGuard = null, Action<ILoggingBuilder>? configureLogging = null)
     {
         time ??= TimeProvider.System;
         var builder = WebApplication.CreateBuilder();
@@ -27,6 +29,7 @@ public static class SyncApp
         });
         // Log senza dati sensibili: niente log delle richieste (contengono l'intestazione Authorization nei dettagli).
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        configureLogging?.Invoke(builder.Logging);
 
         var store = new Store(options.DatabasePath, time);
         var byIpUser = new FailureLimiter(time, options.MaxFailuresPerIpUser, options.FailureWindow);
@@ -151,6 +154,14 @@ public static class SyncApp
                 PasswordHasher.Verify(secret, dummyHash, dummySalt, options.ServerHashIterations);
             else
                 ok = PasswordHasher.Verify(secret, account.Hash, account.Salt, account.Iterations) && !account.Disabled;
+            if (!ok && account is { Disabled: false, PrevHash: not null, PrevSalt: not null, PrevIterations: { } prevIterations }
+                && PasswordHasher.Verify(secret, account.PrevHash, account.PrevSalt, prevIterations))
+            {
+                // Un PC rimasto con la password vecchia riprova di continuo: dirlo, senza contarlo come tentativo sbagliato
+                // (altrimenti bloccherebbe l'account a chi ha la password nuova).
+                log.LogInformation("Accesso con la password vecchia: utente {User} da {Ip}", user, ip);
+                return (null, Err(401, "password_changed", "La password dell'account è cambiata: accedi con quella nuova"));
+            }
             if (!ok)
             {
                 byIpUser.Fail(kIpUser);
@@ -174,10 +185,11 @@ public static class SyncApp
                 return error;
             var label = body.DeviceName is { Length: > 0 } d ? d[..Math.Min(d.Length, 64)] : null;
             var (token, expires) = store.IssueToken(account!.Id, options.TokenLifetime, label);
-            return Results.Json(new { token, tokenType = "Bearer", expiresUtc = expires, username = account.Username });
+            return Results.Json(new { token, tokenType = "Bearer", expiresUtc = expires, username = account.Username,
+                mustChangePassword = account.MustChangePassword, generation = account.Generation });
         });
 
-        new VpnWeb(options, store, vpn, time).Map(app, CheckCredentials);
+        new VpnWeb(options, store, vpn, time, log, Ip).Map(app, CheckCredentials);
 
         TokenInfo? Authenticate(HttpContext ctx)
         {
@@ -193,6 +205,11 @@ public static class SyncApp
             ctx.Response.Headers.WWWAuthenticate = "Bearer";
             return Err(401, "unauthorized", "Token mancante, scaduto o revocato: rifai il login.");
         }
+
+        // Generazione attuale dell'account (sale a ogni cambio o reimpostazione della password).
+        void SetGeneration(HttpContext ctx, TokenInfo t) =>
+            ctx.Response.Headers["X-Rdpm-Generation"] =
+                (store.FindAccount(t.Username)?.Generation ?? 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         app.MapGet("/v1/session", (HttpContext ctx) =>
             Authenticate(ctx) is { } t
@@ -216,13 +233,66 @@ public static class SyncApp
             return Results.Json(new { revoked = n });
         });
 
-        vpn.Map(app, Authenticate, Unauthorized);
+        vpn.Map(app, Authenticate, Unauthorized, CheckCredentials);
+
+        // ---------- cambio password ----------
+        app.MapPost("/v1/account/password", (HttpContext ctx, PasswordChangeRequest? body) =>
+        {
+            if (Authenticate(ctx) is not { } t)
+                return Unauthorized(ctx);
+            if (!ValidSecret(body?.CurrentSecret) || !ValidSecret(body?.NewSecret))
+                return Err(400, "invalid_request", "Servono currentSecret e newSecret (segreti derivati dal cliente).");
+
+            byte[]? document = null;
+            if (body!.Document is { } b64)
+            {
+                try { document = Convert.FromBase64String(b64); }
+                catch (FormatException) { return Err(400, "invalid_document", "Il documento non è base64 valido."); }
+                if (document.Length > options.MaxDocumentBytes)
+                    return Err(413, "too_large", $"Il documento supera {options.MaxDocumentBytes} byte.");
+                if (document.Length < 1 + 12 + 16)
+                    return Err(400, "invalid_document", "Documento vuoto o troppo corto: dev'essere il blob cifrato dal cliente.");
+            }
+            long? expected = null;
+            if (body.DocumentEtag is { } e)
+            {
+                if (!TryParseEtag(e, out var v))
+                    return Err(400, "invalid_etag", "documentEtag non valido: usa l'ETag ricevuto dal server.");
+                expected = v;
+            }
+
+            var (account, error) = CheckCredentials(ctx, t.Username, body.CurrentSecret!);
+            if (error is not null)
+                return error;
+            if (PasswordHasher.Verify(body.NewSecret!, account!.Hash, account.Salt, account.Iterations)
+                || (account.PrevHash is not null && account.PrevSalt is not null && account.PrevIterations is { } pi
+                    && PasswordHasher.Verify(body.NewSecret!, account.PrevHash, account.PrevSalt, pi)))
+                return Err(400, "same_password", "Scegli una password diversa da quelle usate finora");
+
+            var result = store.ChangePassword(t.AccountId, body.NewSecret!, options.ServerHashIterations, document, expected,
+                t.TokenId, out var generation, out var documentVersion);
+            if (result == PasswordChangeResult.DocumentRequired)
+                return Err(409, "document_required", "Questo account ha un documento: serve quello cifrato con la password nuova.");
+            if (result == PasswordChangeResult.Conflict)
+            {
+                var current = store.GetDocument(t.AccountId);
+                string? currentEtag = current is null ? null : Etag(current.Version);
+                if (currentEtag is not null)
+                    ctx.Response.Headers.ETag = currentEtag;
+                SetGeneration(ctx, t);
+                return Results.Json(new ErrorBody("conflict", "Il documento è cambiato: leggilo, uniscilo e riprova.", currentEtag), statusCode: 409);
+            }
+            ctx.Response.Headers["X-Rdpm-Generation"] = generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            log.LogInformation("Password cambiata: utente {User} da {Ip}", t.Username, Ip(ctx));
+            return Results.Json(new { etag = documentVersion is { } dv ? Etag(dv) : null, generation });
+        });
 
         // ---------- documento ----------
         app.MapGet("/v1/document", (HttpContext ctx) =>
         {
             if (Authenticate(ctx) is not { } t)
                 return Unauthorized(ctx);
+            SetGeneration(ctx, t);
             if (store.GetDocument(t.AccountId) is not { } doc)
                 return Err(404, "no_document", "Questo account non ha ancora un documento.");
             var etag = Etag(doc.Version);
@@ -237,6 +307,7 @@ public static class SyncApp
         {
             if (Authenticate(ctx) is not { } t)
                 return Unauthorized(ctx);
+            SetGeneration(ctx, t);
 
             var ifMatch = ctx.Request.Headers.IfMatch.ToString().Trim();
             var ifNoneMatch = ctx.Request.Headers.IfNoneMatch.ToString().Trim();

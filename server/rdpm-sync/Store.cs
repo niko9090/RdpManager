@@ -4,13 +4,17 @@ using Microsoft.Data.Sqlite;
 
 namespace RdpmSync;
 
-public sealed record Account(long Id, string Username, byte[] Hash, byte[] Salt, int Iterations, bool Disabled);
+public sealed record Account(long Id, string Username, byte[] Hash, byte[] Salt, int Iterations, bool Disabled,
+    bool MustChangePassword = false, long Generation = 1, byte[]? PrevHash = null, byte[]? PrevSalt = null, int? PrevIterations = null);
 
 public sealed record TokenInfo(long TokenId, long AccountId, string Username, DateTimeOffset ExpiresUtc);
 
-public sealed record DocumentInfo(long Version, byte[] Blob, DateTimeOffset UpdatedUtc);
+/// <summary><paramref name="Generation"/>: generazione dell'account quando il documento è stato scritto.</summary>
+public sealed record DocumentInfo(long Version, byte[] Blob, DateTimeOffset UpdatedUtc, long Generation = 1);
 
 public enum PutResult { Ok, Conflict }
+
+public enum PasswordChangeResult { Ok, Conflict, DocumentRequired }
 
 public sealed record VpnDevice(long Id, long AccountId, string Name, string PublicKey, string Address, DateTimeOffset CreatedUtc,
     DateTimeOffset? LastSeenUtc = null);
@@ -45,7 +49,10 @@ public sealed class Store
               username TEXT NOT NULL UNIQUE COLLATE NOCASE,
               hash BLOB NOT NULL, salt BLOB NOT NULL, iterations INTEGER NOT NULL,
               disabled INTEGER NOT NULL DEFAULT 0,
-              created_utc INTEGER NOT NULL);
+              created_utc INTEGER NOT NULL,
+              must_change_password INTEGER NOT NULL DEFAULT 0,
+              generation INTEGER NOT NULL DEFAULT 1,
+              prev_hash BLOB, prev_salt BLOB, prev_iterations INTEGER);
             CREATE TABLE IF NOT EXISTS tokens(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -55,7 +62,8 @@ public sealed class Store
               revoked INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS documents(
               account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
-              version INTEGER NOT NULL, blob BLOB NOT NULL, updated_utc INTEGER NOT NULL);
+              version INTEGER NOT NULL, blob BLOB NOT NULL, updated_utc INTEGER NOT NULL,
+              generation INTEGER NOT NULL DEFAULT 1);
             CREATE TABLE IF NOT EXISTS vpn_devices(
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -72,13 +80,22 @@ public sealed class Store
               file_name TEXT NOT NULL, size INTEGER NOT NULL,
               created_utc INTEGER NOT NULL);
             """);
-        // Database creati prima della plancia web: aggiunge la colonna dell'ultimo contatto.
-        using (var check = c.CreateCommand())
-        {
-            check.CommandText = "SELECT COUNT(*) FROM pragma_table_info('vpn_devices') WHERE name = 'last_seen_utc'";
-            if (Convert.ToInt64(check.ExecuteScalar()) == 0)
-                Exec(c, "ALTER TABLE vpn_devices ADD COLUMN last_seen_utc INTEGER");
-        }
+        // Database creati prima: aggiunge le colonne che mancano (ultimo contatto, generazione e segreto precedente).
+        AddColumnIfMissing(c, "vpn_devices", "last_seen_utc", "INTEGER");
+        AddColumnIfMissing(c, "accounts", "must_change_password", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(c, "accounts", "generation", "INTEGER NOT NULL DEFAULT 1");
+        AddColumnIfMissing(c, "accounts", "prev_hash", "BLOB");
+        AddColumnIfMissing(c, "accounts", "prev_salt", "BLOB");
+        AddColumnIfMissing(c, "accounts", "prev_iterations", "INTEGER");
+        AddColumnIfMissing(c, "documents", "generation", "INTEGER NOT NULL DEFAULT 1");
+    }
+
+    private static void AddColumnIfMissing(SqliteConnection c, string table, string column, string definition)
+    {
+        using var check = c.CreateCommand();
+        check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'";
+        if (Convert.ToInt64(check.ExecuteScalar()) == 0)
+            Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} {definition}");
     }
 
     private SqliteConnection Open()
@@ -124,11 +141,17 @@ public sealed class Store
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, username, hash, salt, iterations, disabled FROM accounts WHERE username = $u";
+        cmd.CommandText = """
+            SELECT id, username, hash, salt, iterations, disabled, must_change_password, generation, prev_hash, prev_salt, prev_iterations
+            FROM accounts WHERE username = $u
+            """;
         cmd.Parameters.AddWithValue("$u", username);
         using var r = cmd.ExecuteReader();
         return r.Read()
-            ? new Account(r.GetInt64(0), r.GetString(1), (byte[])r["hash"], (byte[])r["salt"], r.GetInt32(4), r.GetInt64(5) != 0)
+            ? new Account(r.GetInt64(0), r.GetString(1), (byte[])r["hash"], (byte[])r["salt"], r.GetInt32(4), r.GetInt64(5) != 0,
+                r.GetInt64(6) != 0, r.GetInt64(7),
+                r.IsDBNull(8) ? null : (byte[])r["prev_hash"], r.IsDBNull(9) ? null : (byte[])r["prev_salt"],
+                r.IsDBNull(10) ? null : r.GetInt32(10))
             : null;
     }
 
@@ -196,6 +219,143 @@ public sealed class Store
 
     public int RevokeAllTokens(long accountId) => Run("UPDATE tokens SET revoked = 1 WHERE account_id = $x AND revoked = 0", accountId);
 
+    /// <summary>
+    /// Cambio password dell'account in un'unica transazione: il segreto attuale passa in <c>prev_*</c>, la generazione sale di uno,
+    /// i token tranne <paramref name="keepTokenId"/> si revocano. Non controlla né limiti né segreto attuale: lo fa chi chiama.
+    /// Un documento della generazione attuale impone <paramref name="document"/> (cifrato con la password nuova) e la versione attesa.
+    /// </summary>
+    public PasswordChangeResult ChangePassword(long accountId, string newSecret, int iterations, byte[]? document, long? expectedVersion,
+        long keepTokenId, out long generation, out long? documentVersion)
+    {
+        generation = 0;
+        documentVersion = null;
+        var (hash, salt) = PasswordHasher.Hash(newSecret, iterations);
+        using var c = Open();
+        using var tx = c.BeginTransaction(deferred: false);
+        var current = ReadGeneration(c, tx, accountId);
+        if (current is null)
+            throw new InvalidOperationException("Account inesistente.");
+        var newGeneration = current.Value + 1;
+
+        long? oldVersion = null;
+        long? docGeneration = null;
+        using (var get = c.CreateCommand())
+        {
+            get.Transaction = tx;
+            get.CommandText = "SELECT version, generation FROM documents WHERE account_id = $a";
+            get.Parameters.AddWithValue("$a", accountId);
+            using var r = get.ExecuteReader();
+            if (r.Read())
+            {
+                oldVersion = r.GetInt64(0);
+                docGeneration = r.GetInt64(1);
+            }
+        }
+        var currentDoc = oldVersion is not null && docGeneration == current;
+        if (currentDoc && document is null)
+            return PasswordChangeResult.DocumentRequired;
+        if (currentDoc && document is not null && expectedVersion != oldVersion)
+            return PasswordChangeResult.Conflict;
+
+        using (var upd = c.CreateCommand())
+        {
+            upd.Transaction = tx;
+            upd.CommandText = """
+                UPDATE accounts SET prev_hash = hash, prev_salt = salt, prev_iterations = iterations,
+                  hash = $h, salt = $s, iterations = $i, must_change_password = 0, generation = $g
+                WHERE id = $a
+                """;
+            upd.Parameters.AddWithValue("$h", hash);
+            upd.Parameters.AddWithValue("$s", salt);
+            upd.Parameters.AddWithValue("$i", iterations);
+            upd.Parameters.AddWithValue("$g", newGeneration);
+            upd.Parameters.AddWithValue("$a", accountId);
+            upd.ExecuteNonQuery();
+        }
+        using (var rev = c.CreateCommand())
+        {
+            rev.Transaction = tx;
+            rev.CommandText = "UPDATE tokens SET revoked = 1 WHERE account_id = $a AND revoked = 0 AND id != $k";
+            rev.Parameters.AddWithValue("$a", accountId);
+            rev.Parameters.AddWithValue("$k", keepTokenId);
+            rev.ExecuteNonQuery();
+        }
+        if (document is not null)
+        {
+            var version = (oldVersion ?? 0) + 1;
+            using var put = c.CreateCommand();
+            put.Transaction = tx;
+            put.CommandText = """
+                INSERT INTO documents(account_id, version, blob, updated_utc, generation) VALUES($a, $v, $b, $t, $g)
+                ON CONFLICT(account_id) DO UPDATE SET version = $v, blob = $b, updated_utc = $t, generation = $g
+                """;
+            put.Parameters.AddWithValue("$a", accountId);
+            put.Parameters.AddWithValue("$v", version);
+            put.Parameters.AddWithValue("$b", document);
+            put.Parameters.AddWithValue("$t", Now);
+            put.Parameters.AddWithValue("$g", newGeneration);
+            put.ExecuteNonQuery();
+            documentVersion = version;
+        }
+        tx.Commit();
+        generation = newGeneration;
+        return PasswordChangeResult.Ok;
+    }
+
+    /// <summary>
+    /// Reimpostazione della password (password provvisoria): stesso passaggio in <c>prev_*</c> e generazione + 1, ma l'account deve
+    /// cambiarla, tutti i token si revocano e l'eventuale documento resta com'è con la versione + 1 (così i PC lo riscaricano).
+    /// False se l'account non esiste.
+    /// </summary>
+    public bool ResetPassword(long accountId, string newSecret, int iterations, out long generation)
+    {
+        generation = 0;
+        var (hash, salt) = PasswordHasher.Hash(newSecret, iterations);
+        using var c = Open();
+        using var tx = c.BeginTransaction(deferred: false);
+        var current = ReadGeneration(c, tx, accountId);
+        if (current is null)
+            return false;
+        var newGeneration = current.Value + 1;
+        using (var upd = c.CreateCommand())
+        {
+            upd.Transaction = tx;
+            upd.CommandText = """
+                UPDATE accounts SET prev_hash = hash, prev_salt = salt, prev_iterations = iterations,
+                  hash = $h, salt = $s, iterations = $i, must_change_password = 1, generation = $g
+                WHERE id = $a
+                """;
+            upd.Parameters.AddWithValue("$h", hash);
+            upd.Parameters.AddWithValue("$s", salt);
+            upd.Parameters.AddWithValue("$i", iterations);
+            upd.Parameters.AddWithValue("$g", newGeneration);
+            upd.Parameters.AddWithValue("$a", accountId);
+            upd.ExecuteNonQuery();
+        }
+        Exec(tx, c, $"UPDATE tokens SET revoked = 1 WHERE account_id = {accountId} AND revoked = 0");
+        Exec(tx, c, $"UPDATE documents SET version = version + 1, updated_utc = {Now} WHERE account_id = {accountId}");
+        tx.Commit();
+        generation = newGeneration;
+        return true;
+    }
+
+    private static long? ReadGeneration(SqliteConnection c, SqliteTransaction tx, long accountId)
+    {
+        using var cmd = c.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT generation FROM accounts WHERE id = $a";
+        cmd.Parameters.AddWithValue("$a", accountId);
+        return cmd.ExecuteScalar() is long g ? g : null;
+    }
+
+    private static void Exec(SqliteTransaction tx, SqliteConnection c, string sql)
+    {
+        using var cmd = c.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
     private int Run(string sql, long arg)
     {
         using var c = Open();
@@ -209,11 +369,11 @@ public sealed class Store
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT version, blob, updated_utc FROM documents WHERE account_id = $a";
+        cmd.CommandText = "SELECT version, blob, updated_utc, generation FROM documents WHERE account_id = $a";
         cmd.Parameters.AddWithValue("$a", accountId);
         using var r = cmd.ExecuteReader();
         return r.Read()
-            ? new DocumentInfo(r.GetInt64(0), (byte[])r["blob"], DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(2)))
+            ? new DocumentInfo(r.GetInt64(0), (byte[])r["blob"], DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(2)), r.GetInt64(3))
             : null;
     }
 
@@ -228,12 +388,17 @@ public sealed class Store
         using var cmd = c.CreateCommand();
         if (expectedVersion == 0)
             cmd.CommandText = """
-                INSERT INTO documents(account_id, version, blob, updated_utc) VALUES($a, 1, $b, $t)
+                INSERT INTO documents(account_id, version, blob, updated_utc, generation)
+                SELECT id, 1, $b, $t, generation FROM accounts WHERE id = $a
                 ON CONFLICT(account_id) DO NOTHING
                 """;
         else
         {
-            cmd.CommandText = "UPDATE documents SET version = $v + 1, blob = $b, updated_utc = $t WHERE account_id = $a AND version = $v";
+            cmd.CommandText = """
+                UPDATE documents SET version = $v + 1, blob = $b, updated_utc = $t,
+                  generation = (SELECT generation FROM accounts WHERE id = $a)
+                WHERE account_id = $a AND version = $v
+                """;
             cmd.Parameters.AddWithValue("$v", expectedVersion);
         }
         cmd.Parameters.AddWithValue("$a", accountId);
@@ -385,6 +550,32 @@ public sealed class Store
         }
         tx.Commit();
         return true;
+    }
+
+    /// <summary>
+    /// Passa il PC a un altro account: cambia solo <c>account_id</c> (stessa chiave, stesso indirizzo). Chi chiama controlla prima
+    /// che il nome sia libero nell'account di arrivo; false se il PC non esiste o il nome è già preso.
+    /// </summary>
+    public bool MoveDevice(long deviceId, long toAccountId)
+    {
+        try
+        {
+            return Run2("UPDATE vpn_devices SET account_id = $y WHERE id = $x", deviceId, toAccountId) == 1;
+        }
+        catch (SqliteException e) when (e.SqliteErrorCode == 19)
+        {
+            return false;
+        }
+    }
+
+    private int Run2(string sql, long x, long y)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.Parameters.AddWithValue("$x", x);
+        cmd.Parameters.AddWithValue("$y", y);
+        return cmd.ExecuteNonQuery();
     }
 
     public bool DeleteDevice(long deviceId) => Run("DELETE FROM vpn_devices WHERE id = $x", deviceId) == 1;
