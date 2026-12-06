@@ -168,7 +168,8 @@ public sealed class AppSettings
     /// <summary>
     /// Versione di RdpManager all'ultimo avvio su questo PC (dalla 1.23.0, «1.23.0»): se all'avvio è più vecchia di quella
     /// in uso, l'app è appena stata aggiornata e lo dice la striscia verde (<see cref="LaunchedVersion"/>). Assente nei file
-    /// di prima. Vale per questo PC, non si esporta.
+    /// di prima. Vale per questo file dei dati e non si esporta: con «--dati» su una cartella condivisa da più PC con
+    /// versioni diverse, «Fatto!» comparirebbe a turno (come per il monitor scelto e la modalità tocco).
     /// </summary>
     public string? LastLaunchedVersion { get; set; }
 

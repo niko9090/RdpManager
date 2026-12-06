@@ -119,9 +119,11 @@ internal sealed class UpdateBar : Panel
         Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, UseMnemonic = false, Padding = new Padding(6, 0, 6, 0),
     };
 
-    public void ShowOffer(Version available, string? details)
+    /// <param name="note">Perché la striscia è tornata all'offerta (null = offerta normale, in grassetto).</param>
+    public void ShowOffer(Version available, string? details, string? note = null)
     {
-        Display(UpdateBarState.Offer, UpdateTexts.Offer(available), UpdateAnimationMode.Offer, news: true, logs: false, bold: true, _now, _onExit, _later);
+        var text = note is null ? UpdateTexts.Offer(available) : $"{UpdateTexts.Offer(available)}. {note}";
+        Display(UpdateBarState.Offer, text, UpdateAnimationMode.Offer, news: true, logs: false, bold: note is null, _now, _onExit, _later);
         _tips.SetToolTip(_text, details);
     }
 
@@ -250,8 +252,24 @@ internal sealed class UpdateBar : Panel
     protected override void OnFontChanged(EventArgs e)
     {
         base.OnFontChanged(e);
-        _bold?.Dispose();
+        var old = _bold;
         _bold = null;
+        // Il grassetto in uso si sostituisce prima di eliminarlo (il testo non deve mai restare con un carattere eliminato).
+        if (old is not null && ReferenceEquals(_text.Font, old))
+            _text.Font = _bold = new Font(Font, FontStyle.Bold);
+        old?.Dispose();
+        PerformLayout();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        // La striscia verde resta il suo tempo intero da quando si vede (non sparisce appena sbloccata o riaperta dall'area di notifica).
+        if (State == UpdateBarState.Done && Visible)
+        {
+            _autoHide.Stop();
+            _autoHide.Start();
+        }
     }
 
     protected override void OnLayout(LayoutEventArgs levent)

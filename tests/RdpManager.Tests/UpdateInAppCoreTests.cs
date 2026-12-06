@@ -234,6 +234,26 @@ public sealed class UpdateInAppCoreTests : IDisposable
         Assert.True(Primary.Contains(r));
     }
 
+    [Fact]
+    public void Placement_MostlyOffTheScreen_MovesInside_AndShrinksToTheScreen()
+    {
+        // Più di metà fuori a destra (ma se ne vede abbastanza per non tornare al centro): si sposta dentro, stessa misura.
+        Assert.Equal(new Rectangle(520, 100, 1400, 900), UpdateWindowPlacement.Resolve(new UpdateWindowLook(1200, 100, 1400, 900, false), [Primary], Primary));
+        // Più grande dello schermo e in buona parte fuori: grande quanto lo schermo, tutta dentro.
+        Assert.Equal(Primary, UpdateWindowPlacement.Resolve(new UpdateWindowLook(-600, -100, 3000, 1300, false), [Primary], Primary));
+        // Appena un po' fuori (meno del 40%): resta dov'era, la finestra principale era lì.
+        Assert.Equal(new Rectangle(700, 100, 1400, 900), UpdateWindowPlacement.Resolve(new UpdateWindowLook(700, 100, 1400, 900, false), [Primary], Primary));
+    }
+
+    [Fact]
+    public void Texts_WhyTheUpdateDidNotClose()
+    {
+        foreach (var text in new[] { UpdateTexts.NotClosedDialogOpen, UpdateTexts.NotClosedLocked, UpdateTexts.NotClosedOtherVersion })
+            Assert.Contains("«Aggiorna ora»", text);
+        Assert.Contains("non è più disponibile", UpdateTexts.UpdateGone);
+        Assert.Contains("prova", UpdateTexts.Unexpected("prova"));
+    }
+
     // «Ultima versione avviata»: la striscia «Fatto!» anche dopo un aggiornamento fatto da un programma di aggiornamento
     // più vecchio (che non passa --aggiornato, per esempio 1.22.x → 1.23.0) o con l'installer lanciato a mano.
 

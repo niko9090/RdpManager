@@ -38,7 +38,7 @@ public sealed partial class MainForm
         _updateBar.Confirmed += (_, yes) =>
         {
             if (yes)
-                _ = ContinueInstallNowAsync();
+                _ = ContinueInstallNowAsync(AllViews.Count()); // le sessioni che si vedono adesso sono quelle confermate
             else
                 ShowUpdateOffer(userAsked: true);
         };
@@ -122,8 +122,7 @@ public sealed partial class MainForm
         if (!userAsked && _updateBar.State is UpdateBarState.Done or UpdateBarState.Failed)
             return;
         bool wasOffered = _updateBar.State == UpdateBarState.Offer;
-        _updateBar.ShowOffer(ready.Release.Version,
-            $"Scaricato e verificato (SHA256 {ready.Sha256[..Math.Min(12, ready.Sha256.Length)]}… uguale a {Sha256Sums.FileName} della release). In uso: {AppInfo.VersionText}.");
+        _updateBar.ShowOffer(ready.Release.Version, OfferDetails(ready));
         if (!Visible && !wasOffered && _tray is not null)
         {
             LastBalloonTitle = UpdateTexts.Offer(ready.Release.Version);
@@ -131,6 +130,9 @@ public sealed partial class MainForm
             _tray.ShowBalloonTip(6000, LastBalloonTitle, "Apri RdpManager per installarlo: l'avviso è in alto nella finestra.", ToolTipIcon.Info);
         }
     }
+
+    private static string OfferDetails(PendingUpdate ready) =>
+        $"Scaricato e verificato (SHA256 {ready.Sha256[..Math.Min(12, ready.Sha256.Length)]}… uguale a {Sha256Sums.FileName} della release). In uso: {AppInfo.VersionText}.";
 
     private void OnBalloonClicked()
     {
@@ -176,24 +178,31 @@ public sealed partial class MainForm
         if (_updates.Ready is null || _updateFlowBusy || IsDisposed)
             return;
         int open = AllViews.Count();
-        if (open > 0)
-        {
-            var question = UpdateTexts.ConfirmSessions(open);
-            if (ConfirmOverride is null)
-            {
-                _updateBar.ShowConfirm(question); // la risposta arriva da Confirmed
-                return;
-            }
-            if (!ConfirmOverride(question))
-            {
-                ShowUpdateOffer(userAsked: true);
-                return;
-            }
-        }
-        _ = ContinueInstallNowAsync();
+        if (open > 0 && !ConfirmSessions(open))
+            return;
+        _ = ContinueInstallNowAsync(open);
     }
 
-    private async Task ContinueInstallNowAsync()
+    /// <summary>
+    /// La conferma con le sessioni aperte (verranno chiuse e riaperte). Con la striscia la risposta arriva dopo (evento
+    /// Confirmed): qui falso. Con <see cref="ConfirmOverride"/> (prove) la risposta è subito: falso = si torna all'offerta.
+    /// </summary>
+    private bool ConfirmSessions(int open)
+    {
+        var question = UpdateTexts.ConfirmSessions(open);
+        if (ConfirmOverride is null)
+        {
+            _updateBar.ShowConfirm(question);
+            return false;
+        }
+        if (ConfirmOverride(question))
+            return true;
+        BackToOffer(null);
+        return false;
+    }
+
+    /// <param name="confirmedSessions">Sessioni aperte quando l'utente ha detto sì (0 se non ce n'erano).</param>
+    private async Task ContinueInstallNowAsync(int confirmedSessions)
     {
         if (_updates.Ready is not { } ready || _updateFlowBusy || IsDisposed)
             return;
@@ -203,17 +212,24 @@ public sealed partial class MainForm
             return;
         }
         _updateFlowBusy = true;
+        ResumeOnThisThread();
         try
         {
-            ShowUpdateStep(UpdateAppStep.Preparing);
-            var error = await PrepareUpdateRunnerAsync();
-            if (IsDisposed || _shutdownInProgress)
-                return;
-            if (error is not null)
+            if (!_runnerReady)
             {
-                _updateBar.ShowFailed(UpdateTexts.BackupFailed(error));
-                return;
+                ShowUpdateStep(UpdateAppStep.Preparing);
+                var error = await PrepareUpdateRunnerAsync();
+                if (IsDisposed || _shutdownInProgress)
+                    return;
+                if (error is not null)
+                {
+                    _updateBar.ShowFailed(UpdateTexts.BackupFailed(error));
+                    return;
+                }
             }
+            // La copia è durata qualche secondo e la finestra intanto era usabile: si guarda di nuovo prima di chiudere.
+            if (!StillOkToClose(ready, confirmedSessions))
+                return;
             // Da qui chiudere la finestra (anche con la X) vuol dire aggiornare: lo si è appena chiesto.
             _installNowRequested = _closingForUpdate = true;
             bool sessionsOpen = AllViews.Any(v => v.State is SessionState.Connected or SessionState.Connecting);
@@ -224,6 +240,11 @@ public sealed partial class MainForm
                 await Task.Delay(ClosingPauseMilliseconds);
                 if (IsDisposed || _shutdownInProgress)
                     return;
+                if (!StillOkToClose(ready, confirmedSessions))
+                {
+                    _installNowRequested = _closingForUpdate = false;
+                    return;
+                }
             }
             ExitApp();
             if (!IsDisposed && Visible && !_shutdownInProgress)
@@ -234,10 +255,87 @@ public sealed partial class MainForm
                 ShowNotice("Aggiornamento annullato.");
             }
         }
+        catch (Exception ex)
+        {
+            // Qualunque imprevisto: la striscia non resta su un passo senza pulsanti, e il log dice cosa è successo.
+            AppLog.Default?.Error("Aggiornamento non avviato per un errore imprevisto", ex);
+            if (!_shutdownInProgress)
+                _installNowRequested = _closingForUpdate = false;
+            if (!IsDisposed)
+                _updateBar.ShowFailed(UpdateTexts.Unexpected(ex.Message));
+        }
         finally
         {
             _updateFlowBusy = false;
         }
+    }
+
+    /// <summary>
+    /// Le attese di «Aggiorna ora» (copia di riserva, pausa) devono riprendere sul thread della finestra, perché poi toccano
+    /// la striscia e chiudono. Con Application.Run il contesto di Windows Forms c'è già; dopo un ciclo di messaggi annidato
+    /// senza un ciclo esterno (DoEvents, come nelle prove) Windows Forms rimette quello di base, che riprenderebbe su un thread
+    /// qualsiasi: lo si rimette. Va chiamato sul thread della finestra.
+    /// </summary>
+    private static void ResumeOnThisThread()
+    {
+        if (SynchronizationContext.Current is not WindowsFormsSynchronizationContext)
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+    }
+
+    /// <summary>
+    /// Vero se si può ancora chiudere per installare <paramref name="ready"/>. Altrimenti la finestra resta e la striscia lo
+    /// dice: versione sparita o installer cambiato (rossa), un'altra versione pronta, app bloccata o un dialogo aperto
+    /// (offerta con il motivo), sessioni aperte in più di quelle confermate (di nuovo la conferma).
+    /// </summary>
+    private bool StillOkToClose(PendingUpdate ready, int confirmedSessions)
+    {
+        if (_updates.Ready is null)
+        {
+            _updateBar.HideBar();
+            ShowNotice(UpdateTexts.UpdateGone);
+            return false;
+        }
+        if (!ReferenceEquals(_updates.Ready, ready))
+        {
+            BackToOffer(UpdateTexts.NotClosedOtherVersion);
+            return false;
+        }
+        if (_updates.VerifiedInstallerToRun() is null)
+        {
+            _updateBar.ShowFailed(UpdateTexts.TamperedInstaller);
+            return false;
+        }
+        if (_locked)
+        {
+            BackToOffer(UpdateTexts.NotClosedLocked);
+            return false;
+        }
+        if (!Enabled)
+        {
+            BackToOffer(UpdateTexts.NotClosedDialogOpen);
+            return false;
+        }
+        int open = AllViews.Count();
+        if (open > confirmedSessions)
+        {
+            // Sessioni aperte durante la preparazione: si chiede di nuovo, come all'inizio (la copia è già pronta).
+            if (ConfirmSessions(open))
+                BeginInvoke(() => _ = ContinueInstallNowAsync(open));
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Di nuovo l'offerta, con il motivo per cui non si è chiuso (null = nessun motivo da dire). Anche da bloccata o mentre
+    /// l'aggiornamento è in corso: la striscia si trova dopo lo sblocco.
+    /// </summary>
+    private void BackToOffer(string? why)
+    {
+        if (_updates.Ready is { } ready)
+            _updateBar.ShowOffer(ready.Release.Version, OfferDetails(ready), why);
+        if (why is not null)
+            AppLog.Default?.Info("Aggiornamento: finestra non chiusa. " + why);
     }
 
     /// <summary>Un passo dell'aggiornamento nella striscia (anche durante la chiusura, mentre le sessioni si disconnettono).</summary>
@@ -251,18 +349,27 @@ public sealed partial class MainForm
     /// Posizione, misura e tema della finestra per il programma di aggiornamento: la parte visibile (senza i bordi invisibili
     /// che Windows aggiunge intorno alle finestre ridimensionabili), l'area di lavoro se è ingrandita, lo schermo a schermo intero.
     /// </summary>
-    internal UpdateWindowLook CurrentWindowLook()
+    internal UpdateWindowLook? CurrentWindowLook()
     {
-        Rectangle r;
-        if (_fullScreen)
-            r = Bounds;
-        else if (WindowState == FormWindowState.Maximized)
-            r = Screen.FromControl(this).WorkingArea;
-        else if (WindowState == FormWindowState.Minimized)
-            r = RestoreBounds;
-        else
-            r = VisibleFrame() ?? Bounds;
-        return new UpdateWindowLook(r.X, r.Y, Math.Max(1, r.Width), Math.Max(1, r.Height), ThemeManager.Current.IsDark);
+        try
+        {
+            Rectangle r;
+            if (_fullScreen)
+                r = Bounds;
+            else if (WindowState == FormWindowState.Maximized)
+                r = Screen.FromControl(this).WorkingArea;
+            else if (WindowState == FormWindowState.Minimized)
+                r = RestoreBounds;
+            else
+                r = VisibleFrame() ?? Bounds;
+            return new UpdateWindowLook(r.X, r.Y, Math.Max(1, r.Width), Math.Max(1, r.Height), ThemeManager.Current.IsDark);
+        }
+        catch (Exception ex)
+        {
+            // Solo estetica: senza, la finestra del programma di aggiornamento va al centro con il tema chiaro.
+            AppLog.Default?.Warning("Aspetto della finestra per il programma di aggiornamento non letto: " + ex.Message);
+            return null;
+        }
     }
 
     private Rectangle? VisibleFrame()

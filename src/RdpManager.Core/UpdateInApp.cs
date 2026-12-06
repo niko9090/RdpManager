@@ -69,12 +69,16 @@ public static class UpdateWindowPlacement
             .OrderByDescending(x => (long)x.Seen.Width * x.Seen.Height).FirstOrDefault();
         if (best.Seen.Width < MinimumSize.Width / 2 || best.Seen.Height < MinimumSize.Height / 2)
             return Centered(DefaultSize, primary);
-        if (r.Width >= MinimumSize.Width && r.Height >= MinimumSize.Height)
+        var s = best.Screen;
+        bool mostlySeen = (long)best.Seen.Width * best.Seen.Height * 10 >= (long)r.Width * r.Height * 6;
+        if (mostlySeen && r.Width >= MinimumSize.Width && r.Height >= MinimumSize.Height)
             return r; // proprio dove era la finestra principale
-        var grown = new Size(Math.Max(r.Width, MinimumSize.Width), Math.Max(r.Height, MinimumSize.Height));
+        // Troppo piccola o in buona parte fuori dallo schermo: almeno la misura minima, al massimo lo schermo, tutta dentro
+        // (il testo al centro deve vedersi).
+        var grown = new Size(Math.Clamp(r.Width, MinimumSize.Width, Math.Max(MinimumSize.Width, s.Width)),
+            Math.Clamp(r.Height, MinimumSize.Height, Math.Max(MinimumSize.Height, s.Height)));
         var center = new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
         var g = new Rectangle(center.X - grown.Width / 2, center.Y - grown.Height / 2, grown.Width, grown.Height);
-        var s = best.Screen;
         int x = Math.Clamp(g.X, s.X, Math.Max(s.X, s.Right - g.Width));
         int y = Math.Clamp(g.Y, s.Y, Math.Max(s.Y, s.Bottom - g.Height));
         return new Rectangle(x, y, g.Width, g.Height);
@@ -139,6 +143,30 @@ public static class UpdateTexts
 
     public static string BackupFailed(string reason) =>
         "Non riesco a preparare la copia di riserva della versione in uso, quindi l'aggiornamento non parte: " + reason;
+
+    // Finita la copia di riserva (in sottofondo, qualche secondo) si guarda di nuovo: se nel frattempo è cambiato qualcosa
+    // RdpManager non si chiude e la striscia torna all'offerta con il motivo.
+
+    /// <summary>Un dialogo aperto durante la preparazione (impostazioni, modifica di una connessione…).</summary>
+    public const string NotClosedDialogOpen =
+        "Non l'ho installato perché c'è una finestra aperta in RdpManager: chiudila e premi di nuovo «Aggiorna ora».";
+
+    /// <summary>RdpManager bloccato con il PIN durante la preparazione.</summary>
+    public const string NotClosedLocked =
+        "Non l'ho installato perché RdpManager si è bloccato: dopo lo sblocco premi di nuovo «Aggiorna ora».";
+
+    /// <summary>Durante la preparazione è stata scaricata un'altra versione.</summary>
+    public const string NotClosedOtherVersion =
+        "Nel frattempo è pronta un'altra versione: premi di nuovo «Aggiorna ora» per installare questa.";
+
+    /// <summary>Avviso in basso quando la versione pronta è sparita durante la preparazione.</summary>
+    public const string UpdateGone = "Aggiornamento annullato: la versione scaricata non è più disponibile.";
+
+    /// <summary>Errore imprevisto prima di chiudere per aggiornare.</summary>
+    public static string Unexpected(string reason) => "L'aggiornamento non è partito per un errore imprevisto: " + reason;
+
+    /// <summary>Avviso in basso quando si chiude la finestra mentre si prepara l'aggiornamento.</summary>
+    public const string ClosesWhenReady = "RdpManager si chiude da solo appena l'aggiornamento è pronto.";
 
     /// <summary>Il testo grande della finestra di installazione.</summary>
     public static string RunnerStep(UpdateRunStep step, Version target, Version previous) => step switch

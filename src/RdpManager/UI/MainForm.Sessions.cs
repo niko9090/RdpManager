@@ -483,6 +483,15 @@ public sealed partial class MainForm
             _closeCancelledByUs = true;
             return;
         }
+        // «Preparo l'aggiornamento…» (copia di riserva in sottofondo): la X o «Esci» vogliono dire «aggiorna e chiudi».
+        // Si aspetta la fine della copia: poi è l'aggiornamento a chiudere la finestra (o a dire perché non può).
+        if (!windows && _updateFlowBusy && !_closingForUpdate && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            _closeCancelledByUs = true;
+            ShowNotice(UpdateTexts.ClosesWhenReady);
+            return;
+        }
         if (!_sessionsDisconnected)
         {
             if (HideToTrayInsteadOfClosing(e))
