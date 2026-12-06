@@ -23,6 +23,7 @@ namespace RdpManager.Core;
 /// <param name="DataFile">File dati passato con --dati all'app (null = quello predefinito).</param>
 /// <param name="SimulateFailure">Solo per le prove: finge che la verifica della versione fallisca dopo l'installazione.</param>
 /// <param name="Relaunch">Riapre l'app dopo un aggiornamento riuscito (falso con «Alla chiusura»; se fallisce si riapre comunque per avvisare).</param>
+/// <param name="Look">Posizione, misura e tema della finestra principale appena chiusa (facoltativo, dalla 1.23.0): la finestra del programma di aggiornamento si apre lì.</param>
 public sealed record UpdateJob(
     int AppProcessId,
     string InstallerPath,
@@ -35,13 +36,17 @@ public sealed record UpdateJob(
     string SetupLogPath,
     string? DataFile = null,
     bool SimulateFailure = false,
-    bool Relaunch = true)
+    bool Relaunch = true,
+    UpdateWindowLook? Look = null)
 {
     /// <summary>Con questa variabile a 1 l'app chiede al programma di aggiornamento di fallire apposta (prova del ritorno indietro).</summary>
     public const string SimulateFailureVariable = "RDPMANAGER_PROVA_AGGIORNAMENTO_FALLITO";
 
     public const string ModeArgument = "--aggiorna";
     public const string FailedArgument = "--aggiornamento-fallito";
+
+    /// <summary>Con questo argomento il programma di aggiornamento riapre l'app dopo un aggiornamento riuscito: l'app mostra «Fatto!».</summary>
+    public const string SucceededArgument = "--aggiornato";
     public const string ExeName = "RdpManager.exe";
 
     /// <summary>Cartelle di lavoro predefinite: %LOCALAPPDATA%\RdpManager\update-runner (fuori da «updates», che si ripulisce).</summary>
@@ -69,7 +74,32 @@ public sealed record UpdateJob(
             args.Add("--simula-errore");
         if (!Relaunch)
             args.Add("--senza-riapertura");
+        if (Look is not null)
+            args.AddRange([UpdateWindowLook.Argument, Look.ToArgument()]);
         return args;
+    }
+
+    /// <summary>Vero se l'app è stata riaperta dal programma di aggiornamento dopo un aggiornamento riuscito.</summary>
+    public static bool IsJustUpdated(IReadOnlyList<string> args)
+    {
+        for (int i = 0; i < args.Count; i++)
+        {
+            // Il valore di «--dati» o del messaggio d'errore non è il segnale, anche se si chiama così.
+            if (args[i].Equals("--dati", StringComparison.OrdinalIgnoreCase) || args[i].Equals(FailedArgument, StringComparison.OrdinalIgnoreCase))
+                i++;
+            else if (args[i].Equals(SucceededArgument, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Il messaggio di un aggiornamento non riuscito (argomento <see cref="FailedArgument"/>), null se non c'è.</summary>
+    public static string? FailureMessage(IReadOnlyList<string> args)
+    {
+        for (int i = 0; i + 1 < args.Count; i++)
+            if (args[i].Equals(FailedArgument, StringComparison.OrdinalIgnoreCase))
+                return args[i + 1];
+        return null;
     }
 
     /// <summary>Vero se gli argomenti chiedono la modalità aggiornamento (anche se poi non sono validi).</summary>
@@ -110,8 +140,9 @@ public sealed record UpdateJob(
             return null;
         if (!Path.IsPathFullyQualified(installer) || !Path.IsPathFullyQualified(dir) || !Path.IsPathFullyQualified(backup))
             return null;
+        // L'aspetto della finestra è solo estetica: se manca o è rovinato si usano centro dello schermo e tema chiaro.
         return new UpdateJob(pid, installer, sha.Trim(), dir, backup, AppInfo.Normalize(expected), AppInfo.Normalize(previous),
-            log, setupLog, Get("--dati"), simulate, relaunch);
+            log, setupLog, Get("--dati"), simulate, relaunch, UpdateWindowLook.TryParse(Get(UpdateWindowLook.Argument)));
     }
 
     /// <summary>Argomenti dell'installer: silenzioso, con il log, senza riapertura (la riapertura la fa il programma di aggiornamento).</summary>
@@ -210,11 +241,25 @@ public static class UpdateRunner
         log($"Dopo {FolderFreeTimeout.TotalSeconds:0} s ancora in uso da: " + string.Join("; ", users) + " — provo comunque");
     }
 
-    public static UpdateRunResult Run(UpdateJob job, IUpdateEnvironment env, Action<string> log)
+    /// <param name="step">Facoltativo: riceve i passi per la finestra del programma di aggiornamento (un suo errore non ferma nulla).</param>
+    public static UpdateRunResult Run(UpdateJob job, IUpdateEnvironment env, Action<string> log, Action<UpdateRunStep>? step = null)
     {
         var exe = Path.Combine(job.InstallDir, UpdateJob.ExeName);
         var target = job.ExpectedVersion.ToString(3);
         var previous = job.PreviousVersion.ToString(3);
+        void Report(UpdateRunStep s)
+        {
+            try
+            {
+                step?.Invoke(s);
+            }
+            catch (Exception ex)
+            {
+                // La finestra è solo un avviso: qualunque suo errore si scrive nel log e l'aggiornamento continua.
+                log("Finestra del programma di aggiornamento: " + ex.Message);
+            }
+        }
+        Report(UpdateRunStep.WaitingForApp);
         log($"Aggiornamento {previous} → {target}: aspetto la chiusura di RdpManager (processo {job.AppProcessId})");
 
         if (!env.WaitForExit(job.AppProcessId, AppExitTimeout))
@@ -224,6 +269,7 @@ public static class UpdateRunner
                 "RdpManager non si è chiuso in tempo: l'aggiornamento non è stato installato.", false, null);
         }
         log("RdpManager chiuso");
+        Report(UpdateRunStep.Installing);
 
         // Base per riaprire l'app: stesso file dati, sessioni riaperte dall'app stessa (segnale salvato prima di uscire).
         var appArgs = job.DataFile is null ? new List<string>() : ["--dati", job.DataFile];
@@ -235,6 +281,7 @@ public static class UpdateRunner
             var relaunch = exe;
             if (restore)
             {
+                Report(UpdateRunStep.RollingBack);
                 try
                 {
                     log("Rimetto la versione " + previous + " dalla copia di riserva");
@@ -253,6 +300,7 @@ public static class UpdateRunner
             var message = $"L'aggiornamento a RdpManager {target} non è riuscito: {reason}\n\n" +
                           (restore ? $"È stata riaperta la versione precedente ({previous}). " : $"Resta in uso la versione {previous}. ") +
                           $"Dettagli nel log: {job.LogPath}";
+            Report(UpdateRunStep.Reopening);
             env.Launch(relaunch, [.. appArgs, UpdateJob.FailedArgument, message]);
             log("Riaperto " + relaunch);
             return new UpdateRunResult(outcome, message, rolledBack, relaunch);
@@ -294,8 +342,13 @@ public static class UpdateRunner
         log("Versione installata verificata: " + target);
 
         if (!job.Relaunch)
+        {
+            Report(UpdateRunStep.Installed);
             return new UpdateRunResult(UpdateRunOutcome.Installed, $"RdpManager aggiornato alla {target}.", false, null);
-        env.Launch(exe, appArgs);
+        }
+        Report(UpdateRunStep.Reopening);
+        // Con il segnale dell'esito buono l'app riaperta mostra «Fatto! RdpManager è aggiornato».
+        env.Launch(exe, [.. appArgs, UpdateJob.SucceededArgument]);
         log("Riaperto RdpManager " + target);
         return new UpdateRunResult(UpdateRunOutcome.Installed, $"RdpManager aggiornato alla {target}.", false, exe);
     }

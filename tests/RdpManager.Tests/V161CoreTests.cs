@@ -85,7 +85,8 @@ public sealed class V161CoreTests : IDisposable
         Assert.DoesNotContain("restore", env.Steps);
         var (exe, args) = Assert.Single(env.Launched);
         Assert.Equal(Path.Combine(job.InstallDir, "RdpManager.exe"), exe);
-        Assert.Equal(["--dati", @"C:\dati\connections.json"], args); // stesso elenco, nessun messaggio d'errore
+        // Stesso elenco, nessun messaggio d'errore; dalla 1.23.0 il segnale dell'esito buono (striscia «Fatto!»).
+        Assert.Equal(["--dati", @"C:\dati\connections.json", UpdateJob.SucceededArgument], args);
         Assert.Contains(log, l => l.Contains("1.7.0") && l.Contains("verificata"));
     }
 
