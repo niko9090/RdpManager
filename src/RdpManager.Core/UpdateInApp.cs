@@ -165,8 +165,13 @@ public static class UpdateTexts
     /// <summary>Errore imprevisto prima di chiudere per aggiornare.</summary>
     public static string Unexpected(string reason) => "L'aggiornamento non è partito per un errore imprevisto: " + reason;
 
-    /// <summary>Avviso in basso quando si chiude la finestra mentre si prepara l'aggiornamento.</summary>
-    public const string ClosesWhenReady = "RdpManager si chiude da solo appena l'aggiornamento è pronto.";
+    /// <summary>La copia di riserva non è finita entro il tempo massimo: la preparazione si lascia perdere.</summary>
+    public const string BackupTooSlow =
+        "Non l'ho installato perché la copia di riserva della versione in uso non è finita in tempo (disco lento o antivirus): premi di nuovo «Aggiorna ora» per riprovare.";
+
+    /// <summary>Avviso in basso quando si chiude la finestra mentre si prepara l'aggiornamento (la seconda volta si esce).</summary>
+    public const string ClosesWhenReady =
+        "RdpManager si chiude da solo appena l'aggiornamento è pronto. Per uscire subito senza aggiornare, chiudi di nuovo.";
 
     /// <summary>Il testo grande della finestra di installazione.</summary>
     public static string RunnerStep(UpdateRunStep step, Version target, Version previous) => step switch

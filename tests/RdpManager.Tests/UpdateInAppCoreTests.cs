@@ -248,8 +248,9 @@ public sealed class UpdateInAppCoreTests : IDisposable
     [Fact]
     public void Texts_WhyTheUpdateDidNotClose()
     {
-        foreach (var text in new[] { UpdateTexts.NotClosedDialogOpen, UpdateTexts.NotClosedLocked, UpdateTexts.NotClosedOtherVersion })
+        foreach (var text in new[] { UpdateTexts.NotClosedDialogOpen, UpdateTexts.NotClosedLocked, UpdateTexts.NotClosedOtherVersion, UpdateTexts.BackupTooSlow })
             Assert.Contains("«Aggiorna ora»", text);
+        Assert.Contains("chiudi di nuovo", UpdateTexts.ClosesWhenReady); // la seconda chiusura esce senza aggiornare
         Assert.Contains("non è più disponibile", UpdateTexts.UpdateGone);
         Assert.Contains("prova", UpdateTexts.Unexpected("prova"));
     }

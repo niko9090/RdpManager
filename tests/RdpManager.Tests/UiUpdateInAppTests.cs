@@ -785,12 +785,13 @@ public sealed class UiUpdateInAppTests : IDisposable
     /// «Aggiorna ora» con la copia di riserva trattenuta finché la prova non la lascia andare (il servizio della VPN «si
     /// ferma» con calma): intanto si può fare di tutto nella finestra.
     /// </summary>
-    private MainForm StartPreparing(List<ProcessStartInfo> started, ManualResetEventSlim gate)
+    private MainForm StartPreparing(List<ProcessStartInfo> started, ManualResetEventSlim gate, Action<MainForm>? before = null)
     {
         var form = new MainForm(StoreWith(Unreachable("Uno"))) { StartPosition = FormStartPosition.Manual, ClosingPauseMilliseconds = 0 };
         form.StartInstaller = started.Add;
         UseFakeInstall(form);
         form.VpnStopper = _ => gate.Wait(TimeSpan.FromSeconds(10));
+        before?.Invoke(form);
         form.Show();
         Pump(300);
         PrepareVerified(form);
@@ -928,10 +929,101 @@ public sealed class UiUpdateInAppTests : IDisposable
             Pump(300);
             Assert.False(form.IsDisposed);
             Assert.Equal(UpdateTexts.AppStep(UpdateAppStep.Preparing, Next), form.UpdateStrip.Message);
+            Assert.Equal(UpdateTexts.ClosesWhenReady, form.NoticeText);
             gate.Set();
             Assert.True(PumpUntil(() => form.IsDisposed, 15_000), "la finestra non si è chiusa per aggiornare");
         });
         Assert.Single(started);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // con «Alla chiusura» scelto prima: nemmeno così parte una seconda copia o il programma di aggiornamento
+    public void MainWindow_ClosingTwiceWhilePreparing_LeavesAtOnce_WithoutUpdating(bool installOnExit)
+    {
+        var started = new List<ProcessStartInfo>();
+        int stops = 0;
+        Task? copy = null;
+        using var gate = new ManualResetEventSlim();
+        OnSta(() =>
+        {
+            using var form = StartPreparing(started, gate, f =>
+            {
+                f.VpnStopper = _ => { Interlocked.Increment(ref stops); return gate.Wait(TimeSpan.FromSeconds(10)); };
+                if (installOnExit)
+                    f.Updates.Choose(UpdateChoice.OnExit, DateTime.UtcNow);
+            });
+            form.Close(); // la prima volta: aggiorna e chiudi, si aspetta la copia
+            Pump(200);
+            Assert.False(form.IsDisposed);
+            // La seconda: la copia può non finire mai (disco lento, antivirus), quindi si esce subito senza aggiornare.
+            form.Close();
+            Assert.True(PumpUntil(() => form.IsDisposed, 5000), "la seconda chiusura non ha chiuso RdpManager");
+            copy = form.BackupCopyForTests;
+        });
+        gate.Set();
+        copy?.Wait(TimeSpan.FromSeconds(10)); // la copia lasciata indietro finisce prima che la prova cancelli la sua cartella
+        Assert.Empty(started);
+        Assert.Equal(1, stops);
+    }
+
+    [Fact]
+    public void MainWindow_ABackupThatTakesTooLong_IsGivenUp_BackToTheOffer_AndThatSameCopyIsAwaitedNextTime()
+    {
+        var started = new List<ProcessStartInfo>();
+        int stops = 0;
+        using var gate = new ManualResetEventSlim();
+        OnSta(() =>
+        {
+            using var form = StartPreparing(started, gate, f =>
+            {
+                f.BackupTimeLimit = TimeSpan.FromMilliseconds(400);
+                f.VpnStopper = _ => { Interlocked.Increment(ref stops); return gate.Wait(TimeSpan.FromSeconds(10)); };
+            });
+            Assert.True(PumpUntil(() => form.UpdateStrip.State == UpdateBarState.Offer, 5000), "la preparazione non si è fermata");
+            Assert.Contains(UpdateTexts.BackupTooSlow, form.UpdateStrip.Message);
+            Assert.Contains(UpdateTexts.Offer(Next), form.UpdateStrip.Message);
+            Assert.False(form.IsDisposed);
+            // Di nuovo «Aggiorna ora» con la copia di prima ancora in corso: si aspetta quella, non ne parte un'altra.
+            form.BackupTimeLimit = TimeSpan.FromSeconds(10);
+            Button(form.UpdateStrip, "Aggiorna ora").PerformClick();
+            Assert.True(PumpUntil(() => form.UpdateStrip.Message == UpdateTexts.AppStep(UpdateAppStep.Preparing, Next), 3000));
+            gate.Set();
+            Assert.True(PumpUntil(() => form.IsDisposed, 15_000), "la finestra non si è chiusa per aggiornare");
+        });
+        Assert.Single(started);
+        Assert.Equal(1, stops);
+    }
+
+    [Theory]
+    [InlineData("intatta", 1)]
+    [InlineData("sparita", 2)] // svuotata, per esempio da un'altra istanza con «--dati»
+    [InlineData("a metà", 2)]  // rifatta a metà: manca un file
+    public void MainWindow_ABackupPreparedBefore_IsReusedOnlyIfItIsStillWhole(string backupState, int expectedCopies)
+    {
+        var started = new List<ProcessStartInfo>();
+        int stops = 0;
+        using var gate = new ManualResetEventSlim();
+        OnSta(() =>
+        {
+            using var form = StartPreparing(started, gate,
+                f => f.VpnStopper = _ => { Interlocked.Increment(ref stops); return gate.Wait(TimeSpan.FromSeconds(10)); });
+            form.Enabled = false; // un dialogo aperto: la copia è pronta, ma non si chiude
+            gate.Set();
+            Assert.True(PumpUntil(() => form.UpdateStrip.State == UpdateBarState.Offer, 10_000));
+            var backup = form.BackupDirForTests!;
+            if (backupState == "sparita")
+                Directory.Delete(backup, recursive: true);
+            else if (backupState == "a metà")
+                File.Delete(Path.Combine(backup, InstallLocation.UninstallerName));
+            form.Enabled = true;
+            Button(form.UpdateStrip, "Aggiorna ora").PerformClick();
+            Assert.True(PumpUntil(() => form.IsDisposed, 15_000), "la finestra non si è chiusa per aggiornare");
+        });
+        Assert.Equal(expectedCopies, stops);
+        var psi = Assert.Single(started);
+        Assert.True(File.Exists(psi.FileName), psi.FileName);
+        Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(psi.FileName)!, InstallLocation.UninstallerName)));
     }
 
     [Fact]

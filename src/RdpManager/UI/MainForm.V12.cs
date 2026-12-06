@@ -823,6 +823,13 @@ public sealed partial class MainForm
     internal bool PrepareUpdateRunner()
     {
         _runnerReady = false;
+        if (_backupCopy is { IsCompleted: false })
+        {
+            // La copia in sottofondo lasciata perdere per il tempo (o interrotta dalla seconda chiusura) è ancora in corso:
+            // un'altra copia nella stessa cartella si pesterebbe con lei. Niente aggiornamento questa volta.
+            AppLog.Default?.Warning("Aggiornamento: la copia di riserva in sottofondo non è ancora finita, non ne preparo un'altra");
+            return false;
+        }
         var old = Cursor.Current;
         try
         {
@@ -837,21 +844,111 @@ public sealed partial class MainForm
         }
     }
 
+    /// <summary>Copia di riserva in sottofondo (l'ultima avviata, anche se lasciata perdere per il tempo).</summary>
+    private Task<(string? Dir, string? Error)>? _backupCopy;
+
+    /// <summary>
+    /// Tempo massimo della copia di riserva in sottofondo: oltre, la preparazione si lascia perdere e la striscia torna a
+    /// «Aggiorna ora» con il motivo. Di solito bastano pochi secondi (più i 20 s al massimo per fermare la VPN).
+    /// </summary>
+    internal TimeSpan BackupTimeLimit { get; set; } = TimeSpan.FromMinutes(2);
+
+    internal Task? BackupCopyForTests => _backupCopy;
+    internal string? BackupDirForTests => _backupDirUsed;
+
     /// <summary>
     /// Come <see cref="PrepareUpdateRunner"/>, ma la copia (qualche secondo: l'installazione è grande) si fa in sottofondo,
-    /// così intanto la striscia mostra «Preparo l'aggiornamento…» con l'icona che si muove. Null se è pronta, altrimenti l'errore.
+    /// così intanto la striscia mostra «Preparo l'aggiornamento…» con l'icona che si muove.
+    /// <list type="bullet">
+    /// <item>Error: null se è pronta, altrimenti il motivo;</item>
+    /// <item>TooSlow: non è finita entro <see cref="BackupTimeLimit"/>. La copia continua, e una nuova preparazione aspetta
+    /// lei invece di farne partire un'altra nella stessa cartella.</item>
+    /// </list>
+    /// Il risultato arriva sul thread della finestra con un BeginInvoke protetto: se nel frattempo la finestra è chiusa
+    /// (seconda chiusura durante la preparazione) non arriva a nessuno, e niente cade.
     /// </summary>
-    private async Task<string?> PrepareUpdateRunnerAsync()
+    private Task<(string? Error, bool TooSlow)> PrepareUpdateRunnerAsync()
     {
         _runnerReady = false;
-        string install = InstallDir, backup = RunnerBackupDir;
-        var stopper = VpnStopper;
-        var (dir, error) = await Task.Run(() => CopyForUpdateRunner(install, backup, stopper));
-        if (dir is null)
-            return error;
-        _backupDirUsed = dir;
-        _runnerReady = true;
-        return null;
+        if (_backupCopy is not { IsCompleted: false })
+        {
+            string install = InstallDir, backup = RunnerBackupDir;
+            var stopper = VpnStopper;
+            _backupCopy = Task.Run(() => CopyForUpdateRunner(install, backup, stopper));
+        }
+        var copy = _backupCopy;
+        var done = new TaskCompletionSource<(string? Error, bool TooSlow)>();
+        var limit = new System.Windows.Forms.Timer { Interval = (int)Math.Clamp(BackupTimeLimit.TotalMilliseconds, 1, int.MaxValue) };
+        void Finish((string? Error, bool TooSlow) result)
+        {
+            limit.Stop();
+            limit.Dispose();
+            done.TrySetResult(result);
+        }
+        limit.Tick += (_, _) =>
+        {
+            AppLog.Default?.Warning($"Copia di riserva non finita in {BackupTimeLimit.TotalSeconds:0} s: preparazione dell'aggiornamento lasciata perdere");
+            Finish((null, true));
+        };
+        limit.Start();
+        copy.ContinueWith(t =>
+        {
+            var (dir, error) = t.IsCompletedSuccessfully ? t.Result : (null, t.Exception?.GetBaseException().Message ?? "copia interrotta");
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    // Anche se arriva dopo il tempo massimo: una copia riuscita serve alla prossima «Aggiorna ora».
+                    if (dir is not null)
+                    {
+                        _backupDirUsed = dir;
+                        _runnerReady = true;
+                    }
+                    if (!done.Task.IsCompleted)
+                        Finish((dir is null ? error : null, false));
+                });
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+            {
+                // La finestra è già chiusa: nessuno aspetta più.
+            }
+        }, TaskScheduler.Default);
+        return done.Task;
+    }
+
+    /// <summary>
+    /// La copia di riserva preparata prima si può riusare solo se c'è ancora tutta: stessi file della cartella installata,
+    /// con le stesse misure. Un'altra istanza (con «--dati») può averla svuotata o rifatta a metà: allora si rifà.
+    /// </summary>
+    private bool RunnerStillReady()
+    {
+        if (!_runnerReady)
+            return false;
+        if (BackupIsWhole(InstallDir, _backupDirUsed))
+            return true;
+        AppLog.Default?.Warning($"Aggiornamento: la copia di riserva {_backupDirUsed} non c'è più o è incompleta, la preparo di nuovo");
+        _runnerReady = false;
+        return false;
+    }
+
+    private static bool BackupIsWhole(string installDir, string? backupDir)
+    {
+        if (backupDir is null || !File.Exists(Path.Combine(backupDir, UpdateJob.ExeName)))
+            return false;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(installDir, "*", SearchOption.AllDirectories))
+            {
+                var copy = new FileInfo(Path.Combine(backupDir, Path.GetRelativePath(installDir, file)));
+                if (!copy.Exists || copy.Length != new FileInfo(file).Length)
+                    return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Prima si ferma il servizio della VPN, poi si copia: ritenta, e se la vecchia riserva è in uso ne usa una nuova.</summary>
@@ -892,7 +989,7 @@ public sealed partial class MainForm
     {
         if (_installerStarted)
             return;
-        if (!_runnerReady && !PrepareUpdateRunner())
+        if (!RunnerStillReady() && !PrepareUpdateRunner())
             return;
         var job = CreateUpdateJob(relaunch);
         if (job is null)

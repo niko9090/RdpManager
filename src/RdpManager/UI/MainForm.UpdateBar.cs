@@ -10,6 +10,8 @@ public sealed partial class MainForm
 {
     private readonly UpdateBar _updateBar = new();
     private bool _updateFlowBusy, _balloonOpensWindow;
+    /// <summary>Chiusa una volta durante «Preparo l'aggiornamento…»: la seconda chiusura esce subito, senza aggiornare.</summary>
+    private bool _closeAskedWhilePreparing;
 
     /// <summary>La striscia dell'aggiornamento (per le prove).</summary>
     internal UpdateBar UpdateStrip => _updateBar;
@@ -164,6 +166,9 @@ public sealed partial class MainForm
         }
     }
 
+    /// <summary>Per le prove: il testo dell'avviso in basso.</summary>
+    internal string NoticeText => _notice.Text;
+
     /// <summary>Per le prove: risposta alla conferma di «Aggiorna ora» con sessioni aperte (null = la chiede la striscia).</summary>
     internal Func<string, bool>? ConfirmOverride { get; set; }
 
@@ -212,15 +217,21 @@ public sealed partial class MainForm
             return;
         }
         _updateFlowBusy = true;
+        _closeAskedWhilePreparing = false;
         ResumeOnThisThread();
         try
         {
-            if (!_runnerReady)
+            if (!RunnerStillReady())
             {
                 ShowUpdateStep(UpdateAppStep.Preparing);
-                var error = await PrepareUpdateRunnerAsync();
+                var (error, tooSlow) = await PrepareUpdateRunnerAsync();
                 if (IsDisposed || _shutdownInProgress)
                     return;
+                if (tooSlow)
+                {
+                    BackToOffer(UpdateTexts.BackupTooSlow); // la copia continua: alla prossima «Aggiorna ora» si aspetta quella
+                    return;
+                }
                 if (error is not null)
                 {
                     _updateBar.ShowFailed(UpdateTexts.BackupFailed(error));
@@ -267,6 +278,7 @@ public sealed partial class MainForm
         finally
         {
             _updateFlowBusy = false;
+            _closeAskedWhilePreparing = false;
         }
     }
 

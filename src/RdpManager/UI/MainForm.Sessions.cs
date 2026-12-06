@@ -483,18 +483,26 @@ public sealed partial class MainForm
             _closeCancelledByUs = true;
             return;
         }
-        // «Preparo l'aggiornamento…» (copia di riserva in sottofondo): la X o «Esci» vogliono dire «aggiorna e chiudi».
-        // Si aspetta la fine della copia: poi è l'aggiornamento a chiudere la finestra (o a dire perché non può).
+        // «Preparo l'aggiornamento…» (copia di riserva in sottofondo): la prima X o «Esci» vuol dire «aggiorna e chiudi».
+        // Si aspetta la fine della copia: poi è l'aggiornamento a chiudere la finestra (o a dire perché non può). La seconda
+        // esce subito, senza aggiornare: la copia potrebbe non finire mai (disco lentissimo, antivirus).
+        bool leavingWithoutUpdate = false;
         if (!windows && _updateFlowBusy && !_closingForUpdate && e.CloseReason == CloseReason.UserClosing)
         {
-            e.Cancel = true;
-            _closeCancelledByUs = true;
-            ShowNotice(UpdateTexts.ClosesWhenReady);
-            return;
+            if (!_closeAskedWhilePreparing)
+            {
+                _closeAskedWhilePreparing = true;
+                e.Cancel = true;
+                _closeCancelledByUs = true;
+                ShowNotice(UpdateTexts.ClosesWhenReady);
+                return;
+            }
+            leavingWithoutUpdate = true;
+            AppLog.Default?.Warning("Chiusa di nuovo mentre si preparava l'aggiornamento: esco subito, senza aggiornare");
         }
         if (!_sessionsDisconnected)
         {
-            if (HideToTrayInsteadOfClosing(e))
+            if (!leavingWithoutUpdate && HideToTrayInsteadOfClosing(e))
                 return;
             var asked = AllViews.ToList();
             int connected = asked.Count(v => v.State == SessionState.Connected);
@@ -516,7 +524,7 @@ public sealed partial class MainForm
                 }
             }
             // «Alla chiusura»: la copia di riserva si prepara prima di armare il cane da guardia, così non viene interrotta a metà.
-            if (_updates.InstallOnExit && !_installNowRequested && !_runnerReady)
+            if (_updates.InstallOnExit && !_installNowRequested && !RunnerStillReady())
                 PrepareUpdateRunner();
             // Da qui l'uscita è decisa: niente più sincronizzazioni, VPN o timer, e un cane da guardia su un thread suo
             // fa uscire il programma comunque se la chiusura si blocca (vedi ShutdownWatchdog).
