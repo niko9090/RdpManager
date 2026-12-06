@@ -8,7 +8,8 @@ namespace RdpmSync;
 /// il segreto dalla password come farebbe l'app e usa gli stessi limiti di tentativi del login API; l'accesso vale come
 /// cookie HttpOnly. Senza accesso ogni pagina rimanda a /vpn/accesso. La revoca è riservata agli utenti in RDPM_SYNC_WEB_ADMINS.
 /// </summary>
-public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, TimeProvider time)
+public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, TimeProvider time, ILogger log,
+    Func<HttpContext, string> clientIp)
 {
     private const string Cookie = "rdpm_web";
     private static readonly TimeSpan ConnectedWindow = VpnEndpoints.ConnectedWindow;
@@ -46,7 +47,9 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
             if (account is null)
             {
                 var blocked = error is SyncApp.RetryResult;
-                return Page(ctx, "Accesso", LoginForm(blocked ? "Troppi tentativi sbagliati: riprova più tardi." : "Utente o password sbagliati."),
+                var changed = error is Microsoft.AspNetCore.Http.HttpResults.JsonHttpResult<ErrorBody> { Value.Error: "password_changed" };
+                return Page(ctx, "Accesso", LoginForm(blocked ? "Troppi tentativi sbagliati: riprova più tardi."
+                    : changed ? "La password dell'account è cambiata: accedi con quella nuova" : "Utente o password sbagliati."),
                     blocked ? 429 : 401);
             }
 
@@ -91,6 +94,32 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
             var form = await ctx.Request.ReadFormAsync();
             bool done = long.TryParse(form["id"], out var id) && await vpn.RevokeAsync(id, info.Username);
             return Results.Redirect(done ? "/vpn?esito=revocato" : "/vpn?esito=nontrovato");
+        });
+
+        app.MapPost("/vpn/account/reimposta", async (HttpContext ctx) =>
+        {
+            var (info, token) = Session(ctx);
+            if (info is null)
+                return Results.Redirect("/vpn/accesso");
+            const string back = "<p><a href=\"/vpn\">Indietro</a></p>";
+            if (!IsAdmin(info))
+                return Page(ctx, "VPN", "<p class=err>Solo gli amministratori possono reimpostare una password.</p>" + back, 403);
+            if (!await FormOk(ctx, token))
+                return Page(ctx, "VPN", "<p class=err>Richiesta non valida: ricarica la pagina e riprova.</p>" + back, 400);
+            var user = (await ctx.Request.ReadFormAsync())["utente"].ToString().Trim();
+            if (ClientKeys.NormalizeUser(user) == ClientKeys.NormalizeUser(info.Username))
+                return Page(ctx, "VPN", "<p class=err>Non puoi reimpostare la password del tuo account da qui: usa «Cambia password» in RdpManager o in marshmelloVPN.</p>" + back, 400);
+            var account = Store.ValidUsername(user) ? store.FindAccount(user) : null;
+            if (account is null)
+                return Page(ctx, "VPN", "<p class=err>Account non trovato.</p>" + back, 404);
+
+            var temp = TemporaryPassword.New();
+            var secret = ClientKeys.AuthSecret(account.Username, temp, options.WebKdfIterations);
+            if (!store.ResetPassword(account.Id, secret, options.ServerHashIterations, out _))
+                return Page(ctx, "VPN", "<p class=err>Account non trovato.</p>" + back, 404);
+            log.LogInformation("Password reimpostata: utente {User} da {Admin} ({Ip})", account.Username, info.Username, clientIp(ctx));
+            return Page(ctx, "VPN", "<p>Password provvisoria di <b>" + H(account.Username) + "</b>:</p><p class=temp>" + H(temp) + "</p>" +
+                "<p>Comunicala a voce: al primo accesso il programma chiede di sceglierne una nuova. Non la vedrai più.</p>" + back);
         });
     }
 
@@ -145,6 +174,22 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
         }
         if (!admin)
             sb.Append("<p class=muted>La revoca dei dispositivi è riservata agli amministratori.</p>");
+        else
+        {
+            var accounts = store.ListAccounts();
+            sb.Append("<h2>Account (").Append(accounts.Count).Append(")</h2><table><tr><th>Utente<th>Creato<th>Documento<th></tr>");
+            foreach (var a in accounts)
+            {
+                sb.Append("<tr><td>").Append(H(a.Username)).Append("<td>").Append(H(Format(a.Created))).Append("<td>")
+                  .Append(a.HasDocument ? "sì" : "no").Append("<td>");
+                if (ClientKeys.NormalizeUser(a.Username) != ClientKeys.NormalizeUser(info.Username))
+                    sb.Append("<form method=post action=\"/vpn/account/reimposta\" onsubmit=\"return confirm('Reimpostare la password di ")
+                      .Append(H(a.Username)).Append("?')\"><input type=hidden name=csrf value=\"").Append(csrf)
+                      .Append("\"><input type=hidden name=utente value=\"").Append(H(a.Username)).Append("\"><button class=del>Reimposta password</button></form>");
+                sb.Append("</tr>");
+            }
+            sb.Append("</table>");
+        }
         return sb.ToString();
     }
 
@@ -184,5 +229,5 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
         ".row{display:flex;justify-content:space-between;gap:8px}.on{color:#0a7d33;font-weight:600}.off{color:#a33}dt{color:#667;font-size:.85rem}dd{margin:0 0 8px}" +
         "input{display:block;width:100%;box-sizing:border-box;padding:10px;margin-top:4px;font-size:1rem}button{padding:10px 16px;font-size:1rem;border:0;border-radius:6px;background:#1a73e8;color:#fff}" +
         ".del{background:#c62828;margin-top:8px}.lnk{background:none;color:#1a73e8;padding:0}.top{display:flex;justify-content:space-between;align-items:center}" +
-        ".err{color:#a00}.ok{color:#0a7d33}.muted{color:#667;font-size:.9rem}";
+        "table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px;text-align:left}.temp{font-size:1.8rem;font-family:monospace;letter-spacing:.05em;background:#fff;padding:12px;border-radius:8px}.err{color:#a00}.ok{color:#0a7d33}.muted{color:#667;font-size:.9rem}";
 }

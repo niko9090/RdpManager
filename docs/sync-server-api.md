@@ -159,6 +159,13 @@ indirizzo `429`). Non servono al cliente di tutti i giorni.
 - `GET /v1/admin/accounts` → `200 [{"username","createdUtc","disabled","hasDocument"}]`.
 - `DELETE /v1/admin/accounts/{username}` → `204`, o `404 not_found`. Toglie anche token e documento.
 
+**Reimposta password dal web.** Gli utenti in `RDPM_SYNC_WEB_ADMINS` vedono nella plancia `/vpn` la sezione «Account» con il pulsante
+«Reimposta password» (`POST /vpn/account/reimposta`, campi `csrf` e `utente`, solo con l'accesso web). Il server genera una password
+provvisoria (4 gruppi di 4 caratteri tra minuscole e cifre non ambigue, es. `k7mq-x2pd-hn4r-w9tc`), la mostra una sola volta nella
+risposta (niente reindirizzamento, non finisce in nessun indirizzo né nel registro), revoca tutti i token dell'account e lo obbliga a
+sceglierne una nuova al primo accesso (`mustChangePassword`). La vecchia password dà `401 password_changed`. Rifiutati: non
+amministratore `403`, `csrf` mancante o sbagliato `400`, il proprio account `400` (si usa «Cambia password»), utente inesistente `404`.
+
 Il modo più semplice per creare un account resta il comando sul server (deriva il segreto da sé):
 `docker exec -it rdpm-sync dotnet rdpm-sync.dll crea-account mario`.
 

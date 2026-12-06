@@ -328,4 +328,13 @@ public class AccountPasswordTests
         Assert.Equal(before, after);
         Assert.Contains(wg.Peers, p => p.PublicKey == key);
     }
+
+    [Fact]
+    public void La_password_provvisoria_si_detta_facilmente()
+    {
+        var shape = new System.Text.RegularExpressions.Regex("^[a-hjkmnp-z2-9]{4}(-[a-hjkmnp-z2-9]{4}){3}$");
+        var all = Enumerable.Range(0, 200).Select(_ => TemporaryPassword.New()).ToList();
+        Assert.All(all, p => Assert.Matches(shape, p));
+        Assert.Equal(200, all.Distinct().Count());
+    }
 }

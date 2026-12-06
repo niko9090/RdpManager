@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -14,6 +15,20 @@ public sealed class ManualTime : TimeProvider
     public void Advance(TimeSpan span) => _now += span;
 }
 
+internal sealed class CaptureLoggerProvider(System.Collections.Concurrent.ConcurrentQueue<string> sink) : ILoggerProvider
+{
+    public ILogger CreateLogger(string categoryName) => new CaptureLogger(sink);
+    public void Dispose() { }
+
+    private sealed class CaptureLogger(System.Collections.Concurrent.ConcurrentQueue<string> sink) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            sink.Enqueue(formatter(state, exception) + (exception is null ? "" : " " + exception));
+    }
+}
+
 /// <summary>Server vero su una porta libera di 127.0.0.1, con database temporaneo e orologio manuale.</summary>
 public sealed class TestServer : IAsyncDisposable
 {
@@ -25,6 +40,8 @@ public sealed class TestServer : IAsyncDisposable
     public ManualTime Time { get; } = new();
     public HttpClient Http { get; }
     public SyncOptions Options { get; }
+    /// <summary>Tutti i messaggi di registro dell'applicazione (per provare che non ci finiscono segreti).</summary>
+    public System.Collections.Concurrent.ConcurrentQueue<string> Logs { get; } = new();
 
     public TestServer(Action<SyncOptions>? configure = null, string adminKey = AdminKey, IWireGuardPeers? wireGuard = null)
     {
@@ -36,7 +53,7 @@ public sealed class TestServer : IAsyncDisposable
             MaxDocumentBytes = 64 * 1024,
         };
         configure?.Invoke(Options);
-        _app = SyncApp.Build(Options, Time, "http://127.0.0.1:0", wireGuard);
+        _app = SyncApp.Build(Options, Time, "http://127.0.0.1:0", wireGuard, lb => lb.AddProvider(new CaptureLoggerProvider(Logs)));
         _app.Start();
         Http = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
     }

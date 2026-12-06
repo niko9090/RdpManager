@@ -207,4 +207,126 @@ public class VpnWebTests
         await b.SendAsync(req);
         Assert.Equal(HttpStatusCode.Redirect, (await Get(b, "/vpn", cookie)).StatusCode);
     }
+
+    // ---------- Reimposta password (amministratori) ----------
+
+    private static string CsrfOf(string html) => Regex.Match(html, "name=csrf value=\"([0-9A-F]+)\"").Groups[1].Value;
+
+    private static async Task<HttpResponseMessage> ResetAsync(HttpClient b, string cookie, string? csrf, string user)
+    {
+        var form = new Dictionary<string, string> { ["utente"] = user };
+        if (csrf is not null)
+            form["csrf"] = csrf;
+        var req = new HttpRequestMessage(HttpMethod.Post, "/vpn/account/reimposta") { Content = new FormUrlEncodedContent(form) };
+        req.Headers.Add("Cookie", cookie);
+        return await b.SendAsync(req);
+    }
+
+    [Fact]
+    public async Task Solo_un_amministratore_vede_e_usa_Reimposta()
+    {
+        await using var s = Server(new FakeWireGuard());
+        await s.CreateAccountAsync("mario", Pass);
+        await s.CreateAccountAsync("capo", Pass);
+        var b = Browser(s);
+        var cookie = await LoginCookieAsync(s, b, "mario");
+        var html = await (await Get(b, "/vpn", cookie)).Content.ReadAsStringAsync();
+        Assert.DoesNotContain("/vpn/account/reimposta", html);
+        Assert.DoesNotContain("<h2>Account", html);
+
+        var denied = await ResetAsync(b, cookie, CsrfOf(html), "capo");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await s.LoginRawAsync("capo", Pass)).StatusCode);
+
+        var adminHtml = await (await Get(b, "/vpn", await LoginCookieAsync(s, b, "capo"))).Content.ReadAsStringAsync();
+        Assert.Contains("<h2>Account", adminHtml);
+        Assert.Contains("/vpn/account/reimposta", adminHtml);
+        Assert.Contains("Reimpostare la password di mario?", adminHtml);
+    }
+
+    [Fact]
+    public async Task La_reimpostazione_mostra_la_provvisoria_una_volta_e_funziona()
+    {
+        await using var s = Server(new FakeWireGuard());
+        await s.CreateAccountAsync("mario", Pass);
+        await s.CreateAccountAsync("capo", Pass);
+        var oldToken = await s.LoginAsync("mario", Pass);
+        var b = Browser(s);
+        var cookie = await LoginCookieAsync(s, b, "capo");
+        var html = await (await Get(b, "/vpn", cookie)).Content.ReadAsStringAsync();
+
+        var r = await ResetAsync(b, cookie, CsrfOf(html), "mario");
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.Null(r.Headers.Location);
+        var page = await r.Content.ReadAsStringAsync();
+        var temp = Regex.Match(page, "[a-hjkmnp-z2-9]{4}(-[a-hjkmnp-z2-9]{4}){3}").Value;
+        Assert.NotEmpty(temp);
+        Assert.Contains("Comunicala a voce", page);
+        Assert.Contains("Non la vedrai più", page);
+
+        var login = await s.Http.PostAsJsonAsync("/v1/login", new { username = "mario", password = TestServer.Secret("mario", temp) });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        Assert.True((await login.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("mustChangePassword").GetBoolean());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await s.GetDocAsync(oldToken)).StatusCode);
+        Assert.DoesNotContain(s.Logs, l => l.Contains(temp));
+        Assert.Contains(s.Logs, l => l.Contains("Password reimpostata: utente mario da capo"));
+        // la vecchia password ora è «cambiata»
+        Assert.Equal(HttpStatusCode.Unauthorized, (await s.LoginRawAsync("mario", Pass)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Il_proprio_account_non_si_reimposta_dal_web()
+    {
+        await using var s = Server(new FakeWireGuard());
+        await s.CreateAccountAsync("capo", Pass);
+        var b = Browser(s);
+        var cookie = await LoginCookieAsync(s, b, "capo");
+        var html = await (await Get(b, "/vpn", cookie)).Content.ReadAsStringAsync();
+        var r = await ResetAsync(b, cookie, CsrfOf(html), "capo");
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Contains("Cambia password", await r.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, (await s.LoginRawAsync("capo", Pass)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Utente_inesistente_non_si_reimposta()
+    {
+        await using var s = Server(new FakeWireGuard());
+        await s.CreateAccountAsync("capo", Pass);
+        var b = Browser(s);
+        var cookie = await LoginCookieAsync(s, b, "capo");
+        var html = await (await Get(b, "/vpn", cookie)).Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.NotFound, (await ResetAsync(b, cookie, CsrfOf(html), "nessuno")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Senza_csrf_non_si_reimposta()
+    {
+        await using var s = Server(new FakeWireGuard());
+        await s.CreateAccountAsync("mario", Pass);
+        await s.CreateAccountAsync("capo", Pass);
+        var b = Browser(s);
+        var cookie = await LoginCookieAsync(s, b, "capo");
+        Assert.Equal(HttpStatusCode.BadRequest, (await ResetAsync(b, cookie, null, "mario")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ResetAsync(b, cookie, "ABCD", "mario")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await s.LoginRawAsync("mario", Pass)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Il_login_web_con_la_password_vecchia_dice_che_e_cambiata()
+    {
+        await using var s = Server(new FakeWireGuard());
+        await s.CreateAccountAsync("mario", Pass);
+        await s.CreateAccountAsync("capo", Pass);
+        var b = Browser(s);
+        var cookie = await LoginCookieAsync(s, b, "capo");
+        var html = await (await Get(b, "/vpn", cookie)).Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, (await ResetAsync(b, cookie, CsrfOf(html), "mario")).StatusCode);
+
+        var r = await b.PostAsync("/vpn/accesso", new FormUrlEncodedContent(
+            new Dictionary<string, string> { ["utente"] = "mario", ["password"] = Pass }));
+        Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
+        Assert.Contains("La password dell&#39;account &#232; cambiata: accedi con quella nuova", await r.Content.ReadAsStringAsync());
+        Assert.False(r.Headers.Contains("Set-Cookie"));
+    }
 }

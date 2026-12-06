@@ -17,7 +17,7 @@ public static class SyncApp
     private const int MinSecretLength = 16, MaxSecretLength = 256;
 
     public static WebApplication Build(SyncOptions options, TimeProvider? time = null, string? url = null,
-        IWireGuardPeers? wireGuard = null)
+        IWireGuardPeers? wireGuard = null, Action<ILoggingBuilder>? configureLogging = null)
     {
         time ??= TimeProvider.System;
         var builder = WebApplication.CreateBuilder();
@@ -29,6 +29,7 @@ public static class SyncApp
         });
         // Log senza dati sensibili: niente log delle richieste (contengono l'intestazione Authorization nei dettagli).
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        configureLogging?.Invoke(builder.Logging);
 
         var store = new Store(options.DatabasePath, time);
         var byIpUser = new FailureLimiter(time, options.MaxFailuresPerIpUser, options.FailureWindow);
@@ -188,7 +189,7 @@ public static class SyncApp
                 mustChangePassword = account.MustChangePassword, generation = account.Generation });
         });
 
-        new VpnWeb(options, store, vpn, time).Map(app, CheckCredentials);
+        new VpnWeb(options, store, vpn, time, log, Ip).Map(app, CheckCredentials);
 
         TokenInfo? Authenticate(HttpContext ctx)
         {
