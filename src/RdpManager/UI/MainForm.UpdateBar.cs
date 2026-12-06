@@ -167,7 +167,7 @@ public sealed partial class MainForm
     }
 
     /// <summary>Per le prove: il testo dell'avviso in basso.</summary>
-    internal string NoticeText => _notice.Text;
+    internal string NoticeText => _notice.Text ?? "";
 
     /// <summary>Per le prove: risposta alla conferma di «Aggiorna ora» con sessioni aperte (null = la chiede la striscia).</summary>
     internal Func<string, bool>? ConfirmOverride { get; set; }
