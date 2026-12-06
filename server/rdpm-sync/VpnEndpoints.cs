@@ -6,6 +6,8 @@ public sealed record VpnDeviceRequest(string? Name, string? PublicKey);
 
 public sealed record VpnRenameRequest(string? Name);
 
+public sealed record VpnMoveRequest(string? FromUsername, string? FromSecret);
+
 public sealed record VpnDeviceView(long Id, string Name, string Address, string Owner, bool FromHandshake, DateTimeOffset? LastContact,
     DateTimeOffset CreatedUtc, string DeviceId = "");
 
@@ -77,7 +79,8 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
         finally { _gate.Release(); }
     }
 
-    public void Map(WebApplication app, Func<HttpContext, TokenInfo?> authenticate, Func<HttpContext, IResult> unauthorized)
+    public void Map(WebApplication app, Func<HttpContext, TokenInfo?> authenticate, Func<HttpContext, IResult> unauthorized,
+        Func<HttpContext, string, string, (Account? Account, IResult? Error)> checkCredentials)
     {
         IResult? Gate(HttpContext ctx, out TokenInfo t)
         {
@@ -250,6 +253,45 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 }
                 log.LogInformation("VPN: rinominato {User}/{Vecchio} → {Nuovo}", t.Username, d.Name, newName);
                 return Results.Json(new { name = newName, address = d.Address + "/32" });
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        });
+
+        // Sposta un PC da un altro account (di cui si danno le credenziali) a quello di chi chiama: chiave e indirizzo
+        // restano, quindi il tunnel WireGuard non cambia. Serve al cambio utente di marshmelloVPN.
+        app.MapPost("/v1/vpn/devices/{name}/sposta", async (HttpContext ctx, string name, VpnMoveRequest? body) =>
+        {
+            if (Gate(ctx, out var t) is { } denied)
+                return denied;
+            if (body?.FromUsername is not { Length: > 0 } fromUser || body.FromSecret is not { Length: >= 16 and <= 256 } fromSecret)
+                return SyncApp.Err(400, "invalid_request", "Servono fromUsername e fromSecret (segreto derivato dal cliente).");
+            if (ClientKeys.NormalizeUser(fromUser) == ClientKeys.NormalizeUser(t.Username))
+                return SyncApp.Err(400, "same_account", "Il PC è già in questo account.");
+            var (from, error) = checkCredentials(ctx, fromUser, fromSecret);
+            if (error is not null)
+                return error;
+
+            await _gate.WaitAsync();
+            try
+            {
+                if (store.FindDevice(from!.Id, name) is not { } d)
+                    return SyncApp.Err(404, "not_found", "Nessun PC con questo nome nell'altro account.");
+                if (store.FindDevice(t.AccountId, d.Name) is not null)
+                    return SyncApp.Err(409, "name_taken", "C'è già un PC con questo nome nel tuo account.");
+                if (!store.MoveDevice(d.Id, t.AccountId))
+                    return SyncApp.Err(409, "name_taken", "C'è già un PC con questo nome nel tuo account.");
+                // L'etichetta «# PC: …» in wg0.conf porta l'id dell'account: si riallinea (chiave e indirizzo non cambiano).
+                try { await wg!.ApplyAsync(Desired()); }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                {
+                    log.LogError(ex, "VPN: {Name} spostato nel database ma non in wg0.conf", d.Name);
+                }
+                log.LogInformation("Dispositivo spostato: {Name} da {From} a {To} da {Ip}", d.Name, from.Username, t.Username,
+                    SyncApp.ClientIp(ctx.Connection.RemoteIpAddress, ctx.Request.Headers["X-Forwarded-For"].ToString()));
+                return Results.Json(new { name = d.Name, address = d.Address + "/32" });
             }
             finally
             {
