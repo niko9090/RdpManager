@@ -165,6 +165,13 @@ public sealed class AppSettings
     /// </summary>
     public Dictionary<string, string>? TouchGestures { get; set; }
 
+    /// <summary>
+    /// Versione di RdpManager all'ultimo avvio su questo PC (dalla 1.23.0, «1.23.0»): se all'avvio è più vecchia di quella
+    /// in uso, l'app è appena stata aggiornata e lo dice la striscia verde (<see cref="LaunchedVersion"/>). Assente nei file
+    /// di prima. Vale per questo PC, non si esporta.
+    /// </summary>
+    public string? LastLaunchedVersion { get; set; }
+
     /// <summary>La mappa dei gesti a più dita (predefiniti se non è mai stata cambiata).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public TouchGestureMap GestureMap
@@ -194,6 +201,7 @@ public sealed class AppSettings
         copy.LockPin = null; // il PIN non esce mai dal PC
         copy.TouchMode = TouchMode.Auto; // dipende dallo schermo di questo PC
         copy.TouchGestures = null;
+        copy.LastLaunchedVersion = null; // vale per questo PC
         copy.FullScreenBar = Bar.Clone();
         return copy;
     }

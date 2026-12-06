@@ -280,7 +280,9 @@ public sealed class TouchUiTests : IDisposable
     public void EveryFormClassInTheAppIsTouchAware_ExceptTheFullScreenOnes()
     {
         // Un dialogo nuovo che parte da Form e non da TouchForm resterebbe senza adattamento al tocco: lo segnala questa prova.
-        string[] fullScreenOrHosts = ["MainForm", "OverviewForm", "LockForm"];
+        // UpdateRunnerWindow: prende il posto e la misura esatti della finestra principale appena chiusa (niente scala né
+        // adattamento all'area di lavoro) e non ha nulla da toccare.
+        string[] fullScreenOrHosts = ["MainForm", "OverviewForm", "LockForm", "UpdateRunnerWindow"];
         var offenders = typeof(MainForm).Assembly.GetTypes()
             .Where(t => typeof(Form).IsAssignableFrom(t) && t != typeof(TouchForm) && !typeof(TouchForm).IsAssignableFrom(t))
             .Where(t => !fullScreenOrHosts.Contains(t.Name) && !t.IsNested)

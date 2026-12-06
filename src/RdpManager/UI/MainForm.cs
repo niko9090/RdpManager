@@ -589,6 +589,7 @@ public sealed partial class MainForm : Form
         {
             // Le password si decifrano solo se non c'è il blocco con PIN; altrimenti dopo lo sblocco.
             _doc = _store.Load(decryptPasswords: false);
+            _dataFromBefore = File.Exists(_store.FilePath); // per «appena aggiornata?» (MainForm.UpdateBar)
             if (_doc.Settings.LockEnabled)
                 _locked = true;
             else

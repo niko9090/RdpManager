@@ -17,6 +17,15 @@ public sealed partial class MainForm
     /// <summary>Riaperta dal programma di aggiornamento dopo un aggiornamento riuscito (argomento «--aggiornato»).</summary>
     internal bool JustUpdated { get; set; }
 
+    /// <summary>
+    /// Vero nell'app vera (Program): all'apertura si confronta la versione in uso con quella dell'ultimo avvio salvata nelle
+    /// impostazioni, e se era più vecchia compare «Fatto!» anche senza «--aggiornato». Le prove lo accendono solo quando serve.
+    /// </summary>
+    internal bool TrackLaunchedVersion { get; set; }
+
+    /// <summary>Il file dei dati c'era già ed è stato letto (scritto da un avvio precedente).</summary>
+    private bool _dataFromBefore;
+
     /// <summary>Per le prove: il titolo dell'ultimo fumetto dell'aggiornamento nell'area di notifica.</summary>
     internal string? LastBalloonTitle { get; private set; }
 
@@ -62,11 +71,40 @@ public sealed partial class MainForm
 
     private void ShowJustUpdated()
     {
-        if (!JustUpdated)
-            return;
+        bool updated = NoteLaunchedVersion() | JustUpdated; // tutte e due: la versione si salva comunque, la striscia è una sola
         JustUpdated = false;
+        if (!updated)
+            return;
         AppLog.Default?.Info($"Riaperto dal programma di aggiornamento: RdpManager {AppInfo.VersionText}");
         _updateBar.ShowDone(AppInfo.Version);
+    }
+
+    /// <summary>
+    /// Confronta la versione in uso con quella dell'ultimo avvio e salva quella in uso (solo nel file che c'era già: una
+    /// installazione nuova non crea il file per questo, la versione si salva con il primo salvataggio). Vero se era più vecchia.
+    /// </summary>
+    private bool NoteLaunchedVersion()
+    {
+        if (!TrackLaunchedVersion)
+            return false;
+        var settings = _doc.Settings;
+        bool updated = LaunchedVersion.WasJustUpdated(settings.LastLaunchedVersion, _dataFromBefore, AppInfo.Version);
+        var current = LaunchedVersion.Format(AppInfo.Version);
+        if (settings.LastLaunchedVersion == current)
+            return updated;
+        settings.LastLaunchedVersion = current;
+        if (_dataFromBefore)
+        {
+            try
+            {
+                _store.Save(_doc);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                AppLog.Default?.Warning("Versione dell'ultimo avvio non salvata: " + ex.Message);
+            }
+        }
+        return updated;
     }
 
     /// <summary>

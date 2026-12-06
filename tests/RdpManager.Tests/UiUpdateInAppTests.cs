@@ -541,6 +541,71 @@ public sealed class UiUpdateInAppTests : IDisposable
     }
 
     [Fact]
+    public void MainWindow_AnUpdateByAnOlderUpdater_IsRecognizedFromTheLastLaunchedVersion_Once()
+    {
+        // 1.22.x → 1.23.0: il programma di aggiornamento della 1.22 non passa --aggiornato. La versione dell'ultimo
+        // avvio salvata nelle impostazioni basta: «Fatto!» una volta sola, poi la versione salvata è quella in uso.
+        OnSta(() =>
+        {
+            var store = new ConnectionStore(Path.Combine(_dir, "connections.json"));
+            var doc = new ConnectionsDocument { Connections = [Unreachable("Uno")] };
+            doc.Settings.LastLaunchedVersion = "1.0.0";
+            store.Save(doc);
+            int done = 0;
+            using (var form = new MainForm(store) { StartPosition = FormStartPosition.Manual, TrackLaunchedVersion = true, JustUpdated = true })
+            {
+                form.UpdateStrip.MessageChanged += (_, _) => { if (form.UpdateStrip.State == UpdateBarState.Done) done++; };
+                form.Show();
+                Assert.True(PumpUntil(() => form.UpdateStrip.State == UpdateBarState.Done, 3000));
+                Pump(200);
+                Assert.Equal(1, done); // anche con --aggiornato arrivato insieme: una striscia sola
+                Assert.Equal(UpdateTexts.JustUpdated(AppInfo.Version), form.UpdateStrip.Message);
+                form.ExitApp();
+                Pump(200);
+            }
+            Assert.Equal(LaunchedVersion.Format(AppInfo.Version), new ConnectionStore(store.FilePath).Load().Settings.LastLaunchedVersion);
+
+            // Avvio dopo: stessa versione, niente striscia.
+            using (var again = new MainForm(new ConnectionStore(store.FilePath)) { StartPosition = FormStartPosition.Manual, TrackLaunchedVersion = true })
+            {
+                again.Show();
+                Pump(400);
+                Assert.Equal(UpdateBarState.Hidden, again.UpdateStrip.State);
+                again.ExitApp();
+                Pump(200);
+            }
+        });
+    }
+
+    [Fact]
+    public void MainWindow_DataFromBeforeTheLastLaunchedVersion_MeansUpdated_ANewInstallSaysNothing()
+    {
+        OnSta(() =>
+        {
+            // Dati scritti da una versione di prima (senza la versione dell'ultimo avvio): era una versione più vecchia.
+            using (var form = new MainForm(StoreWith(Unreachable("Uno"))) { StartPosition = FormStartPosition.Manual, TrackLaunchedVersion = true })
+            {
+                form.Show();
+                Assert.True(PumpUntil(() => form.UpdateStrip.State == UpdateBarState.Done, 3000));
+                form.ExitApp();
+                Pump(200);
+            }
+
+            // Installazione nuova: nessun file dei dati, nessuna striscia (e nessun file creato solo per la versione).
+            var fresh = Path.Combine(_dir, "nuovo", "connections.json");
+            using (var form = new MainForm(new ConnectionStore(fresh)) { StartPosition = FormStartPosition.Manual, TrackLaunchedVersion = true })
+            {
+                form.Show();
+                Pump(400);
+                Assert.Equal(UpdateBarState.Hidden, form.UpdateStrip.State);
+                Assert.Equal(LaunchedVersion.Format(AppInfo.Version), form.Document.Settings.LastLaunchedVersion);
+                form.ExitApp();
+                Pump(200);
+            }
+        });
+    }
+
+    [Fact]
     public void MainWindow_AFailedUpdate_IsInTheRedStrip_NotInAMessageBox()
     {
         OnSta(() =>

@@ -160,3 +160,32 @@ public static class UpdateTexts
     /// <summary>Pagina della release di una versione (le novità).</summary>
     public static string ReleasePage(Version version) => $"{AppInfo.ReleasesUrl}/tag/v{version.ToString(3)}";
 }
+
+/// <summary>
+/// «Appena aggiornata?» dalla versione dell'ultimo avvio salvata nelle impostazioni
+/// (<see cref="AppSettings.LastLaunchedVersion"/>). Serve quando non arriva <see cref="UpdateJob.SucceededArgument"/>:
+/// aggiornamento fatto dal programma di aggiornamento di una versione che non lo passa (per esempio 1.22.x → 1.23.0)
+/// o con l'installer lanciato a mano.
+/// </summary>
+public static class LaunchedVersion
+{
+    /// <param name="stored">Versione salvata all'ultimo avvio (null o vuota nei dati di prima della 1.23.0).</param>
+    /// <param name="dataFromBefore">Il file dei dati c'era già e si è letto: l'ha scritto un avvio precedente.</param>
+    /// <param name="running">Versione in uso.</param>
+    /// <returns>
+    /// Vero se la versione salvata è più vecchia di quella in uso; senza versione salvata, vero se i dati c'erano già
+    /// (scritti da una versione di prima, che la versione non la salvava). Installazione nuova, stessa versione, versione
+    /// più nuova (tornati indietro) o testo che non è una versione: falso.
+    /// </returns>
+    public static bool WasJustUpdated(string? stored, bool dataFromBefore, Version running)
+    {
+        if (string.IsNullOrWhiteSpace(stored))
+            return dataFromBefore;
+        return Version.TryParse(stored.Trim(), out var last) && Three(last) < Three(running);
+    }
+
+    /// <summary>Come si salva: tre numeri («1.23.0»).</summary>
+    public static string Format(Version version) => Three(version).ToString(3);
+
+    private static Version Three(Version v) => new(v.Major, v.Minor, Math.Max(0, v.Build));
+}

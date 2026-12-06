@@ -72,6 +72,9 @@ internal static class Program
         form.UpdateFailureMessage = UpdateJob.FailureMessage(args);
         // «--aggiornato»: riaperta dal programma di aggiornamento dopo un aggiornamento riuscito (striscia verde «Fatto!»).
         form.JustUpdated = UpdateJob.IsJustUpdated(args);
+        // Anche senza «--aggiornato» (programma di aggiornamento di una versione di prima, o installer lanciato a mano):
+        // se l'ultimo avvio era di una versione più vecchia, «Fatto!» una volta.
+        form.TrackLaunchedVersion = true;
         // «RdpManager.exe file.rdpmconfig» (anche col doppio clic): il file di configurazione si importa appena si apre la finestra.
         if (RdpmConfigFile.FindArgument(args) is { } configFile)
             form.PendingConfigFile = configFile;

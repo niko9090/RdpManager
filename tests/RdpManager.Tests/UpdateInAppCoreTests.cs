@@ -233,4 +233,52 @@ public sealed class UpdateInAppCoreTests : IDisposable
         Assert.True(r.Width >= UpdateWindowPlacement.MinimumSize.Width && r.Height >= UpdateWindowPlacement.MinimumSize.Height);
         Assert.True(Primary.Contains(r));
     }
+
+    // «Ultima versione avviata»: la striscia «Fatto!» anche dopo un aggiornamento fatto da un programma di aggiornamento
+    // più vecchio (che non passa --aggiornato, per esempio 1.22.x → 1.23.0) o con l'installer lanciato a mano.
+
+    [Theory]
+    [InlineData("1.22.1", "1.23.0", true)]   // aggiornata
+    [InlineData("1.23.0", "1.23.0", false)]  // stessa versione: avvio normale
+    [InlineData("1.23.1", "1.23.0", false)]  // tornata indietro: niente «aggiornato»
+    [InlineData("1.9.9", "1.10.0", true)]    // confronto fra versioni, non fra testi
+    [InlineData("1.23.0.0", "1.23.0", false)] // la quarta cifra non conta
+    [InlineData("non-è-una-versione", "1.23.0", false)]
+    public void LaunchedVersion_WithAStoredVersion_IsJustUpdatedOnlyIfItWasOlder(string stored, string running, bool expected)
+    {
+        Assert.Equal(expected, LaunchedVersion.WasJustUpdated(stored, dataFromBefore: true, Version.Parse(running)));
+        Assert.Equal(expected, LaunchedVersion.WasJustUpdated(stored, dataFromBefore: false, Version.Parse(running)));
+    }
+
+    [Fact]
+    public void LaunchedVersion_WithoutAStoredVersion_DataWrittenByAnOlderVersionMeansUpdated_ANewInstallDoesNot()
+    {
+        // I dati di prima della 1.23.0 non hanno la versione: se il file c'era, l'ha scritto una versione più vecchia.
+        Assert.True(LaunchedVersion.WasJustUpdated(null, dataFromBefore: true, new Version(1, 23, 0)));
+        Assert.True(LaunchedVersion.WasJustUpdated("  ", dataFromBefore: true, new Version(1, 23, 0)));
+        // Installazione nuova (nessun file dei dati): niente striscia.
+        Assert.False(LaunchedVersion.WasJustUpdated(null, dataFromBefore: false, new Version(1, 23, 0)));
+    }
+
+    [Fact]
+    public void LaunchedVersion_IsWrittenWithThreeNumbers()
+    {
+        Assert.Equal("1.23.0", LaunchedVersion.Format(new Version(1, 23, 0, 0)));
+        Assert.Equal("2.0.1", LaunchedVersion.Format(new Version(2, 0, 1)));
+    }
+
+    [Fact]
+    public void LaunchedVersion_IsSavedWithTheSettings_ButNotExported()
+    {
+        var store = new ConnectionStore(Path.Combine(_dir, "connections.json"));
+        var doc = new ConnectionsDocument();
+        doc.Settings.LastLaunchedVersion = "1.23.0";
+        store.Save(doc);
+        Assert.Equal("1.23.0", store.Load().Settings.LastLaunchedVersion);
+        // Vale per questo PC: non va negli .rdpm, e importando le impostazioni da un altro PC non cambia.
+        Assert.Null(doc.Settings.ForExport().LastLaunchedVersion);
+        var other = new AppSettings { LastLaunchedVersion = "9.9.9" };
+        doc.Settings.ApplyPortable(other);
+        Assert.Equal("1.23.0", doc.Settings.LastLaunchedVersion);
+    }
 }
