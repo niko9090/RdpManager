@@ -163,7 +163,7 @@ public sealed class MultiScreenTests : IDisposable
         });
     }
 
-    [Fact]
+    [RealScreenFact] // la finestra non può essere più grande dello schermo vero
     public void ScreensSection_IsTheFirstCardOnTheRight_AndVisibleWithoutScrolling()
     {
         OnSta(() =>

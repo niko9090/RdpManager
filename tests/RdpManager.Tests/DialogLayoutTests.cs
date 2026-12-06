@@ -237,7 +237,7 @@ public sealed class DialogLayoutTests
 
     // Un'area per prova: tutte insieme superavano i 55 s del limite di StaTestRunner sui PC carichi, il limite
     // chiudeva il ciclo messaggi e scartava le finestre (ObjectDisposedException su Show) a metà giro.
-    [Theory]
+    [RealScreenTheory] // aree ricavate dallo schermo vero
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
