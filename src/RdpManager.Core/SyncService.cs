@@ -33,7 +33,7 @@ public sealed class SyncState
     /// <summary>Generazione dell'account vista dal server all'ultimo accesso/sincronizzazione (null = server o file vecchi).</summary>
     public long? Generation { get; set; }
 
-    /// <summary>Il server ha chiesto di cambiare la password (provvisoria) all'ultimo accesso.</summary>
+    /// <summary>Il server ha chiesto di cambiare la password (provvisoria) all'ultimo accesso; lo azzera il cambio password.</summary>
     public bool MustChangePassword { get; set; }
 
     /// <summary>
@@ -41,6 +41,13 @@ public sealed class SyncState
     /// reimpostata). Niente più accessi automatici finché l'utente non rifà l'accesso (lo azzera <c>SignInAsync</c>).
     /// </summary>
     public bool PasswordChanged { get; set; }
+
+    /// <summary>
+    /// Il server ha risposto <c>invalid_credentials</c> a un accesso automatico con la password salvata (per esempio cambiata
+    /// due volte da un altro PC). Ogni tentativo sbagliato conta nei limiti del server per l'utente: come per
+    /// <see cref="PasswordChanged"/>, niente più accessi automatici finché l'utente non rifà l'accesso.
+    /// </summary>
+    public bool CredentialsRejected { get; set; }
 
     public bool SignedIn => Username.Length > 0 && !string.IsNullOrEmpty(ProtectedPassword);
 
@@ -89,6 +96,10 @@ public interface ISyncDocumentAccess
     bool Apply(Func<ConnectionsDocument, bool> change);
 }
 
+/// <summary>Esito dell'accesso.</summary>
+/// <param name="MustChangePassword">Il server chiede di scegliere una password nuova (accesso con la provvisoria).</param>
+public sealed record SignInResult(bool MustChangePassword);
+
 public enum SyncStatus { NotSignedIn, UpToDate, Synced, Offline, AuthFailed, Unreadable, Error }
 
 /// <param name="LocalChanged">L'elenco di questo PC è stato modificato dalla sincronizzazione (da salvare e ridisegnare).</param>
@@ -109,8 +120,16 @@ public sealed class SyncService : IDisposable
     /// <summary>Testo quando la password salvata è quella di prima (cambiata da un altro PC o reimpostata).</summary>
     internal const string PasswordChangedMessage = "La password dell'account è cambiata: esci e accedi con quella nuova";
 
-    private static SyncServerException PasswordChangedError() =>
-        new(HttpStatusCode.Unauthorized, "password_changed", PasswordChangedMessage);
+    /// <summary>Testo quando il server rifiuta la password salvata (né l'attuale né quella di prima).</summary>
+    internal const string CredentialsRejectedMessage = "Utente o password dell'account non più validi: esci e accedi di nuovo.";
+
+    internal const string WrongCurrentPasswordMessage = "La password attuale non è giusta";
+
+    private const string ChangeConflictMessage =
+        "Le connessioni cambiano di continuo su un altro PC: riprova tra poco. La password non è cambiata.";
+
+    /// <summary>Nuovi tentativi del cambio password quando un altro PC salva il documento nel frattempo.</summary>
+    private const int ChangePasswordRetries = 3;
 
     private static readonly IReadOnlyDictionary<string, string> NoBase = new Dictionary<string, string>();
 
@@ -129,7 +148,8 @@ public sealed class SyncService : IDisposable
 
     public SyncState State { get; private set; }
 
-    /// <summary>Per le prove: eseguito dopo aver letto il server e prima di scrivere (simula un altro PC che salva nel frattempo).</summary>
+    /// <summary>Per le prove: eseguito dopo aver letto il server e prima di scrivere, documento o cambio password (simula un altro
+    /// PC che salva nel frattempo).</summary>
     internal Func<Task>? BeforePutForTests { get; set; }
 
     /// <param name="iterations">Costo delle derivazioni (PBKDF2): solo le prove lo abbassano.</param>
@@ -178,8 +198,8 @@ public sealed class SyncService : IDisposable
     {
         if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
             throw new InvalidOperationException("Per la VPN serve prima l'accesso all'account.");
-        if (State.PasswordChanged)
-            throw PasswordChangedError(); // il token è revocato e la password salvata non vale più: niente rete
+        if (SavedPasswordRefused() is { } refused)
+            throw refused; // il token è revocato e la password salvata non vale più: niente rete
         await EnterAsync(ct);
         try
         {
@@ -359,15 +379,16 @@ public sealed class SyncService : IDisposable
     /// <summary>
     /// Esegue una chiamata col token salvato; se è scaduto rifà il login e riprova una volta. Con
     /// <paramref name="holdGate"/> falso il blocco della sincronizzazione si tiene solo per leggere o rinnovare il token:
-    /// un file grande non ferma la sincronizzazione del documento. Dopo un <c>password_changed</c> lancia subito
-    /// <see cref="SyncServerException"/> (codice <c>password_changed</c>) senza chiamare il server.
+    /// un file grande non ferma la sincronizzazione del documento. Se la password salvata non vale più (<c>password_changed</c>
+    /// o <c>invalid_credentials</c> a un accesso automatico) lancia subito <see cref="SyncServerException"/> con quel codice
+    /// senza chiamare il server.
     /// </summary>
     private async Task<T> WithTokenAsync<T>(Func<string, string, Task<T>> call, CancellationToken ct, bool holdGate = true)
     {
         if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
             throw new InvalidOperationException("Serve prima l'accesso all'account.");
-        if (State.PasswordChanged)
-            throw PasswordChangedError();
+        if (SavedPasswordRefused() is { } refused)
+            throw refused;
 
         async Task<(string Url, string Token)> Credentials(bool renew)
         {
@@ -428,15 +449,17 @@ public sealed class SyncService : IDisposable
     }
 
     /// <summary>Accesso: verifica utente e password sul server e ricorda il collegamento (password e token con DPAPI).</summary>
+    /// <returns>Se il server chiede di scegliere una password nuova (accesso con la provvisoria): anche in
+    /// <see cref="SyncState.MustChangePassword"/>.</returns>
     /// <exception cref="SyncServerException">Credenziali rifiutate o troppi tentativi.</exception>
     /// <exception cref="SyncUnreachableException">Server non raggiungibile.</exception>
-    public async Task SignInAsync(string url, string username, string password, CancellationToken ct = default)
+    public async Task<SignInResult> SignInAsync(string url, string username, string password, CancellationToken ct = default)
     {
         ValidateCredentials(username, password);
         url = SyncHttp.NormalizeUrl(url);
         username = username.Trim();
         var (auth, key) = await Task.Run(() => SyncCrypto.Derive(username, password, _iterations), ct);
-        var token = (await Http(url).LoginAsync(username, auth, Device, ct)).Token;
+        var login = await Http(url).LoginAsync(username, auth, Device, ct);
 
         await EnterAsync(ct);
         try
@@ -454,8 +477,10 @@ public sealed class SyncService : IDisposable
             State.ServerUrl = url;
             State.Username = username;
             State.ProtectedPassword = PasswordProtector.Protect(password);
-            State.ProtectedToken = PasswordProtector.Protect(token);
+            State.ProtectedToken = PasswordProtector.Protect(login.Token);
             State.PasswordChanged = false;
+            State.CredentialsRejected = false;
+            State.MustChangePassword = login.MustChangePassword;
             State.Save(_statePath);
             _auth = auth;
             _key = key;
@@ -464,6 +489,153 @@ public sealed class SyncService : IDisposable
         finally
         {
             _gate.Release();
+        }
+        return new SignInResult(login.MustChangePassword);
+    }
+
+    /// <summary>
+    /// Cambia la password dell'account (chi la ricorda, o al primo accesso con la provvisoria). Sincronizza, poi manda al
+    /// server in un'unica richiesta la password nuova e l'elenco unito già cifrato con lei (chiave del documento e password
+    /// delle connessioni), con l'ETag appena letto: se nel frattempo un altro PC ha salvato (<c>conflict</c>, sul server non è
+    /// cambiato niente) si risincronizza e si riprova, al massimo <see cref="ChangePasswordRetries"/> volte. Il token di questo
+    /// PC resta valido; gli altri PC dovranno rifare l'accesso con la password nuova.
+    /// </summary>
+    /// <exception cref="ArgumentException">Password attuale diversa da quella salvata (<see cref="WrongCurrentPasswordMessage"/>)
+    /// o password nuova vuota: nessuna chiamata al server.</exception>
+    /// <exception cref="InvalidOperationException">Senza account, o sincronizzazione non riuscita (per esempio documento del
+    /// server illeggibile): la password non è cambiata.</exception>
+    /// <exception cref="SyncServerException">Dal server: <c>same_password</c>, <c>conflict</c> (dopo tutti i tentativi),
+    /// <c>password_changed</c> o <c>invalid_credentials</c> (password salvata non più valida), troppi tentativi...</exception>
+    /// <exception cref="SyncUnreachableException">Server non raggiungibile.</exception>
+    public async Task ChangePasswordAsync(ISyncDocumentAccess access, string currentPassword, string newPassword,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(access);
+        ArgumentNullException.ThrowIfNull(currentPassword);
+        if (string.IsNullOrEmpty(newPassword))
+            throw new ArgumentException("Indica la password nuova.");
+        await EnterAsync(ct);
+        try
+        {
+            var st = State;
+            if (!st.SignedIn)
+                throw new InvalidOperationException("Serve prima l'accesso all'account.");
+            if (SavedPasswordRefused() is { } refused)
+                throw refused; // la password salvata non vale più: prima si rifà l'accesso
+            if (!PasswordProtector.TryUnprotect(st.ProtectedPassword, out var saved) || saved is null)
+                throw new InvalidOperationException("La password dell'account non è più leggibile su questo PC: esci e accedi di nuovo.");
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(currentPassword), Encoding.UTF8.GetBytes(saved)))
+                throw new ArgumentException(WrongCurrentPasswordMessage);
+
+            var user = st.Username;
+            var http = Http(st.ServerUrl);
+            var (currentAuth, _) = await Task.Run(() => Keys(user, saved), ct);
+            var (newAuth, newKey) = await Task.Run(() => SyncCrypto.Derive(user, newPassword, _iterations), ct);
+            bool adopted = false;
+            try
+            {
+                // Prima della richiesta: dopo il sì del server non deve poter fallire niente prima di ricordare la password.
+                var protectedNew = PasswordProtector.Protect(newPassword);
+                PasswordChanged changed;
+                Dictionary<string, string> uploaded;
+                for (int attempt = 0; ; attempt++)
+                {
+                    // Prima si unisce col server (niente cancellazioni, regole di RunAsync). Un documento illeggibile o di una
+                    // versione più recente ferma tutto: rifarlo con l'elenco di qui perderebbe ciò che c'è dentro.
+                    var outcome = await RunAsync(access, ct);
+                    if (!outcome.Ok)
+                        throw new InvalidOperationException(outcome.Message);
+                    // L'elenco vivo: quello unito più ciò che l'utente ha cambiato nel frattempo (andrebbe comunque al server).
+                    var list = access.Snapshot();
+                    uploaded = new SyncFingerprints(st.HashKey()).Of(list);
+                    var blob = await Task.Run(() =>
+                        SyncCrypto.Seal(newKey, user, Encoding.UTF8.GetBytes(RdpmFile.Export(list, newPassword, _iterations))), ct);
+                    if (BeforePutForTests is { } hook)
+                    {
+                        BeforePutForTests = null;
+                        await hook();
+                    }
+                    try
+                    {
+                        changed = await ChangeOnServerAsync(http, saved, currentAuth, newAuth, blob, st.Etag, ct);
+                        break;
+                    }
+                    catch (SyncServerException ex) when (ex.Code == "conflict")
+                    {
+                        // Un altro PC ha salvato dopo la sincronizzazione: sul server non è cambiato niente. Si rilegge,
+                        // si unisce e si riprova.
+                        if (attempt >= ChangePasswordRetries)
+                            throw new SyncServerException(ex.Status, "conflict", ChangeConflictMessage);
+                    }
+                }
+
+                // Il server ha la password nuova e il documento appena mandato. Tutto in un colpo: password, ETag, base
+                // (l'elenco mandato), generazione. Se il programma si chiudesse prima del salvataggio, al riavvio ci sarebbe la
+                // password di prima: il documento (generazione attuale, password nuova) non si legge e non si tocca
+                // («non leggibile»), oppure l'accesso dice «cambiata». Niente si perde; si rifà l'accesso con la nuova.
+                st.ProtectedPassword = protectedNew;
+                st.Etag = changed.Etag;
+                st.Base = uploaded;
+                st.Generation = changed.Generation;
+                st.MustChangePassword = false;
+                st.PasswordChanged = false;
+                st.CredentialsRejected = false;
+                st.LastSyncUtc = DateTime.UtcNow;
+                _auth = newAuth;
+                _key = newKey;
+                _keyFor = SyncCrypto.NormalizeUser(user) + "\0" + newPassword;
+                adopted = true;
+                try
+                {
+                    st.Save(_statePath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // In memoria è giusto e la prossima sincronizzazione risalva (o dice che non riesce a scrivere). Dire
+                    // «cambio non riuscito» farebbe credere che la password sia ancora quella di prima.
+                }
+            }
+            finally
+            {
+                if (!adopted)
+                    CryptographicOperations.ZeroMemory(newKey);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// La richiesta di cambio password col token salvato; se è scaduto rifà l'accesso con la password salvata e riprova una
+    /// volta. Se il server dice che la password salvata non vale più lo ricorda (niente accessi automatici).
+    /// </summary>
+    private async Task<PasswordChanged> ChangeOnServerAsync(SyncHttp http, string password, string currentAuth, string newAuth,
+        byte[] blob, string? etag, CancellationToken ct)
+    {
+        async Task<PasswordChanged> Send(string token)
+        {
+            try
+            {
+                return await http.ChangePasswordAsync(token, currentAuth, newAuth, blob, etag, ct);
+            }
+            catch (SyncServerException ex) when (ex.Code is "password_changed" or "invalid_credentials")
+            {
+                throw RememberRefused(ex.Code);
+            }
+        }
+
+        var token = PasswordProtector.TryUnprotect(State.ProtectedToken, out var saved) && saved is not null
+            ? saved
+            : await LoginAsync(State.ServerUrl, State.Username, password, ct);
+        try
+        {
+            return await Send(token);
+        }
+        catch (SyncServerException ex) when (ex.Code == "unauthorized")
+        {
+            return await Send(await LoginAsync(State.ServerUrl, State.Username, password, ct));
         }
     }
 
@@ -491,6 +663,8 @@ public sealed class SyncService : IDisposable
             State.Base = null;
             State.LastSyncUtc = null;
             State.PasswordChanged = false;
+            State.CredentialsRejected = false;
+            State.MustChangePassword = false;
             State.Save(_statePath);
             if (_key is not null)
                 CryptographicOperations.ZeroMemory(_key);
@@ -540,8 +714,8 @@ public sealed class SyncService : IDisposable
         try
         {
             // Già saputo che la password salvata non vale più: niente rete finché l'utente non rifà l'accesso.
-            if (State.PasswordChanged)
-                return new SyncOutcome(SyncStatus.AuthFailed, PasswordChangedMessage);
+            if (SavedPasswordRefused() is { } refused)
+                return new SyncOutcome(SyncStatus.AuthFailed, refused.Message);
             return await RunAsync(access, ct);
         }
         catch (SyncUnreachableException ex)
@@ -554,7 +728,7 @@ public sealed class SyncService : IDisposable
         }
         catch (SyncServerException ex) when (ex.Code is "invalid_credentials" or "unauthorized")
         {
-            return new SyncOutcome(SyncStatus.AuthFailed, "Utente o password dell'account non più validi: esci e accedi di nuovo.");
+            return new SyncOutcome(SyncStatus.AuthFailed, CredentialsRejectedMessage);
         }
         catch (SyncServerException ex) when (ex.Status == HttpStatusCode.TooManyRequests)
         {
@@ -575,36 +749,55 @@ public sealed class SyncService : IDisposable
     }
 
     /// <summary>
-    /// Nuovo accesso automatico con la password salvata (token scaduto o revocato). Se il server risponde
-    /// <c>password_changed</c> lo ricorda in <see cref="SyncState.PasswordChanged"/> e da lì in poi non riprova più.
+    /// Nuovo accesso automatico con la password salvata (token scaduto o revocato). Se il server dice che quella password non
+    /// vale più (<c>password_changed</c>: è quella di prima; <c>invalid_credentials</c>: per esempio cambiata due volte da un
+    /// altro PC) lo ricorda in <see cref="SyncState"/> e da lì in poi non riprova più: ogni tentativo sbagliato conta nei
+    /// limiti del server per l'utente, e un PC che riprovasse ogni 5 minuti bloccherebbe l'account a tutti.
     /// La generazione restituita dall'accesso non si salva (vedi <see cref="SignInAsync"/>).
     /// </summary>
     private async Task<string> LoginAsync(string url, string user, string password, CancellationToken ct)
     {
-        if (State.PasswordChanged)
-            throw PasswordChangedError();
+        if (SavedPasswordRefused() is { } refused)
+            throw refused;
         var (auth, _) = await Task.Run(() => Keys(user, password), ct);
-        string token;
+        LoginResult login;
         try
         {
-            token = (await Http(url).LoginAsync(user, auth, Device, ct)).Token;
+            login = await Http(url).LoginAsync(user, auth, Device, ct);
         }
-        catch (SyncServerException ex) when (ex.Code == "password_changed")
+        catch (SyncServerException ex) when (ex.Code is "password_changed" or "invalid_credentials")
         {
-            State.PasswordChanged = true;
-            try
-            {
-                State.Save(_statePath);
-            }
-            catch (Exception saveEx) when (saveEx is IOException or UnauthorizedAccessException)
-            {
-                // resta in memoria: fino alla chiusura del programma non si riprova comunque
-            }
-            throw PasswordChangedError();
+            throw RememberRefused(ex.Code);
         }
-        State.ProtectedToken = PasswordProtector.Protect(token);
+        State.ProtectedToken = PasswordProtector.Protect(login.Token);
+        State.MustChangePassword = login.MustChangePassword;
         State.Save(_statePath);
-        return token;
+        return login.Token;
+    }
+
+    /// <summary>L'errore da dare senza chiamare il server se la password salvata non vale più; null = si può provare.</summary>
+    private SyncServerException? SavedPasswordRefused() =>
+        State.PasswordChanged ? new(HttpStatusCode.Unauthorized, "password_changed", PasswordChangedMessage)
+        : State.CredentialsRejected ? new(HttpStatusCode.Unauthorized, "invalid_credentials", CredentialsRejectedMessage)
+        : null;
+
+    /// <summary>Ricorda (anche in sync.json, se si riesce) che il server ha rifiutato la password salvata con
+    /// <paramref name="code"/>; restituisce l'errore da dare.</summary>
+    private SyncServerException RememberRefused(string code)
+    {
+        if (code == "password_changed")
+            State.PasswordChanged = true;
+        else
+            State.CredentialsRejected = true;
+        try
+        {
+            State.Save(_statePath);
+        }
+        catch (Exception saveEx) when (saveEx is IOException or UnauthorizedAccessException)
+        {
+            // resta in memoria: fino alla chiusura del programma non si riprova comunque
+        }
+        return SavedPasswordRefused()!;
     }
 
     private async Task<SyncOutcome> RunAsync(ISyncDocumentAccess access, CancellationToken ct)

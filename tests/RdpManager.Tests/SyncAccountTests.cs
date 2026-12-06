@@ -65,6 +65,11 @@ public sealed class SyncAccountTests : IAsyncLifetime
 
     private int Logins => Volatile.Read(ref _logins);
 
+    /// <summary>Tutte le richieste arrivate al server di prova.</summary>
+    private int _requests;
+
+    private int Requests => Volatile.Read(ref _requests);
+
     public Task InitializeAsync()
     {
         var options = new RdpmSync.SyncOptions
@@ -78,6 +83,7 @@ public sealed class SyncAccountTests : IAsyncLifetime
         _app = RdpmSync.SyncApp.Build(options, new ManualTime(), "http://127.0.0.1:0");
         _app.Use(async (HttpContext ctx, RequestDelegate next) =>
         {
+            Interlocked.Increment(ref _requests);
             if (ctx.Request.Path.Equals("/v1/login", StringComparison.OrdinalIgnoreCase))
                 Interlocked.Increment(ref _logins);
             await next(ctx);
@@ -198,6 +204,20 @@ public sealed class SyncAccountTests : IAsyncLifetime
 
     private const string UnreadableText =
         "Documento sul server non leggibile: password diversa o dati danneggiati. Non ho cambiato niente.";
+
+    private const string RejectedText = "Utente o password dell'account non più validi: esci e accedi di nuovo.";
+
+    /// <summary>Cambio password fatto da un altro client direttamente sul server, con il documento rifatto con quella nuova.</summary>
+    private async Task ChangePasswordElsewhereAsync(string from, string to, string user = "mario")
+    {
+        var (doc, remote) = await ServerDocumentAsync(from, user);
+        var (http, token) = await LoginDirectAsync(user, from);
+        using (http)
+            await http.ChangePasswordAsync(token, Auth(user, from), Auth(user, to), SealDocument(doc, to, user), remote.Etag);
+    }
+
+    private static string? SavedPassword(SyncState state) =>
+        PasswordProtector.TryUnprotect(state.ProtectedPassword, out var saved) ? saved : null;
 
     // ---------- sincronizzazione che non cancella (Task 5) ----------
 
@@ -653,5 +673,286 @@ public sealed class SyncAccountTests : IAsyncLifetime
         {
             File.Delete(path);
         }
+    }
+
+    // ---------- cambio password e primo accesso con la provvisoria (Task 6) ----------
+
+    [Fact]
+    public async Task Cambio_password_e_l_altro_PC_si_riallinea()
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.AddRange([Conn("Uno"), Conn("Due")]);
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        var b = await SignedInPcAsync();
+        Assert.True((await b.SyncAsync()).Ok);
+        b.Doc.Connections.Add(Conn("Tre")); // non ancora sincronizzata
+
+        await a.Service.ChangePasswordAsync(a.Access, Password, NewPassword);
+
+        // A: password nuova salvata, stesso token (nessun nuovo accesso), già allineato col documento rifatto.
+        Assert.Equal(NewPassword, SavedPassword(a.Service.State));
+        Assert.Equal(NewPassword, SavedPassword(SyncState.Load(a.StatePath)));
+        var logins = Logins;
+        Assert.Equal(SyncStatus.UpToDate, (await a.SyncAsync()).Status);
+        Assert.Equal(0, Logins - logins);
+
+        // B ha ancora la password di prima: gli si dice, poi entra con la nuova e si riallinea senza perdere niente.
+        var refused = await b.SyncAsync();
+        Assert.Equal(SyncStatus.AuthFailed, refused.Status);
+        Assert.Equal(PasswordChangedText, refused.Message);
+        var signIn = await b.Service.SignInAsync(_url, "mario", NewPassword);
+        Assert.False(signIn.MustChangePassword);
+        Assert.True((await b.SyncAsync()).Ok);
+        Assert.True((await a.SyncAsync()).Ok);
+
+        string[] all = ["Due", "Tre", "Uno"];
+        Assert.Equal(all, Names(a.Doc));
+        Assert.Equal(all, Names(b.Doc));
+        AssertPasswordsReadable(a.Doc);
+        AssertPasswordsReadable(b.Doc);
+        var (server, remote) = await ServerDocumentAsync(NewPassword);
+        Assert.Equal(all, Names(server));
+        AssertPasswordsReadable(server);
+        Assert.Equal(2, remote.Generation);
+        Assert.Equal(2, a.Service.State.Generation);
+        Assert.Equal(2, b.Service.State.Generation);
+    }
+
+    [Fact]
+    public async Task Cambio_password_con_un_salvataggio_in_mezzo()
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        var b = await SignedInPcAsync();
+        Assert.True((await b.SyncAsync()).Ok);
+
+        // Tra la sincronizzazione di A e il suo cambio, B salva una connessione nuova: il cambio va in conflitto.
+        int saves = 0;
+        a.Service.BeforePutForTests = async () =>
+        {
+            saves++;
+            b.Doc.Connections.Add(Conn("DiB"));
+            Assert.Equal(SyncStatus.Synced, (await b.SyncAsync()).Status);
+        };
+        await a.Service.ChangePasswordAsync(a.Access, Password, NewPassword);
+
+        Assert.Equal(1, saves);
+        Assert.Equal(["DiB", "Uno"], Names(a.Doc));
+        var (server, _) = await ServerDocumentAsync(NewPassword);
+        Assert.Equal(["DiB", "Uno"], Names(server));
+        AssertPasswordsReadable(server);
+
+        await b.Service.SignInAsync(_url, "mario", NewPassword);
+        Assert.True((await b.SyncAsync()).Ok);
+        Assert.Equal(["DiB", "Uno"], Names(b.Doc));
+        AssertPasswordsReadable(b.Doc);
+    }
+
+    [Fact]
+    public async Task Cambio_password_con_salvataggi_continui_si_ferma_e_non_cambia_niente()
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        var b = await SignedInPcAsync();
+        Assert.True((await b.SyncAsync()).Ok);
+
+        // B salva prima di ogni tentativo di A: dopo il primo e tre nuovi tentativi A rinuncia.
+        int saves = 0;
+        Func<Task>? save = null;
+        save = async () =>
+        {
+            saves++;
+            b.Doc.Connections.Add(Conn("DiB" + saves));
+            Assert.Equal(SyncStatus.Synced, (await b.SyncAsync()).Status);
+            a.Service.BeforePutForTests = save;
+        };
+        a.Service.BeforePutForTests = save;
+        var ex = await Assert.ThrowsAsync<SyncServerException>(() => a.Service.ChangePasswordAsync(a.Access, Password, NewPassword));
+        a.Service.BeforePutForTests = null;
+        Assert.Equal("conflict", ex.Code);
+        Assert.Equal(4, saves);
+
+        // La password non è cambiata: si sincronizza ancora con quella di prima e non si perde niente.
+        Assert.Equal(Password, SavedPassword(a.Service.State));
+        Assert.True((await a.SyncAsync()).Ok);
+        Assert.True((await b.SyncAsync()).Ok);
+        string[] all = ["DiB1", "DiB2", "DiB3", "DiB4", "Uno"];
+        Assert.Equal(all, Names(a.Doc));
+        Assert.Equal(all, Names(b.Doc));
+        var (server, remote) = await ServerDocumentAsync(Password);
+        Assert.Equal(all, Names(server));
+        Assert.Equal(1, remote.Generation);
+    }
+
+    [Fact]
+    public async Task Password_attuale_sbagliata_non_cambia_niente()
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        var stateBefore = File.ReadAllText(a.StatePath);
+
+        var requests = Requests;
+        var ex = await Assert.ThrowsAsync<ArgumentException>(
+            () => a.Service.ChangePasswordAsync(a.Access, "password sbagliata", NewPassword));
+        Assert.Equal("La password attuale non è giusta", ex.Message);
+        Assert.Equal(0, Requests - requests); // nessuna chiamata al server
+        Assert.Equal(stateBefore, File.ReadAllText(a.StatePath));
+        Assert.Equal(Password, SavedPassword(a.Service.State));
+
+        // Sul server tutto come prima: stessa password, documento leggibile con quella.
+        var (server, remote) = await ServerDocumentAsync(Password);
+        Assert.Equal(["Uno"], Names(server));
+        Assert.Equal(1, remote.Generation);
+        Assert.Equal(SyncStatus.UpToDate, (await a.SyncAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Primo_accesso_con_la_provvisoria_chiede_di_cambiarla()
+    {
+        const string Temporary = "abcd-efgh-jkmn-pqrs";
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+
+        ResetPassword(Temporary);
+
+        var first = await a.Service.SignInAsync(_url, "mario", Temporary);
+        Assert.True(first.MustChangePassword);
+        Assert.True(a.Service.State.MustChangePassword);
+        Assert.True(SyncState.Load(a.StatePath).MustChangePassword);
+
+        await a.Service.ChangePasswordAsync(a.Access, Temporary, NewPassword);
+        Assert.False(a.Service.State.MustChangePassword);
+        Assert.False(SyncState.Load(a.StatePath).MustChangePassword);
+        Assert.Equal(NewPassword, SavedPassword(a.Service.State));
+
+        var next = await a.Service.SignInAsync(_url, "mario", NewPassword);
+        Assert.False(next.MustChangePassword);
+        Assert.False(a.Service.State.MustChangePassword);
+        Assert.True((await a.SyncAsync()).Ok);
+        Assert.Equal(["Uno"], Names(a.Doc));
+        AssertPasswordsReadable(a.Doc);
+        var (server, remote) = await ServerDocumentAsync(NewPassword);
+        Assert.Equal(["Uno"], Names(server));
+        AssertPasswordsReadable(server);
+        Assert.Equal(3, remote.Generation);
+    }
+
+    [Fact]
+    public async Task Password_salvata_non_piu_valida_niente_riaccessi_a_ripetizione()
+    {
+        const string Second = "seconda frase segreta lunga";
+        const string Third = "terza frase segreta lunga";
+        await CreateAccountAsync();
+        var pc = await SignedInPcAsync();
+        pc.Doc.Connections.AddRange([Conn("Uno"), Conn("Due")]);
+        Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
+
+        // Un altro PC cambia la password due volte: quella salvata qui non è più né l'attuale né la precedente
+        // (il server risponde invalid_credentials e conta il tentativo nei suoi limiti).
+        await ChangePasswordElsewhereAsync(Password, Second);
+        await ChangePasswordElsewhereAsync(Second, Third);
+
+        var before = Logins;
+        for (int i = 0; i < 3; i++)
+        {
+            var outcome = await pc.SyncAsync();
+            Assert.Equal(SyncStatus.AuthFailed, outcome.Status);
+            Assert.Equal(RejectedText, outcome.Message);
+        }
+        Assert.Equal(1, Logins - before);
+
+        // Neanche le chiamate della VPN e dei file rifanno l'accesso.
+        var vpn = await Assert.ThrowsAsync<SyncServerException>(() => pc.Service.GetVpnDevicesAsync());
+        Assert.Equal("invalid_credentials", vpn.Code);
+        Assert.Equal(RejectedText, vpn.Message);
+        var files = await Assert.ThrowsAsync<SyncServerException>(() => pc.Service.GetIncomingFilesAsync());
+        Assert.Equal("invalid_credentials", files.Code);
+        var register = await Assert.ThrowsAsync<SyncServerException>(() => pc.Service.RequestVpnAsync("pc-prova", "chiave"));
+        Assert.Equal("invalid_credentials", register.Code);
+        Assert.Equal(1, Logins - before);
+
+        // Dopo un riavvio del programma vale ancora (salvato in sync.json).
+        using (var restarted = new SyncService(pc.StatePath, Iterations))
+        {
+            var outcome = await restarted.SyncAsync(pc.Access);
+            Assert.Equal(SyncStatus.AuthFailed, outcome.Status);
+            Assert.Equal(RejectedText, outcome.Message);
+        }
+        Assert.Equal(1, Logins - before);
+
+        // Rifatto l'accesso con la password giusta, si sincronizza di nuovo e non si perde niente.
+        await pc.Service.SignInAsync(_url, "mario", Third);
+        Assert.True((await pc.SyncAsync()).Ok);
+        Assert.Equal(["Due", "Uno"], Names(pc.Doc));
+        AssertPasswordsReadable(pc.Doc);
+    }
+
+    [Fact]
+    public async Task Cambio_password_interrotto_prima_del_salvataggio_non_perde_niente()
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.AddRange([Conn("Uno"), Conn("Due")]);
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+
+        // sync.json com'è un attimo prima della risposta del server: la sincronizzazione dentro il cambio non ha niente da
+        // fare (cambia solo l'ora dell'ultima sincronizzazione).
+        var stateBefore = File.ReadAllBytes(a.StatePath);
+        await a.Service.ChangePasswordAsync(a.Access, Password, NewPassword);
+        var (_, changed) = await ServerDocumentAsync(NewPassword);
+
+        // Il programma si chiude dopo la risposta del server e prima di salvare: al riavvio c'è lo stato di prima
+        // (password vecchia, generazione 1, stesso token ancora valido).
+        File.WriteAllBytes(a.StatePath, stateBefore);
+        using var restarted = new SyncService(a.StatePath, Iterations);
+        Assert.Equal(Password, SavedPassword(restarted.State));
+        a.Doc.Connections.Add(Conn("Tre")); // modifica fatta dopo il riavvio
+
+        // Il documento (generazione attuale, password nuova) non si legge: non si sostituisce e non si cancella niente.
+        var outcome = await restarted.SyncAsync(a.Access);
+        Assert.Equal(SyncStatus.Unreadable, outcome.Status);
+        Assert.Equal(UnreadableText, outcome.Message);
+        Assert.Equal(["Due", "Tre", "Uno"], Names(a.Doc));
+        var (_, still) = await ServerDocumentAsync(NewPassword);
+        Assert.Equal(changed.Blob, still.Blob);
+        Assert.Equal(changed.Etag, still.Etag);
+
+        // Senza token (scaduto o revocato) l'accesso con la password vecchia dice «cambiata» e non si ripete.
+        Assert.True(ServerSql("UPDATE tokens SET revoked = 1") > 0);
+        var before = Logins;
+        for (int i = 0; i < 2; i++)
+        {
+            outcome = await restarted.SyncAsync(a.Access);
+            Assert.Equal(SyncStatus.AuthFailed, outcome.Status);
+            Assert.Equal(PasswordChangedText, outcome.Message);
+        }
+        Assert.Equal(1, Logins - before);
+        (_, still) = await ServerDocumentAsync(NewPassword);
+        Assert.Equal(changed.Blob, still.Blob);
+
+        // Con la password nuova si riparte senza perdere niente.
+        await restarted.SignInAsync(_url, "mario", NewPassword);
+        Assert.True((await restarted.SyncAsync(a.Access)).Ok);
+        string[] all = ["Due", "Tre", "Uno"];
+        Assert.Equal(all, Names(a.Doc));
+        AssertPasswordsReadable(a.Doc);
+        var (server, _) = await ServerDocumentAsync(NewPassword);
+        Assert.Equal(all, Names(server));
+        AssertPasswordsReadable(server);
     }
 }
