@@ -30,6 +30,12 @@ public sealed class SyncState
 
     public DateTime? LastSyncUtc { get; set; }
 
+    /// <summary>Generazione dell'account vista dal server all'ultimo accesso/sincronizzazione (null = server o file vecchi).</summary>
+    public long? Generation { get; set; }
+
+    /// <summary>Il server ha chiesto di cambiare la password (provvisoria) all'ultimo accesso.</summary>
+    public bool MustChangePassword { get; set; }
+
     public bool SignedIn => Username.Length > 0 && !string.IsNullOrEmpty(ProtectedPassword);
 
     public static string PathFor(ConnectionStore store) => store.FilePath + ".sync";
@@ -411,7 +417,7 @@ public sealed class SyncService : IDisposable
         url = SyncHttp.NormalizeUrl(url);
         username = username.Trim();
         var (auth, key) = await Task.Run(() => SyncCrypto.Derive(username, password, _iterations), ct);
-        var token = await Http(url).LoginAsync(username, auth, Device, ct);
+        var token = (await Http(url).LoginAsync(username, auth, Device, ct)).Token;
 
         await EnterAsync(ct);
         try
@@ -540,7 +546,7 @@ public sealed class SyncService : IDisposable
     private async Task<string> LoginAsync(string url, string user, string password, CancellationToken ct)
     {
         var (auth, _) = await Task.Run(() => Keys(user, password), ct);
-        var token = await Http(url).LoginAsync(user, auth, Device, ct);
+        var token = (await Http(url).LoginAsync(user, auth, Device, ct)).Token;
         State.ProtectedToken = PasswordProtector.Protect(token);
         State.Save(_statePath);
         return token;
