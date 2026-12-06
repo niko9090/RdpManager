@@ -100,7 +100,9 @@ public interface ISyncDocumentAccess
 /// <param name="MustChangePassword">Il server chiede di scegliere una password nuova (accesso con la provvisoria).</param>
 public sealed record SignInResult(bool MustChangePassword);
 
-public enum SyncStatus { NotSignedIn, UpToDate, Synced, Offline, AuthFailed, Unreadable, Error }
+/// <summary>Esito della sincronizzazione. <see cref="TemporaryPassword"/>: si usa la password provvisoria dell'amministratore e
+/// finché non si sceglie la propria non si sincronizza (niente rete, niente scritture).</summary>
+public enum SyncStatus { NotSignedIn, UpToDate, Synced, Offline, AuthFailed, Unreadable, Error, TemporaryPassword }
 
 /// <param name="LocalChanged">L'elenco di questo PC è stato modificato dalla sincronizzazione (da salvare e ridisegnare).</param>
 /// <param name="Pushed">Le modifiche di questo PC sono state mandate al server.</param>
@@ -124,6 +126,12 @@ public sealed class SyncService : IDisposable
     internal const string CredentialsRejectedMessage = "Utente o password dell'account non più validi: esci e accedi di nuovo.";
 
     internal const string WrongCurrentPasswordMessage = "La password attuale non è giusta";
+
+    /// <summary>Testo finché si usa la password provvisoria dell'amministratore: il documento non si scrive (vedi
+    /// <see cref="RunAsync"/>).</summary>
+    internal const string TemporaryPasswordMessage = "Scegli la tua password per sincronizzare le connessioni.";
+
+    private static SyncOutcome TemporaryPasswordOutcome => new(SyncStatus.TemporaryPassword, TemporaryPasswordMessage);
 
     private const string ChangeConflictMessage =
         "Le connessioni cambiano di continuo su un altro PC: riprova tra poco. La password non è cambiata.";
@@ -509,7 +517,8 @@ public sealed class SyncService : IDisposable
     /// server in un'unica richiesta la password nuova e l'elenco unito già cifrato con lei (chiave del documento e password
     /// delle connessioni), con l'ETag appena letto: se nel frattempo un altro PC ha salvato (<c>conflict</c>, sul server non è
     /// cambiato niente) si risincronizza e si riprova, al massimo <see cref="ChangePasswordRetries"/> volte. Il token di questo
-    /// PC resta valido; gli altri PC dovranno rifare l'accesso con la password nuova.
+    /// PC resta valido; gli altri PC dovranno rifare l'accesso con la password nuova. Dalla provvisoria non si sincronizza prima
+    /// (scriverebbe il documento cifrato con lei): si legge soltanto (<see cref="ReadBeforeTemporaryChangeAsync"/>).
     /// </summary>
     /// <exception cref="ArgumentException">Password attuale diversa da quella salvata (<see cref="WrongCurrentPasswordMessage"/>)
     /// o password nuova vuota: nessuna chiamata al server.</exception>
@@ -551,11 +560,25 @@ public sealed class SyncService : IDisposable
                 Dictionary<string, string> uploaded;
                 for (int attempt = 0; ; attempt++)
                 {
-                    // Prima si unisce col server (niente cancellazioni, regole di RunAsync). Un documento illeggibile o di una
-                    // versione più recente ferma tutto: rifarlo con l'elenco di qui perderebbe ciò che c'è dentro.
-                    var outcome = await RunAsync(access, ct);
-                    if (!outcome.Ok)
-                        throw new InvalidOperationException(outcome.Message);
+                    string? etag;
+                    if (st.MustChangePassword)
+                    {
+                        // Dalla password provvisoria: niente RunAsync, che scriverebbe il documento cifrato con lei (la conosce chi
+                        // l'ha reimpostata). Si legge soltanto e, se serve, si unisce; l'elenco parte solo dentro la richiesta di
+                        // cambio, già cifrato con la password nuova.
+                        etag = await ReadBeforeTemporaryChangeAsync(access, saved, ct);
+                    }
+                    else
+                    {
+                        // Prima si unisce col server (niente cancellazioni, regole di RunAsync). Un documento illeggibile o di una
+                        // versione più recente ferma tutto: rifarlo con l'elenco di qui perderebbe ciò che c'è dentro.
+                        var outcome = await RunAsync(access, ct);
+                        if (outcome.Status == SyncStatus.TemporaryPassword)
+                            continue; // l'accesso appena rifatto dice che la password salvata è una provvisoria: strada di sopra
+                        if (!outcome.Ok)
+                            throw new InvalidOperationException(outcome.Message);
+                        etag = st.Etag;
+                    }
                     // L'elenco vivo: quello unito più ciò che l'utente ha cambiato nel frattempo (andrebbe comunque al server).
                     var list = access.Snapshot();
                     uploaded = new SyncFingerprints(st.HashKey()).Of(list);
@@ -568,7 +591,7 @@ public sealed class SyncService : IDisposable
                     }
                     try
                     {
-                        changed = await ChangeOnServerAsync(http, saved, currentAuth, newAuth, blob, st.Etag, ct);
+                        changed = await ChangeOnServerAsync(http, saved, currentAuth, newAuth, blob, etag, ct);
                         break;
                     }
                     catch (SyncServerException ex) when (ex.Code == "conflict")
@@ -650,6 +673,55 @@ public sealed class SyncService : IDisposable
         catch (SyncServerException ex) when (ex.Code == "unauthorized")
         {
             return await Send(await LoginAsync(State.ServerUrl, State.Username, password, ct));
+        }
+    }
+
+    /// <summary>
+    /// Prima del cambio dalla password provvisoria. Non si scrive niente: si legge il documento del server.
+    /// <list type="bullet">
+    /// <item>Mancante, o di una generazione precedente (cifrato con la password di prima della reimpostazione, che con la
+    /// provvisoria non si legge): parte l'elenco di questo PC; gli altri PC, entrando con la password nuova, vedono la
+    /// generazione nuova e uniscono il loro senza base (niente cancellazioni).</item>
+    /// <item>Della generazione attuale e leggibile (scritto con la provvisoria): si unisce nell'elenco vivo senza base.</item>
+    /// <item>Altrimenti (danneggiato, formato più recente): non si cambia niente.</item>
+    /// </list>
+    /// Restituisce l'ETag con cui mandare il documento nuovo (null se non c'è).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Documento del server che non si può né leggere né sostituire.</exception>
+    private async Task<string?> ReadBeforeTemporaryChangeAsync(ISyncDocumentAccess access, string password, CancellationToken ct)
+    {
+        var st = State;
+        var user = st.Username;
+        var http = Http(st.ServerUrl);
+        var (_, key) = await Task.Run(() => Keys(user, password), ct);
+        var token = PasswordProtector.TryUnprotect(st.ProtectedToken, out var saved) && saved is not null
+            ? saved
+            : await LoginAsync(st.ServerUrl, user, password, ct);
+        RemoteDocument remote;
+        try
+        {
+            remote = await http.GetDocumentAsync(token, null, ct);
+        }
+        catch (SyncServerException ex) when (ex.Code == "unauthorized")
+        {
+            remote = await http.GetDocumentAsync(await LoginAsync(st.ServerUrl, user, password, ct), null, ct);
+        }
+        if (remote.Kind == RemoteDocumentKind.Missing)
+            return null;
+        var (result, read) = await Task.Run(() => ReadRemote(key, user, password, remote.Blob!), ct);
+        switch (result)
+        {
+            case RemoteRead.Ok:
+                var fp = new SyncFingerprints(st.HashKey());
+                access.Apply(live => SyncMerge.MergeInto(live, read!, NoBase, fp));
+                return remote.Etag;
+            case RemoteRead.NotDecrypted when remote.DocumentGeneration is { } documentGeneration
+                                              && remote.Generation is { } accountGeneration && documentGeneration < accountGeneration:
+                return remote.Etag;
+            case RemoteRead.NewerFormat:
+                throw new InvalidOperationException(NewerFormatMessage);
+            default:
+                throw new InvalidOperationException(UnreadableMessage);
         }
     }
 
@@ -830,6 +902,11 @@ public sealed class SyncService : IDisposable
     private async Task<SyncOutcome> RunAsync(ISyncDocumentAccess access, CancellationToken ct)
     {
         var st = State;
+        // Con la password provvisoria il documento non si scrive mai: chi ha reimpostato la password la conosce e, col documento
+        // cifrato con lei, leggerebbe le password delle connessioni. Non c'è nemmeno niente da unire: il documento del server è
+        // cifrato con la password di prima. Si sincronizza dopo «Scegli la tua password» (ChangePasswordAsync), anche su Linux.
+        if (st.MustChangePassword)
+            return TemporaryPasswordOutcome;
         if (!PasswordProtector.TryUnprotect(st.ProtectedPassword, out var password) || password is null)
             return new SyncOutcome(SyncStatus.AuthFailed, "La password dell'account non è più leggibile su questo PC: esci e accedi di nuovo.");
         var user = st.Username;
@@ -902,8 +979,7 @@ public sealed class SyncService : IDisposable
                 switch (result)
                 {
                     case RemoteRead.NewerFormat:
-                        return new SyncOutcome(SyncStatus.Unreadable,
-                            "Documento sul server scritto da una versione più recente di RdpManager: aggiorna il programma. Non ho cambiato niente.");
+                        return new SyncOutcome(SyncStatus.Unreadable, NewerFormatMessage);
                     case RemoteRead.Damaged:
                         return new SyncOutcome(SyncStatus.Unreadable, UnreadableMessage);
                     case RemoteRead.NotDecrypted:
@@ -933,6 +1009,9 @@ public sealed class SyncService : IDisposable
             // (stessa generazione) resterebbe «non leggibile» per sempre.
             if (replaceUnreadable || !SameHashes(mergedHashes, fp.Of(remoteDoc)))
             {
+                // L'accesso rifatto in questo giro può aver appena detto che la password salvata è una provvisoria.
+                if (st.MustChangePassword)
+                    return TemporaryPasswordOutcome;
                 var blob = await Task.Run(() =>
                     SyncCrypto.Seal(key, user, Encoding.UTF8.GetBytes(RdpmFile.Export(merged, password, _iterations))), ct);
                 if (BeforePutForTests is { } hook)
@@ -967,6 +1046,9 @@ public sealed class SyncService : IDisposable
 
     private const string UnreadableMessage =
         "Documento sul server non leggibile: password diversa o dati danneggiati. Non ho cambiato niente.";
+
+    private const string NewerFormatMessage =
+        "Documento sul server scritto da una versione più recente di RdpManager: aggiorna il programma. Non ho cambiato niente.";
 
     /// <summary>Esito della lettura del documento del server.</summary>
     private enum RemoteRead

@@ -70,6 +70,11 @@ public sealed class SyncAccountTests : IAsyncLifetime
 
     private int Requests => Volatile.Read(ref _requests);
 
+    /// <summary>Scritture del documento con <c>PUT /v1/document</c> arrivate al server di prova.</summary>
+    private int _documentPuts;
+
+    private int DocumentPuts => Volatile.Read(ref _documentPuts);
+
     public Task InitializeAsync()
     {
         var options = new RdpmSync.SyncOptions
@@ -86,6 +91,8 @@ public sealed class SyncAccountTests : IAsyncLifetime
             Interlocked.Increment(ref _requests);
             if (ctx.Request.Path.Equals("/v1/login", StringComparison.OrdinalIgnoreCase))
                 Interlocked.Increment(ref _logins);
+            if (HttpMethods.IsPut(ctx.Request.Method) && ctx.Request.Path.Equals("/v1/document", StringComparison.OrdinalIgnoreCase))
+                Interlocked.Increment(ref _documentPuts);
             await next(ctx);
         });
         _app.Start();
@@ -219,6 +226,25 @@ public sealed class SyncAccountTests : IAsyncLifetime
     private static string? SavedPassword(SyncState state) =>
         PasswordProtector.TryUnprotect(state.ProtectedPassword, out var saved) ? saved : null;
 
+    private const string Temporary = "abcd-efgh-jkmn-pqrs";
+
+    private const string TemporaryText = "Scegli la tua password per sincronizzare le connessioni.";
+
+    /// <summary>Il documento com'è nel database del server (byte cifrati, versione, generazione).</summary>
+    private RdpmSync.DocumentInfo? StoredDocument(string user = "mario")
+    {
+        var store = ServerStore();
+        return store.GetDocument(store.FindAccount(user)!.Id);
+    }
+
+    /// <summary>Uscita dalla provvisoria come la fa marshmelloVPN: senza documento (non lo sa rifare).</summary>
+    private async Task ChangeWithoutDocumentAsync(string from, string to, string user = "mario")
+    {
+        var (http, token) = await LoginDirectAsync(user, from);
+        using (http)
+            await http.ChangePasswordAsync(token, Auth(user, from), Auth(user, to), null, null);
+    }
+
     // ---------- sincronizzazione che non cancella (Task 5) ----------
 
     [Fact]
@@ -244,7 +270,7 @@ public sealed class SyncAccountTests : IAsyncLifetime
     [Fact]
     public async Task Dopo_la_reimpostazione_le_modifiche_non_sincronizzate_restano()
     {
-        const string Temporary = "abcd-efgh-jkmn-pqrs";
+        const string NewPassword = "nuova frase segreta lunga";
         await CreateAccountAsync();
         var a = await SignedInPcAsync();
         a.Doc.Connections.AddRange([Conn("Uno"), Conn("Due")]);
@@ -260,19 +286,20 @@ public sealed class SyncAccountTests : IAsyncLifetime
 
         ResetPassword(Temporary);
 
-        // A entra con la provvisoria: il documento (cifrato con la password di prima) non si legge, si sostituisce.
+        // A entra con la provvisoria: non sincronizza finché non sceglie la sua password, poi manda il suo elenco cifrato con
+        // quella (il documento di prima, cifrato con la password vecchia, non si legge più).
         await a.Service.SignInAsync(_url, "mario", Temporary);
-        var syncA = await a.SyncAsync();
-        Assert.Equal(SyncStatus.Synced, syncA.Status);
+        Assert.Equal(SyncStatus.TemporaryPassword, (await a.SyncAsync()).Status);
+        await a.Service.ChangePasswordAsync(a.Access, Temporary, NewPassword);
         Assert.Equal(["Due", "Uno"], Names(a.Doc));
 
-        // B ha ancora la password di prima.
+        // B ha ancora la password di prima della reimpostazione: «cambiata» (non «non più valida»).
         var refused = await b.SyncAsync();
         Assert.Equal(SyncStatus.AuthFailed, refused.Status);
         Assert.Equal(PasswordChangedText, refused.Message);
 
-        // B entra con la provvisoria (senza uscire: tiene la sua base) e unisce senza cancellare niente.
-        await b.Service.SignInAsync(_url, "mario", Temporary);
+        // B entra con la password nuova (senza uscire: tiene la sua base) e unisce senza cancellare niente.
+        await b.Service.SignInAsync(_url, "mario", NewPassword);
         Assert.True((await b.SyncAsync()).Ok);
         Assert.True((await a.SyncAsync()).Ok);
 
@@ -281,12 +308,12 @@ public sealed class SyncAccountTests : IAsyncLifetime
         Assert.Equal(all, Names(b.Doc));
         AssertPasswordsReadable(a.Doc);
         AssertPasswordsReadable(b.Doc);
-        var (server, remote) = await ServerDocumentAsync(Temporary);
+        var (server, remote) = await ServerDocumentAsync(NewPassword);
         Assert.Equal(all, Names(server));
         AssertPasswordsReadable(server);
         Assert.Equal(remote.Generation, a.Service.State.Generation);
         Assert.Equal(remote.Generation, b.Service.State.Generation);
-        Assert.Equal(2, remote.Generation);
+        Assert.Equal(3, remote.Generation);
     }
 
     [Fact]
@@ -381,24 +408,27 @@ public sealed class SyncAccountTests : IAsyncLifetime
     [Fact]
     public async Task Il_documento_illeggibile_di_prima_si_rifa_anche_con_l_elenco_vuoto()
     {
-        const string Temporary = "abcd-efgh-jkmn-pqrs";
+        const string NewPassword = "nuova frase segreta lunga";
         await CreateAccountAsync();
         var a = await SignedInPcAsync();
         a.Doc.Connections.Add(Conn("Uno"));
         Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
 
+        // Reimpostazione, poi la password scelta da marshmelloVPN: senza documento, quindi resta quello di prima.
         ResetPassword(Temporary);
+        await ChangeWithoutDocumentAsync(Temporary, NewPassword);
+        Assert.Equal(1, StoredDocument()!.Generation);
 
-        // Il primo a entrare con la provvisoria è un PC senza connessioni: il documento di prima va rifatto lo stesso,
+        // Il primo a entrare con la password nuova è un PC senza connessioni: il documento di prima va rifatto lo stesso,
         // altrimenti al giro dopo (stessa generazione) resterebbe «non leggibile» per sempre.
-        var c = await SignedInPcAsync(password: Temporary);
+        var c = await SignedInPcAsync(password: NewPassword);
         Assert.True((await c.SyncAsync()).Ok);
-        Assert.Empty(Names((await ServerDocumentAsync(Temporary)).Doc));
+        Assert.Empty(Names((await ServerDocumentAsync(NewPassword)).Doc));
         c.Doc.Connections.Add(Conn("Due"));
         Assert.Equal(SyncStatus.Synced, (await c.SyncAsync()).Status);
 
-        // A (con la sua connessione) entra con la provvisoria e unisce: niente si perde.
-        await a.Service.SignInAsync(_url, "mario", Temporary);
+        // A (con la sua connessione) entra con la password nuova e unisce: niente si perde.
+        await a.Service.SignInAsync(_url, "mario", NewPassword);
         Assert.True((await a.SyncAsync()).Ok);
         Assert.True((await c.SyncAsync()).Ok);
         Assert.Equal(["Due", "Uno"], Names(a.Doc));
@@ -416,8 +446,10 @@ public sealed class SyncAccountTests : IAsyncLifetime
         using (http)
             Assert.False((await http.PutDocumentAsync(token, newer, null)).Conflict);
 
-        // Generazione 2 con la stessa password: il documento (generazione 1) si decifra ancora, ma non si importa.
+        // Generazione 2 con la stessa password: il documento (generazione 1) si decifra ancora, ma non si importa. (Obbligo di
+        // cambiarla tolto: con la provvisoria il documento non si tocca comunque.)
         ResetPassword(Password);
+        Assert.Equal(1, ServerSql("UPDATE accounts SET must_change_password = 0"));
         var pc = await SignedInPcAsync(); // PC nuovo: generazione sconosciuta = 1, «diversa» da 2
         pc.Doc.Connections.Add(Conn("Uno"));
         var outcome = await pc.SyncAsync();
@@ -532,25 +564,27 @@ public sealed class SyncAccountTests : IAsyncLifetime
     [Fact]
     public async Task Generazione_nuova_con_il_documento_invariato_si_rilegge_lo_stesso()
     {
-        const string Temporary = "abcd-efgh-jkmn-pqrs";
+        const string NewPassword = "nuova frase segreta lunga";
         await CreateAccountAsync();
         var pc = await SignedInPcAsync();
         pc.Doc.Connections.Add(Conn("Uno"));
         Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
 
-        // Reimpostazione che non cambia l'ETag del documento: senza modifiche locali il server risponderebbe 304.
+        // Reimpostazione che non cambia l'ETag del documento (senza modifiche locali il server risponderebbe 304), poi la
+        // password scelta da marshmelloVPN, senza documento.
         ResetPassword(Temporary);
         Assert.Equal(1, ServerSql("UPDATE documents SET version = version - 1"));
+        await ChangeWithoutDocumentAsync(Temporary, NewPassword);
 
-        await pc.Service.SignInAsync(_url, "mario", Temporary);
+        await pc.Service.SignInAsync(_url, "mario", NewPassword);
         Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
-        var (server, remote) = await ServerDocumentAsync(Temporary);
+        var (server, remote) = await ServerDocumentAsync(NewPassword);
         Assert.Equal(["Uno"], Names(server));
         Assert.Equal(remote.Generation, pc.Service.State.Generation);
 
         pc.Doc.Connections.Add(Conn("Due"));
         Assert.Equal(SyncStatus.Synced, (await pc.SyncAsync()).Status);
-        Assert.Equal(["Due", "Uno"], Names((await ServerDocumentAsync(Temporary)).Doc));
+        Assert.Equal(["Due", "Uno"], Names((await ServerDocumentAsync(NewPassword)).Doc));
         AssertPasswordsReadable(pc.Doc);
     }
 
@@ -858,7 +892,6 @@ public sealed class SyncAccountTests : IAsyncLifetime
     [Fact]
     public async Task Primo_accesso_con_la_provvisoria_chiede_di_cambiarla()
     {
-        const string Temporary = "abcd-efgh-jkmn-pqrs";
         const string NewPassword = "nuova frase segreta lunga";
         await CreateAccountAsync();
         var a = await SignedInPcAsync();
@@ -986,6 +1019,118 @@ public sealed class SyncAccountTests : IAsyncLifetime
         // Con la password nuova si riparte senza perdere niente.
         await restarted.SignInAsync(_url, "mario", NewPassword);
         Assert.True((await restarted.SyncAsync(a.Access)).Ok);
+        string[] all = ["Due", "Tre", "Uno"];
+        Assert.Equal(all, Names(a.Doc));
+        AssertPasswordsReadable(a.Doc);
+        var (server, _) = await ServerDocumentAsync(NewPassword);
+        Assert.Equal(all, Names(server));
+        AssertPasswordsReadable(server);
+    }
+
+    // ---------- password provvisoria: il documento non si cifra mai con lei (revisione finale, I1) ----------
+
+    [Fact]
+    public async Task Con_la_provvisoria_il_documento_non_si_scrive_mai()
+    {
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.Add(Conn("Uno"));
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        ResetPassword(Temporary);
+        var before = StoredDocument()!;
+
+        // Un PC entra con la provvisoria e annulla «Scegli la tua password» (o è Linux, che non ha la finestra): le
+        // sincronizzazioni, anche quelle automatiche, non mandano niente e non chiamano nemmeno il server.
+        var b = NewPc();
+        b.Doc.Connections.Add(Conn("Due"));
+        Assert.True((await b.Service.SignInAsync(_url, "mario", Temporary)).MustChangePassword);
+        var puts = DocumentPuts;
+        var requests = Requests;
+        for (int i = 0; i < 3; i++)
+        {
+            var outcome = await b.SyncAsync();
+            Assert.False(outcome.Ok);
+            Assert.Equal(SyncStatus.TemporaryPassword, outcome.Status);
+            Assert.Equal(TemporaryText, outcome.Message);
+        }
+        Assert.Equal(0, Requests - requests);
+
+        // Anche dopo un riavvio del programma (vale ciò che c'è in sync.json).
+        using (var restarted = new SyncService(b.StatePath, Iterations))
+            Assert.Equal(SyncStatus.TemporaryPassword, (await restarted.SyncAsync(b.Access)).Status);
+
+        // E un PC che entra con la provvisoria senza uscire (tiene base e generazione di prima).
+        await a.Service.SignInAsync(_url, "mario", Temporary);
+        a.Doc.Connections.Add(Conn("Tre"));
+        Assert.Equal(SyncStatus.TemporaryPassword, (await a.SyncAsync()).Status);
+
+        Assert.Equal(0, DocumentPuts - puts);
+        var after = StoredDocument()!;
+        Assert.Equal(before.Blob, after.Blob);
+        Assert.Equal(before.Version, after.Version);
+        Assert.Equal(["Due"], Names(b.Doc));
+        Assert.Equal(["Tre", "Uno"], Names(a.Doc));
+    }
+
+    [Fact]
+    public async Task Scegliendo_la_password_dalla_provvisoria_il_documento_si_cifra_solo_con_quella_nuova()
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        var a = await SignedInPcAsync();
+        a.Doc.Connections.AddRange([Conn("Uno"), Conn("Due")]);
+        Assert.Equal(SyncStatus.Synced, (await a.SyncAsync()).Status);
+        ResetPassword(Temporary);
+
+        var puts = DocumentPuts;
+        await a.Service.SignInAsync(_url, "mario", Temporary);
+        a.Doc.Connections.Add(Conn("Tre")); // modifica fatta mentre c'era la provvisoria
+        await a.Service.ChangePasswordAsync(a.Access, Temporary, NewPassword);
+
+        // L'elenco è partito solo dentro la richiesta di cambio, già cifrato con la password nuova: mai con la provvisoria.
+        Assert.Equal(0, DocumentPuts - puts);
+        var stored = StoredDocument()!;
+        Assert.Null(SyncCrypto.Open(SyncCrypto.Derive("mario", Temporary, Iterations).EncryptionKey, "mario", stored.Blob));
+        Assert.Equal(3, stored.Generation);
+        var (server, remote) = await ServerDocumentAsync(NewPassword);
+        string[] all = ["Due", "Tre", "Uno"];
+        Assert.Equal(all, Names(server));
+        AssertPasswordsReadable(server);
+        Assert.Equal(3, remote.Generation);
+
+        Assert.False(a.Service.State.MustChangePassword);
+        Assert.Equal(NewPassword, SavedPassword(a.Service.State));
+        Assert.Equal(SyncStatus.UpToDate, (await a.SyncAsync()).Status);
+
+        // Un altro PC che accede con la password nuova legge tutto.
+        var c = await SignedInPcAsync(password: NewPassword);
+        Assert.True((await c.SyncAsync()).Ok);
+        Assert.Equal(all, Names(c.Doc));
+        AssertPasswordsReadable(c.Doc);
+    }
+
+    [Fact]
+    public async Task Dalla_provvisoria_un_documento_scritto_con_lei_si_unisce_prima_del_cambio_anche_con_un_conflitto()
+    {
+        const string NewPassword = "nuova frase segreta lunga";
+        await CreateAccountAsync();
+        ResetPassword(Temporary);
+
+        // Un documento della generazione attuale cifrato con la provvisoria (per esempio da un RdpManager di prova): si legge.
+        var (http, token) = await LoginDirectAsync(password: Temporary);
+        using var direct = http;
+        var first = await http.PutDocumentAsync(token, SealDocument(new ConnectionsDocument { Connections = [Conn("Due")] }, Temporary), null);
+        Assert.False(first.Conflict);
+
+        var a = NewPc();
+        a.Doc.Connections.Add(Conn("Uno"));
+        await a.Service.SignInAsync(_url, "mario", Temporary);
+        // Mentre A prepara il cambio, l'altro salva di nuovo: il primo tentativo va in conflitto, si rilegge e si riunisce.
+        a.Service.BeforePutForTests = async () =>
+            Assert.False((await http.PutDocumentAsync(token,
+                SealDocument(new ConnectionsDocument { Connections = [Conn("Due"), Conn("Tre")] }, Temporary), first.Etag)).Conflict);
+        await a.Service.ChangePasswordAsync(a.Access, Temporary, NewPassword);
+
         string[] all = ["Due", "Tre", "Uno"];
         Assert.Equal(all, Names(a.Doc));
         AssertPasswordsReadable(a.Doc);

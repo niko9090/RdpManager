@@ -5,6 +5,7 @@
 **Password dell'account**
 - Da «Account e sincronizzazione» › «Cambia password…» scegli una password nuova per l'account: le tue connessioni, con le loro password, restano tutte e si cifrano di nuovo con quella nuova. Gli altri tuoi PC, alla prossima sincronizzazione, ti dicono di accedere con la password nuova.
 - Se hai dimenticato la password, l'amministratore del server te ne dà una provvisoria dalla pagina web: al primo accesso RdpManager ti chiede subito di scegliere la tua («Scegli la tua password»). Se annulli, resta un avviso giallo con il pulsante per farlo dopo.
+- Finché usi la password provvisoria, RdpManager non sincronizza le connessioni («Scegli la tua password per sincronizzare le connessioni.»): la provvisoria la conosce anche l'amministratore, e con lei le password delle connessioni non vanno mai sul server. Appena scegli la tua password partono tutte, cifrate con quella.
 - Dopo un cambio o una reimpostazione della password non si perde nessuna connessione, nemmeno quelle modificate su un altro PC nel frattempo.
 - Le versioni di RdpManager precedenti alla 1.23.0 non sanno cambiare la password e, dopo un cambio fatto sull'account, non si sincronizzano più: aggiornale su tutti i tuoi PC.
 - Se sbagli la password attuale o scegli una uguale a una già usata, la finestra lo spiega e resta aperta per correggere. Se la rete cade proprio mentre cambi, ti dice che il server potrebbe aver già ricevuto il cambio.
