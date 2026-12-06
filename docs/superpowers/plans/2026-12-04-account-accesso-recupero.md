@@ -40,22 +40,22 @@ ripete il perché).
 ## Punti da guardare in revisione
 
 1. **PC rimasti con la password vecchia** (RdpManager ≤ 1.22 che riprova ogni 5 minuti, marshmelloVPN ogni 30 s): l'account
-   non deve bloccarsi mai. Prova nel Compito 2: 40 accessi col segreto vecchio → sempre 401 `password_changed`, mai 429,
+   non deve bloccarsi mai. Prova nel Task 2: 40 accessi col segreto vecchio → sempre 401 `password_changed`, mai 429,
    e subito dopo l'accesso col segreto nuovo riesce.
 2. **Reimpostazione mentre un altro PC ha modifiche non sincronizzate**: dopo l'accesso con la password nuova quel PC
-   unisce (base vuota) e non cancella niente, né da sé né dal server. Prova nel Compito 5 (fallisce col codice di oggi).
+   unisce (base vuota) e non cancella niente, né da sé né dal server. Prova nel Task 5 (fallisce col codice di oggi).
 3. **Password provvisoria dettata a voce**: niente caratteri ambigui, solo minuscole e cifre, gruppi separati da `-`.
-   Prova nel Compito 3: forma `^[a-hjkmnp-z2-9]{4}(-[a-hjkmnp-z2-9]{4}){3}$`, 200 generate tutte diverse.
+   Prova nel Task 3: forma `^[a-hjkmnp-z2-9]{4}(-[a-hjkmnp-z2-9]{4}){3}$`, 200 generate tutte diverse.
 4. **Cambio utente con nome già preso nel nuovo account**: 409 `name_taken`, e su marshmelloVPN non cambia niente
-   (`account.sync` intatto, PC ancora del vecchio account). Prove nei Compiti 2 e 8.
+   (`account.sync` intatto, PC ancora del vecchio account). Prove nei Task 2 e 8.
 5. **Cambio password mentre un altro PC salva il documento**: conflitto → risincronizza e riprova (al massimo 3), nessuna
-   connessione persa. Prova nel Compito 6 con `BeforePutForTests`.
+   connessione persa. Prova nel Task 6 con `BeforePutForTests`.
 
 ---
 
 ## Parte 1 — Server `rdpm-sync` (`server/rdpm-sync`, prove in `server/rdpm-sync.Tests`)
 
-### Compito 1: archivio — generazione, segreto precedente, documento della generazione
+### Task 1: archivio — generazione, segreto precedente, documento della generazione
 
 **File:**
 - Modifica: `server/rdpm-sync/Store.cs` (schema righe ~43-80, `Account`, `DocumentInfo`, `CreateAccount`, `FindAccount`,
@@ -101,7 +101,7 @@ del progetto (`must_change_password`, `generation`, `prev_hash`, `prev_salt`, `p
 - [ ] **Passo 4:** stesso comando → tutte superate; poi `dotnet test server/rdpm-sync.Tests` → tutte superate.
 - [ ] **Passo 5:** commit «Server: generazione dell'account e segreto precedente nell'archivio».
 
-### Compito 2: API — accesso, documento, cambio password, sposta PC
+### Task 2: API — accesso, documento, cambio password, sposta PC
 
 **File:**
 - Modifica: `server/rdpm-sync/SyncApp.cs` (`CheckCredentials` ~134, `/v1/login` 168, `/v1/document` 222-280,
@@ -112,8 +112,8 @@ del progetto (`must_change_password`, `generation`, `prev_hash`, `prev_salt`, `p
   `CreateAccountAsync`, `LoginAsync`, `TestServer.Secret`)
 
 **Interfacce:**
-- Consuma: Compito 1.
-- Produce (contratto HTTP usato dai Compiti 4 e 7):
+- Consuma: Task 1.
+- Produce (contratto HTTP usato dai Task 4 e 7):
   - `POST /v1/login` → `{ token, tokenType, expiresUtc, username, mustChangePassword: bool, generation: long }`.
     Segreto = quello precedente → 401 `password_changed`, che **non** chiama `Fail` sui limitatori. Vale anche per il
     modulo web, perché passa da `CheckCredentials`.
@@ -157,7 +157,7 @@ del progetto (`must_change_password`, `generation`, `prev_hash`, `prev_salt`, `p
 - [ ] **Passo 4:** prima stesso filtro, poi tutto `server/rdpm-sync.Tests`; tutte superate.
 - [ ] **Passo 5:** commit «Server: cambio password, segreto precedente senza blocchi, spostamento del PC tra account».
 
-### Compito 3: pagina web — «Reimposta password» per gli amministratori
+### Task 3: pagina web — «Reimposta password» per gli amministratori
 
 **File:**
 - Modifica: `server/rdpm-sync/VpnWeb.cs` (`Map` riga 30, `Dashboard` 105)
@@ -201,7 +201,7 @@ del progetto (`must_change_password`, `generation`, `prev_hash`, `prev_salt`, `p
 
 ## Parte 2 — RdpManager 1.23.0 (`src/RdpManager.Core`, `src/RdpManager`, prove in `tests/RdpManager.Tests`)
 
-### Compito 4: client HTTP e stato — generazione, `mustChangePassword`, `password_changed`
+### Task 4: client HTTP e stato — generazione, `mustChangePassword`, `password_changed`
 
 **File:**
 - Modifica: `src/RdpManager.Core/SyncHttp.cs` (`LoginAsync` 195, `GetDocumentAsync` 216, `PutDocumentAsync` 237)
@@ -230,7 +230,7 @@ del progetto (`must_change_password`, `generation`, `prev_hash`, `prev_salt`, `p
 - [ ] **Passo 4:** stesso filtro superato e `dotnet build RdpManager.sln` senza errori (anche `RdpManager.Linux`).
 - [ ] **Passo 5:** commit.
 
-### Compito 5: sincronizzazione che non cancella — documento sparito, generazione nuova, password cambiata
+### Task 5: sincronizzazione che non cancella — documento sparito, generazione nuova, password cambiata
 
 **File:**
 - Modifica: `src/RdpManager.Core/SyncService.cs` (`RunAsync` ~548-650, `SyncAsync` ~505, `WithTokenAsync` ~342,
@@ -238,7 +238,7 @@ del progetto (`must_change_password`, `generation`, `prev_hash`, `prev_salt`, `p
 - Prova: `tests/RdpManager.Tests/SyncAccountTests.cs`
 
 **Interfacce:**
-- Consuma: Compito 4.
+- Consuma: Task 4.
 - Produce: niente di nuovo all'esterno. `SyncOutcome` con `SyncStatus.AuthFailed` e il messaggio «La password
   dell'account è cambiata: esci e accedi con quella nuova» quando il server dice `password_changed`.
 
@@ -271,7 +271,7 @@ Regole (dal progetto):
 - [ ] **Passo 4:** filtro superato, poi tutto `tests/RdpManager.Tests` superato (circa 7 minuti).
 - [ ] **Passo 5:** commit «RdpManager: la sincronizzazione non cancella più quando il documento sparisce o cambia password».
 
-### Compito 6: `ChangePasswordAsync` e primo accesso con la provvisoria (Core)
+### Task 6: `ChangePasswordAsync` e primo accesso con la provvisoria (Core)
 
 **File:**
 - Modifica: `src/RdpManager.Core/SyncService.cs` (`SignInAsync` 408, nuovo `ChangePasswordAsync`)
@@ -309,7 +309,7 @@ Passi di `ChangePasswordAsync`:
 - [ ] **Passo 4:** filtro superato e build della soluzione.
 - [ ] **Passo 5:** commit.
 
-### Compito 7: finestre di RdpManager e rilascio 1.23.0
+### Task 7: finestre di RdpManager e rilascio 1.23.0
 
 **File:**
 - Crea: `src/RdpManager/UI/ChangePasswordDialog.cs`
@@ -350,7 +350,7 @@ Passi di `ChangePasswordAsync`:
 
 ## Parte 3 — marshmelloVPN 2.3.0 (repository `C:\Users\utente\Documents\marshmelloVPN`)
 
-### Compito 8: Core — cambio password, spostamento, cambio utente
+### Task 8: Core — cambio password, spostamento, cambio utente
 
 **File:**
 - Modifica: `src/MarshmelloVpn.Core/SyncHttp.cs` (`LoginAsync` 167), `src/MarshmelloVpn.Core/SyncService.cs`
@@ -391,7 +391,7 @@ Passi di `ChangePasswordAsync`:
 - [ ] **Passo 4:** filtro superato e tutto `tests/MarshmelloVpn.Tests` superato.
 - [ ] **Passo 5:** commit.
 
-### Compito 9: plancia — accesso, menu account, rilascio 2.3.0
+### Task 9: plancia — accesso, menu account, rilascio 2.3.0
 
 **File:**
 - Modifica: `src/RdpManagerVpn/PlanciaForm.cs` (riga account 173, `RefreshAccount` ~365, `SignIn` ~865)
@@ -404,7 +404,7 @@ Passi di `ChangePasswordAsync`:
   della plancia
 
 **Interfacce:**
-- Consuma: Compito 8.
+- Consuma: Task 8.
 - Produce:
   - Senza account, al posto dell'elenco, un riquadro con server, utente, password, «Accedi» e «Registrati…» (codice di
     registrazione).
@@ -425,7 +425,7 @@ Passi di `ChangePasswordAsync`:
 - [ ] **Passo 4:** tutto `tests/MarshmelloVpn.Tests` superato; avvio vero della plancia con l'account di prova.
 - [ ] **Passo 5:** CHANGELOG 2.3.0, commit, `scripts/release.ps1` con la 2.3.0, controllo CI, pulizia.
 
-### Compito 10: prova vera sul server di casa (dopo i tre rilasci)
+### Task 10: prova vera sul server di casa (dopo i tre rilasci)
 
 - [ ] Account di prova `prova-account-<data>` creato con il codice di registrazione (mai stampare chiavi).
 - [ ] Reimposta dal web con un amministratore. Poi accesso con la provvisoria da RdpManager e da marshmelloVPN, scelta
