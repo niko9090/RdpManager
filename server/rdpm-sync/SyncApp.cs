@@ -61,7 +61,11 @@ public static class SyncApp
                 catch (Exception ex) { log.LogError(ex, "VPN: allineamento iniziale di wg0.conf non riuscito"); }
             }));
 
-        app.MapGet("/health", () => Results.Json(new { status = "ok", version = Version }));
+        // relay: il server ha il collegamento della VPN via HTTPS (/v1/vpn/relay), per le prove e per vederlo a colpo d'occhio.
+        app.MapGet("/health", () => Results.Json(new { status = "ok", version = Version, relay = true }));
+
+        // ---------- VPN via HTTPS (relay WebSocket verso WireGuard, senza account: vedi VpnRelay) ----------
+        new VpnRelay(options, () => vpn.Enabled, log).Map(app);
 
         // ---------- amministrazione ----------
         IResult? AdminCheck(HttpContext ctx)

@@ -48,6 +48,17 @@ public sealed class SyncOptions
     public string VpnLanEndpoint { get; set; } = "";
     public int MaxDevicesPerAccount { get; set; } = 20;
 
+    /// <summary>
+    /// Dove il collegamento via HTTPS (relay WebSocket <c>/v1/vpn/relay</c>) consegna i pacchetti WireGuard: IP:porta del
+    /// WireGuard del server (RDPM_VPN_RELAY_TARGET). rdpm-sync condivide la rete del contenitore wireguard, quindi
+    /// wireguard-go risponde su 127.0.0.1:51820. Un valore non valido lascia quello predefinito (con un avviso nel registro).
+    /// </summary>
+    public string VpnRelayTarget { get; set; } = VpnRelay.DefaultTarget;
+    /// <summary>Ogni quanto il relay manda al cliente un frame di controllo WebSocket (keep-alive). Variabile solo nelle prove.</summary>
+    public TimeSpan VpnRelayPingInterval { get; set; } = TimeSpan.FromSeconds(20);
+    /// <summary>Il relay chiude dopo questo tempo senza datagrammi in nessuna delle due direzioni. Variabile solo nelle prove.</summary>
+    public TimeSpan VpnRelayIdleTimeout { get; set; } = TimeSpan.FromSeconds(120);
+
     /// <summary>Nomi utente (separati da virgola) che nella pagina web /vpn possono revocare i dispositivi. Vuoto = nessuno.</summary>
     public string WebAdmins { get; set; } = "";
 
@@ -88,6 +99,7 @@ public sealed class SyncOptions
         o.VpnEndpoint = V("RDPM_VPN_ENDPOINT") ?? o.VpnEndpoint;
         o.VpnDns = V("RDPM_VPN_DNS") ?? "";
         o.VpnLanEndpoint = V("RDPM_VPN_LAN_ENDPOINT") ?? "";
+        o.VpnRelayTarget = V("RDPM_VPN_RELAY_TARGET") ?? o.VpnRelayTarget;
         o.WebAdmins = V("RDPM_SYNC_WEB_ADMINS") ?? "";
         if (int.TryParse(V("RDPM_VPN_MAX_DEVICES"), out var md) && md is > 0 and <= 250)
             o.MaxDevicesPerAccount = md;
