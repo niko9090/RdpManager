@@ -112,8 +112,8 @@ lascia nulla nel database.
 
 Certe reti (per esempio il firewall di un'azienda) riconoscono WireGuard dal contenuto e lo bloccano dopo il primo
 pacchetto: cambiare porta UDP non basta. L'HTTPS verso questo server invece passa. Quando WireGuard in UDP non riceve
-risposta, marshmelloVPN (Windows dalla 2.4.0, Android dalla 1.1.0) manda gli stessi pacchetti WireGuard dentro un
-WebSocket, da solo:
+risposta, marshmelloVPN (Windows dalla 2.4.0, Android dalla 1.1.0) e la VPN di RdpManager per Linux (dopo la 1.23.0)
+mandano gli stessi pacchetti WireGuard dentro un WebSocket, da soli:
 
 - indirizzo `wss://<tuo-dominio>:8443/v1/vpn/relay`, lo stesso della plancia. Caddy inoltra già tutto a rdpm-sync e
   gestisce da solo l'upgrade WebSocket: **non va toccato**, e sul router non si apre niente di nuovo;

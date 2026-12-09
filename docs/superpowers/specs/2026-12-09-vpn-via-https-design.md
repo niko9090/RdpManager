@@ -1,7 +1,8 @@
 # marshmelloVPN: collegamento di riserva via HTTPS
 
 Data: 2026-12-09. Riguarda il server rdpm-sync (questo repository), marshmelloVPN per Windows
-(`C:\Users\utente\Documents\marshmelloVPN`) e marshmelloVPN per Android (`C:\Users\utente\Documents\marshmelloVPN-android`).
+(`C:\Users\utente\Documents\marshmelloVPN`), marshmelloVPN per Android (`C:\Users\utente\Documents\marshmelloVPN-android`) e
+la VPN di RdpManager per Linux (questo repository, sezione «Linux»).
 
 ## Perché
 
@@ -143,10 +144,78 @@ Gli errori di rete o TLS sono un tentativo fallito come gli altri.
 - il registro scrive il modo in uso, per esempio «Tunnel acceso (via HTTPS: la rete blocca WireGuard)»;
 - lo stato mostrato all'utente aggiunge «via HTTPS» quando il relay è in uso.
 
+## Linux (VPN di RdpManager)
+
+Su Linux non c'è il servizio di marshmelloVPN: il tunnel lo porta su l'app RdpManager, con NetworkManager (`nmcli`, senza
+password) oppure con `wg-quick` tramite `pkexec`, che chiede la password di amministratore a ogni comando. Valgono le regole
+comuni (indirizzo 1-2-3, TLS non controllato con SNI e Host, ponte, 20/30 s, server senza relay, registro), con queste
+differenze.
+
+**Codice:**
+- indirizzo, ponte e percorso sono in `RdpManager.Core` (`VpnRelay`, `VpnRelayBridge`, `VpnRelayRoute`), presi da
+  MarshmelloVpn.Core senza API di Windows;
+- proxy: quello predefinito di .NET, che su Linux legge `https_proxy`, `http_proxy` e `no_proxy`;
+- comandi in `LinuxWireGuard`, supervisione in `LinuxVpnAutoConnector`, rete locale in `LinuxLocalNetwork`.
+
+**Ponte nel processo dell'app:**
+- in UDP il tunnel resta quello di prima, con l'endpoint vero: niente cambia per chi non è bloccato;
+- col relay il tunnel si riaccende col `.conf` che ha `Endpoint = 127.0.0.1:<porta del ponte>`. NetworkManager lo reimporta
+  senza chiedere niente. Con `wg-quick` il tunnel non si spegne: cambia solo l'endpoint del peer con
+  `pkexec wg set <tunnel> peer <chiave pubblica> endpoint <endpoint>`, una sola richiesta della password invece delle due di
+  down e up. Il registro e il testo della finestra dicono che con wg-quick quel passaggio chiede la password;
+- se l'app si chiude sul relay il tunnel resta su e il ponte muore. Al prossimo avvio la regola «acceso ma non risponde» lo
+  sistema da sola.
+
+**Profilo:**
+- `Relay` sta in `vpn.json` (`VpnProfile.Relay`). Lo scrive la regola 2 a ogni registrazione del PC
+  (`VpnProvisioning.Apply` con l'indirizzo del server dell'account): se l'indirizzo non è https resta vuoto e vale la regola 3;
+  le chiamate senza indirizzo (rotazione e nuova registrazione della chiave) non lo toccano. Importare il file di un altro
+  server lo svuota;
+- il `.conf` per wg-quick e NetworkManager non contiene `Relay`, come già `LanEndpoint`: lo rifiuterebbero;
+- `VpnProfile.SempreViaHttps` è la scelta «Collegamento»; nei profili vecchi è falso (automatico).
+
+**Il tunnel risponde?**
+- se `wg show <tunnel> latest-handshakes` si legge (di solito serve root): un handshake dall'inizio del tentativo, oppure,
+  fuori dai tentativi, negli ultimi 180 s;
+- altrimenti un ping a `10.66.0.1` (`VpnDefaults.ServerAddress`) con al massimo 2 s, senza root: il server risponde;
+- se le `AllowedIPs` del profilo non portano 10.66.0.1 nel tunnel (un server diverso) non si può sapere: niente supervisione,
+  come prima.
+
+**Supervisione:**
+- dopo un'accensione (anche dal pannello, da una sessione o da un'importazione), o con un tunnel acceso che non risponde,
+  il controllo gira ogni 5 s finché il tunnel risponde, poi ogni 60 s come prima. Un cambio degli indirizzi del PC anticipa
+  il controllo;
+- ordine: l'endpoint scelto come prima (LAN o pubblico, `VpnEndpointChoice`) in UDP → relay → di nuovo dall'inizio. 20 s in
+  UDP, 30 s col relay. Un tunnel che risponde e poi smette ha ancora i suoi 20 o 30 s nel modo in uso prima di cambiare;
+- dopo un giro completo a vuoto, 2 minuti di pausa; intanto il tunnel resta nel modo in cui è;
+- relay conosciuto per caso: una sola riprova UDP dopo 15 minuti, come su Windows (solo NetworkManager);
+- restano i 3 fallimenti di fila (`MaxFailures`) e lo spegnimento voluto (`StoppedByUser`);
+- la supervisione, come la riaccensione di prima, c'è solo con «Collega da sola all'avvio e se cade» attiva.
+
+**wg-quick:** non si gira in tondo, perché ogni cambio chiede la password. Al massimo un passaggio a HTTPS per ogni
+accensione chiesta; il ritorno all'UDP solo alla prossima accensione. Se anche il relay non risponde si aspetta.
+
+**Cambio di rete** (sottoinsieme delle regole Windows):
+- nessun IPv4 e nessun gateway in comune con la rete dell'accensione. Contano solo le schede con un gateway, tunnel escluso;
+- stabile per 6 s, almeno 60 s tra due riaccensioni;
+- con NetworkManager si ricomincia dal primo modo. Con wg-quick il tunnel resta com'è (riaccenderlo chiederebbe la
+  password), ma il passaggio a HTTPS torna possibile;
+- in tutti e due i casi si dimenticano la risposta «senza relay» e la riprova UDP già fatta.
+
+**Tutto il traffico nel tunnel:** Linux non ha «Uscita da casa». Se le `AllowedIPs` del profilo coprono l'IPv4 del server del
+relay (o del proxy) il relay si salta, con una riga nel registro, come su Android. Con «sempre via HTTPS» si usa allora l'UDP.
+
+**Impostazione e stato:**
+- nel pannello marshmelloVPN, «Collegamento: Automatico / Sempre via HTTPS», salvata nel profilo. Con la VPN accesa vale
+  subito (con wg-quick: una richiesta della password);
+- lo stato dice «Accesa via HTTPS» e l'avviso «VPN collegata via HTTPS: la rete blocca WireGuard.» quando il relay è in uso;
+- il registro scrive il modo in uso, per esempio «Tunnel acceso (via HTTPS: la rete blocca WireGuard).».
+
 ## Rilasci
 
 - rdpm-sync 1.3.0, sul NAS;
 - marshmelloVPN Windows 2.4.0;
-- marshmelloVPN Android 1.1.0.
+- marshmelloVPN Android 1.1.0;
+- RdpManager per Linux, nella versione dopo la 1.23.0.
 
 I client nuovi funzionano anche con un server senza relay (regola «Server senza relay»). I client vecchi non cambiano.
