@@ -122,7 +122,7 @@ public sealed class VpnRelay
                 finally
                 {
                     _log.LogInformation(
-                        "VPN via HTTPS: collegamento chiuso da {Ip} dopo {Durata:0.0} s ({Motivo}): {VersoWireGuard} byte verso WireGuard, {VersoCliente} byte verso il cliente",
+                        "VPN via HTTPS: collegamento di {Ip} chiuso dopo {Durata:0.0} s ({Motivo}): {VersoWireGuard} byte verso WireGuard, {VersoCliente} byte verso il cliente",
                         ip, Stopwatch.GetElapsedTime(started).TotalSeconds, reason, session.BytesToWireGuard, session.BytesToClient);
                 }
             }
