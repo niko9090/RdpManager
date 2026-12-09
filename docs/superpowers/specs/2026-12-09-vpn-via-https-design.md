@@ -98,12 +98,17 @@ l'app scrive `Relay` usando la regola 2.
 **Quando un tentativo funziona:**
 - il primo handshake rende «conosciuto» quel modo. Si resta lì finché la rete non cambia o il tunnel non risponde più
   (5 minuti senza handshake): allora si sceglie di nuovo dall'inizio;
-- col relay in uso, se cambiano gli indirizzi IPv4 locali e restano diversi per almeno 6 s (`NetworkChangeDelay`), si
-  ricomincia dall'UDP. Sulle reti che lo lasciano passare l'UDP è più veloce.
+- se cambiano gli indirizzi IPv4 locali e restano diversi per almeno 6 s (`NetworkChangeDelay`), si ricomincia dal
+  primo modo in qualunque modo si sia, anche se è lo stesso UDP già in uso. Costa un paio di secondi di VPN spenta, ma
+  serve: senza riaccendere nessun handshake nuovo parte prima del rinnovo, e una rete che blocca WireGuard (per esempio
+  arrivando in azienda dal 5G) si scoprirebbe solo dopo i 5 minuti. Col relay in uso, poi, sulle reti che lasciano
+  passare l'UDP è più veloce tornarci.
 
 **Server senza relay** (risposta HTTP 404, oppure 400 o 426 all'upgrade):
-- per il resto della sessione del servizio o dell'app il relay non si prova più;
-- una riga nel registro: «Il server non ha il collegamento via HTTPS: aggiornalo.»
+- il relay non si prova più finché gli indirizzi IPv4 locali non cambiano, e comunque per al massimo 1 ora. Quelle
+  risposte possono venire anche da un proxy aziendale;
+- una riga nel registro: «Il server non ha risposto al collegamento via HTTPS (HTTP <codice>): se il server non è
+  aggiornato va aggiornato.»
 
 Gli errori di rete o TLS sono un tentativo fallito come gli altri.
 
