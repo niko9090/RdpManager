@@ -104,6 +104,22 @@ l'app scrive `Relay` usando la regola 2.
   arrivando in azienda dal 5G) si scoprirebbe solo dopo i 5 minuti. Col relay in uso, poi, sulle reti che lasciano
   passare l'UDP è più veloce tornarci.
 
+- il relay può diventare «conosciuto» per caso: per esempio il server torna proprio durante il tentativo relay. Quindi,
+  senza «sempre via HTTPS», 15 minuti dopo che il relay è diventato conosciuto si fa **una sola** riprova dall'UDP. Se
+  fallisce si torna al relay e non si riprova più fino al prossimo cambio di rete. Windows dalla 2.4.0; Android lo
+  avrà in una versione successiva, ma il telefono cambia rete spesso e ricomincia comunque;
+- un giro completo dei modi senza nessun handshake (server spento o Internet assente) aspetta 2 minuti prima del giro
+  successivo, così l'adattatore non si ricrea di continuo e il registro non si riempie.
+
+**Cosa conta come cambio di rete su Windows:**
+- la rete nuova non ha nessun indirizzo IPv4 e nessun gateway in comune con quella dell'accensione, oppure il PC è
+  passato dentro o fuori la rete del server;
+- una scheda in più o in meno (cavo e Wi-Fi insieme, dock, hotspot USB) non conta: WireGuard cambia strada da solo;
+- tra due riaccensioni per cambio di rete passano almeno 60 s.
+
+**Uscita da casa:** i 45 s senza handshake che la sospendono si contano dalla sua accensione, non dall'inizio di ogni
+tentativo. Altrimenti il giro dei modi la terrebbe accesa per sempre, e il PC resterebbe senza Internet.
+
 **Server senza relay** (risposta HTTP 404, oppure 400 o 426 all'upgrade):
 - il relay non si prova più finché gli indirizzi IPv4 locali non cambiano, e comunque per al massimo 1 ora. Quelle
   risposte possono venire anche da un proxy aziendale;
