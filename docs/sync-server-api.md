@@ -67,7 +67,8 @@ ultimi 16 byte: tag GCM
 ## 3. Endpoint
 
 ### `GET /health`
-Senza login. `200 {"status":"ok","version":"1.0.0"}`.
+Senza login. `200 {"status":"ok","version":"1.3.0","relay":true}`. `relay` (dalla 1.3): il server ha il collegamento della VPN
+via HTTPS (`GET /v1/vpn/relay`); un server più vecchio non ha il campo.
 
 ### `POST /v1/login`
 Richiesta: `{"username":"mario","password":"<segretoAccesso>","deviceName":"PC-Ufficio"}` (`deviceName` facoltativo, max 64).
@@ -243,6 +244,28 @@ Il PC genera la coppia di chiavi WireGuard e manda **solo la chiave pubblica**. 
   same_account` (stesso account del token), `401`/`429` dalle credenziali del vecchio account (stessi limiti del login),
   `404 not_found` (`{name}` non è un PC del vecchio account), `409 name_taken` (il nuovo account ha già un PC con quel nome:
   nulla si sposta).
+
+### VPN via HTTPS: `GET /v1/vpn/relay` (WebSocket, senza login; dalla 1.3)
+Collegamento di riserva per le reti che bloccano WireGuard in UDP (protocollo «relay» versione 1): il client manda gli stessi
+pacchetti WireGuard dentro un WebSocket (RFC 6455 su HTTP/1.1) verso lo stesso host e la stessa porta del server, per esempio
+`wss://vpn.example.com:8443/v1/vpn/relay`.
+- Il client chiede il sottoprotocollo `marshmellovpn-relay.1` (`Sec-WebSocket-Protocol`); il server lo conferma nella risposta 101.
+- Un messaggio binario = un datagramma UDP di WireGuard, da 1 a 2048 byte (può arrivare in più frammenti), nei due sensi. Per
+  ogni collegamento il server apre un socket UDP verso il WireGuard del server (`RDPM_VPN_RELAY_TARGET`, predefinito
+  `127.0.0.1:51820`): ogni messaggio diventa un datagramma, ogni datagramma ricevuto un messaggio binario. Un messaggio vuoto
+  si ignora; il client ignora i messaggi di testo.
+- Il server chiude con `1009` un messaggio oltre 2048 byte, con `1003` un messaggio di testo, con `1000` dopo 120 s senza
+  datagrammi in nessuna delle due direzioni (con il keepalive di 25 s di WireGuard non succede mentre il tunnel è vivo), con
+  `1001` quando si spegne e con `1011` per un errore verso WireGuard. Ogni 20 s manda un frame di controllo WebSocket
+  (keep-alive di ASP.NET Core: con .NET 8 è un Pong non richiesto, RFC 6455 §5.5.3, che il client non deve confermare).
+- Nessun token: WireGuard autentica e cifra ogni pacchetto con le chiavi dei due lati, e il relay raggiunge solo la porta di
+  WireGuard, che scarta tutto ciò che non è suo. Per lo stesso motivo il client può non controllare il certificato TLS.
+- Errori prima dell'upgrade, in JSON come le altre rotte: `400 websocket_required` (richiesta che non è WebSocket),
+  `400 relay_protocol` (manca il sottoprotocollo), `429 relay_busy` (già 64 collegamenti aperti in tutto o 8 dallo stesso
+  indirizzo del cliente, quello dei limiti di accesso), `503 vpn_disabled` (VPN spenta sul server), `503 vpn_unavailable`
+  (socket verso WireGuard non aperto). Un server più vecchio della 1.3 risponde `404`.
+- Registro del server: una riga all'apertura e una alla chiusura (indirizzo, durata, motivo, byte nei due sensi), mai il
+  contenuto dei pacchetti.
 
 ## 5. Cose volutamente non nella v1
 - Documenti multipli per account, cronologia delle versioni.

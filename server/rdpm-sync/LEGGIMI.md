@@ -90,7 +90,8 @@ Da salvare nelle copie di riserva (Hyper Backup): `./data/rdpm-sync.db` e `/volu
 - Dopo 5 accessi sbagliati (stesso indirizzo e stesso utente) il login si blocca per 15 minuti; la registrazione
   dall'app è limitata a 10 tentativi ogni 15 minuti per indirizzo.
 - Il log non contiene password, token né documenti (solo nome utente e indirizzo di eventi come accesso
-  riuscito/fallito, account creato, PC aggiunto/tolto dalla VPN).
+  riuscito/fallito, account creato, PC aggiunto/tolto dalla VPN). Dei collegamenti via HTTPS scrive apertura e chiusura
+  (indirizzo, durata, byte), mai il contenuto dei pacchetti.
 
 ## VPN automatica
 
@@ -106,6 +107,31 @@ Un utente vede e toglie solo i propri PC (quelli degli altri sono «inesistenti�
 suoi peer. Limite di 20 PC per account (`RDPM_VPN_MAX_DEVICES`). Senza `RDPM_VPN_CONF` o senza `server.pub` le
 chiamate rispondono `503 vpn_disabled`. Se `wg` non risponde, l'aggiunta fallisce con `503 vpn_unavailable` e non
 lascia nulla nel database.
+
+## VPN via HTTPS (collegamento di riserva, dalla 1.3)
+
+Certe reti (per esempio il firewall di un'azienda) riconoscono WireGuard dal contenuto e lo bloccano dopo il primo
+pacchetto: cambiare porta UDP non basta. L'HTTPS verso questo server invece passa. Quando WireGuard in UDP non riceve
+risposta, marshmelloVPN (Windows dalla 2.4.0, Android dalla 1.1.0) manda gli stessi pacchetti WireGuard dentro un
+WebSocket, da solo:
+
+- indirizzo `wss://<tuo-dominio>:8443/v1/vpn/relay`, lo stesso della plancia. Caddy inoltra già tutto a rdpm-sync e
+  gestisce da solo l'upgrade WebSocket: **non va toccato**, e sul router non si apre niente di nuovo;
+- per ogni collegamento rdpm-sync apre un socket UDP verso `RDPM_VPN_RELAY_TARGET` (predefinito `127.0.0.1:51820`):
+  condivide la rete del contenitore `wireguard`, quindi wireguard-go risponde lì. WireGuard vede il PC come
+  `127.0.0.1:<porta>` e col roaming gli risponde;
+- nessun accesso con account: WireGuard autentica e cifra ogni pacchetto con le chiavi dei due lati, e il relay raggiunge
+  solo la porta di WireGuard, che scarta tutto ciò che non è suo. Chi apre il WebSocket senza le chiavi non ottiene più di
+  chi manda pacchetti UDP alla 51820;
+- limiti: 64 collegamenti aperti in tutto e 8 per indirizzo del cliente (oltre: `429 relay_busy`); un messaggio = un
+  pacchetto da 1 a 2048 byte; un frame di controllo WebSocket ogni 20 s; chiusura dopo 120 s senza pacchetti in nessuna
+  delle due direzioni (con il keepalive di 25 s di WireGuard non succede mentre il tunnel è vivo). Con la VPN automatica
+  spenta risponde `503 vpn_disabled`;
+- `curl https://<tuo-dominio>:8443/health` risponde con `"relay": true` se il server ha il collegamento via HTTPS.
+
+Per vedere chi lo usa: `sudo /usr/local/bin/docker logs --tail 100 rdpm-sync | grep "VPN via HTTPS"` (una riga
+all'apertura e una alla chiusura, con indirizzo, durata, motivo e byte nei due sensi). Protocollo completo in
+`docs/sync-server-api.md`.
 
 ## Creare un account
 
@@ -143,6 +169,7 @@ In RdpManager l'indirizzo del server va scritto (nessun valore predefinito); con
 | `RDPM_VPN_ENDPOINT` | vuota (nessun default) | endpoint scritto nei profili |
 | `RDPM_VPN_DNS` | vuota | DNS scritto nei profili |
 | `RDPM_VPN_LAN_ENDPOINT` | vuota | endpoint del server dentro la LAN (es. `192.168.1.10:51820`), scritto nei profili: i PC in LAN lo usano al posto di quello pubblico (niente hairpin NAT). `docker-compose.yml` lo passa al contenitore; vuota = nessun endpoint LAN |
+| `RDPM_VPN_RELAY_TARGET` | `127.0.0.1:51820` | dove il collegamento via HTTPS (`/v1/vpn/relay`) consegna i pacchetti WireGuard, come IP:porta (un valore non valido lascia il predefinito, con un avviso nel log). `docker-compose.yml` lo passa al contenitore |
 | `RDPM_VPN_INTERFACE`, `RDPM_VPN_WG` | `wg0`, `wg` | interfaccia e comando `wg` |
 | `RDPM_VPN_MAX_DEVICES` | `20` | PC per account |
 | `RDPM_SYNC_MAX_FILE_MB` | `100` | dimensione massima di un file scambiato fra i PC (1–2048) |
