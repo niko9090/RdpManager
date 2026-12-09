@@ -15,6 +15,16 @@ public sealed class VpnProfile
     public string LanEndpoint { get; set; } = "";
     /// <summary>Segno: si è già chiesto al server l'endpoint LAN (profili nati prima che esistesse), per non richiederlo a ogni avvio.</summary>
     public bool LanEndpointAsked { get; set; }
+    /// <summary>
+    /// Indirizzo <c>wss://</c> del collegamento via HTTPS dato dal server dell'account (regola 2 di <see cref="VpnRelay"/>);
+    /// vuoto nei vpn.json vecchi: allora lo si ricava dall'endpoint.
+    /// </summary>
+    public string Relay { get; set; } = "";
+    /// <summary>
+    /// «Collegamento: sempre via HTTPS» invece di automatico (prima WireGuard in UDP, il collegamento via HTTPS solo se non
+    /// risponde). Falso nei vpn.json vecchi.
+    /// </summary>
+    public bool SempreViaHttps { get; set; }
     public string ServerPublicKey { get; set; } = "";
     public string Dns { get; set; } = "";
     public string AllowedIPs { get; set; } = VpnDefaults.Network;
@@ -58,6 +68,8 @@ public sealed class VpnProfile
             PeerPublicKey = ServerPublicKey,
             Endpoint = Endpoint,
             LanEndpoint = LanEndpoint,
+            Relay = Relay,
+            AlwaysRelay = SempreViaHttps,
             AllowedIPs = AllowedIPs.Length > 0 ? AllowedIPs : VpnDefaults.Network,
             PersistentKeepalive = PersistentKeepalive,
         };

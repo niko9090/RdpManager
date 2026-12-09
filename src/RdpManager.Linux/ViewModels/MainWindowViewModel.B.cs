@@ -91,11 +91,24 @@ public sealed partial class MainWindowViewModel
                     Notice("Sincronizzazione o VPN non riuscite all'avvio: " + ex.Message);
                 }
             });
-        _vpnAuto = new LinuxVpnAutoConnector(VpnFactory(), () => VpnProfile.Load(VpnProfilePath));
+        var vpn = VpnFactory();
+        _vpnAuto = new LinuxVpnAutoConnector(vpn, () => VpnProfile.Load(VpnProfilePath));
+        // Accensione dal pannello, da una sessione o da un'importazione, o rete cambiata: controllo ravvicinato.
+        vpn.Started += PokeVpnWatch;
+        _vpnStartedSource = vpn;
+        try
+        {
+            System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+        }
+        catch (Exception ex) when (ex is System.Net.NetworkInformation.NetworkInformationException or PlatformNotSupportedException)
+        {
+        }
         _vpnRecovery = new LinuxVpnKeyRecovery(VpnFactory(), () => VpnProfile.Load(VpnProfilePath),
             () => SyncService.SignedIn, (name, key, ct) => SyncService.RequestVpnAsync(name, key, ct), profilePath: () => VpnProfilePath);
+        // Un colpo solo, ripianificato alla fine di ogni giro col tempo che chiede il supervisore (5 s finché il tunnel non
+        // risponde, 60 s dopo). Il timer c'è prima del primo giro, così la sua ripianificazione non si perde.
+        _vpnWatch = new Timer(_ => _ = AutoConnectVpnAsync(), null, LinuxVpnAutoConnector.SlowCheck, Timeout.InfiniteTimeSpan);
         _ = AutoConnectVpnAsync();
-        _vpnWatch = new Timer(_ => _ = AutoConnectVpnAsync(), null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
         _syncPoll = new Timer(_ => _ = RunSyncAsync(manual: false), null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
         _filesWatch = new Timer(_ => _ = CheckIncomingFilesAsync(), null, TimeSpan.FromSeconds(VpnDashboardModel.RefreshSeconds),
             TimeSpan.FromSeconds(VpnDashboardModel.RefreshSeconds));
@@ -130,6 +143,23 @@ public sealed partial class MainWindowViewModel
     private LinuxVpnKeyRecovery? _vpnRecovery;
     private Timer? _vpnWatch;
     private int _vpnAutoRunning;
+    private LinuxWireGuard? _vpnStartedSource;
+
+    private void PokeVpnWatch() => TryChangeVpnWatch(LinuxVpnAutoConnector.FastCheck);
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e) => TryChangeVpnWatch(TimeSpan.FromSeconds(1));
+
+    private void TryChangeVpnWatch(TimeSpan due)
+    {
+        try
+        {
+            _vpnWatch?.Change(due, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+            // programma in chiusura
+        }
+    }
 
     /// <summary>Connessione automatica della VPN (avvio e ricollegamento): un giro alla volta, errori nel registro.</summary>
     internal async Task AutoConnectVpnAsync()
@@ -154,6 +184,8 @@ public sealed partial class MainWindowViewModel
         finally
         {
             Interlocked.Exchange(ref _vpnAutoRunning, 0);
+            if (!_shutdown.IsCancellationRequested)
+                TryChangeVpnWatch(auto.NextCheck);
         }
     }
 
@@ -162,6 +194,15 @@ public sealed partial class MainWindowViewModel
     {
         SaveOpenSessions();
         _shutdown.Cancel();
+        if (_vpnStartedSource is { } vpn)
+            vpn.Started -= PokeVpnWatch;
+        try
+        {
+            System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        }
+        catch (Exception ex) when (ex is System.Net.NetworkInformation.NetworkInformationException or PlatformNotSupportedException)
+        {
+        }
         _syncDelay?.Dispose();
         _syncPoll?.Dispose();
         _vpnWatch?.Dispose();

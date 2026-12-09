@@ -27,6 +27,14 @@
       <TextBlock Text="{Binding Message}" TextWrapping="Wrap" />
       <Button Classes="accent" Content="{Binding ToggleText}" Command="{Binding ToggleCommand}" HorizontalAlignment="Left" />
       <CheckBox IsChecked="{Binding AutoConnect}" Content="Collega da sola all'avvio e se cade" Margin="0,6,0,0" />
+      <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
+        <TextBlock Text="Collegamento:" VerticalAlignment="Center" />
+        <ComboBox SelectedIndex="{Binding ConnectionModeIndex}" MinWidth="200"
+                  ToolTip.Tip="Automatico: WireGuard in UDP e, se la rete lo blocca, il collegamento via HTTPS. Sempre via HTTPS: salta l'UDP (reti che bloccano WireGuard dopo qualche minuto)">
+          <ComboBoxItem Content="Automatico" />
+          <ComboBoxItem Content="Sempre via HTTPS" />
+        </ComboBox>
+      </StackPanel>
 
       <Expander Header="Avanzate" Margin="0,12,0,0">
         <StackPanel Spacing="6">

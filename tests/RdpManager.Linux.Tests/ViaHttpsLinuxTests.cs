@@ -1,0 +1,421 @@
+using System.Net;
+using RdpManager.Core;
+using RdpManager.Linux.Features;
+using RdpManager.Platform.Linux;
+
+namespace RdpManager.Linux.Tests;
+
+/// <summary>Il ponte del collegamento via HTTPS, finto: dà una porta su 127.0.0.1 e ricorda cosa gli si è chiesto.</summary>
+internal sealed class FakeRelayBridge(int port) : IVpnRelayBridge
+{
+    public Uri? Address { get; private set; }
+    public IPAddress? ServerIp { get; private set; }
+    public bool Disposed { get; private set; }
+    public HttpStatusCode? RelayMissingStatus { get; set; }
+    public bool Connected { get; set; }
+
+    public IPEndPoint Start(Uri address, IPAddress? serverIp)
+    {
+        Address = address;
+        ServerIp = serverIp;
+        return new IPEndPoint(IPAddress.Loopback, port);
+    }
+
+    public void Dispose() => Disposed = true;
+}
+
+/// <summary>
+/// Un PC Linux finto per la VPN: nmcli o wg-quick (con pkexec) che ricordano l'endpoint di ogni accensione, il ping al
+/// server nel tunnel che risponde solo con gli endpoint che «passano» (<see cref="Works"/>), un orologio e la rete locale.
+/// «wg show» senza root non si legge, come di solito.
+/// </summary>
+internal sealed class FakeLinuxVpnWorld
+{
+    public const string Udp = "vpn.example.org:51820";
+    public static readonly DateTime Start = new(2026, 12, 9, 8, 0, 0, DateTimeKind.Utc);
+    private static readonly ProcessResult Ok = new(0, "", "");
+
+    public DateTime Now = Start;
+    public bool Active;
+    public string? Endpoint;
+    public Func<string?, bool> Works = _ => true;
+    public HttpStatusCode? NextBridgeMissing;
+    public List<string> Endpoints { get; } = [];
+    public List<FakeRelayBridge> Bridges { get; } = [];
+    public List<string> Log { get; } = [];
+    public LinuxLocalNetwork Network = new([IPAddress.Parse("192.168.1.50")], [IPAddress.Parse("192.168.1.1")]);
+    public RecordingRunner Runner { get; }
+    public LinuxWireGuard Vpn { get; }
+    public int Pings;
+
+    public FakeLinuxVpnWorld(LinuxVpnBackend backend = LinuxVpnBackend.NetworkManager)
+    {
+        // Nella cartella delle prove, tolta a fine esecuzione: con wg-quick il .conf resta finché il tunnel è acceso.
+        var conf = Path.Combine(AppPaths.TestRoot!, "via-https", Guid.NewGuid().ToString("N") + ".conf");
+        Runner = new RecordingRunner((file, args) =>
+        {
+            if (file == "nmcli")
+            {
+                if (args.Contains("import"))
+                    Endpoints.Add(Endpoint = EndpointIn(File.ReadAllText(args[^1])));
+                else if (args.Contains("delete") || args.Contains("down"))
+                    Active = false;
+                else if (args.Contains("up"))
+                    Active = true;
+                else if (args.Contains("--active"))
+                    return new ProcessResult(0, Active ? "RdpManager:wireguard:RdpManager\n" : "", "");
+                return Ok;
+            }
+            if (file == "pkexec")
+            {
+                if (args[0] == "wg-quick" && args[1] == "up")
+                {
+                    Endpoints.Add(Endpoint = EndpointIn(File.ReadAllText(args[2])));
+                    Active = true;
+                }
+                else if (args[0] == "wg-quick" && args[1] == "down")
+                    Active = false;
+                else if (args[0] == "wg" && args[1] == "set")
+                    Endpoints.Add(Endpoint = args[^1]);
+                return Ok;
+            }
+            if (file == "ip")
+                return new ProcessResult(Active ? 0 : 1, "", "");
+            if (file == "wg")
+                return new ProcessResult(1, "", "Unable to access interface: Operation not permitted");
+            return Ok;
+        });
+        Vpn = new LinuxWireGuard(Runner, conf, backend, () => [IPAddress.Parse("10.0.0.5")],
+            newBridge: () =>
+            {
+                var bridge = new FakeRelayBridge(40000 + Bridges.Count) { RelayMissingStatus = NextBridgeMissing };
+                Bridges.Add(bridge);
+                return bridge;
+            },
+            findRoute: (_, _) => Task.FromResult(new VpnRelayRoute(IPAddress.Parse("198.51.100.7"))),
+            ping: (_, _, _) =>
+            {
+                Pings++;
+                return Task.FromResult(Active && Works(Endpoint));
+            },
+            log: Log.Add);
+    }
+
+    private static string EndpointIn(string conf) =>
+        conf.Split('\n').First(l => l.StartsWith("Endpoint = ", StringComparison.Ordinal))["Endpoint = ".Length..].Trim();
+
+    public static VpnProfile Profile(bool alwaysHttps = false, string allowedIps = "10.66.0.0/24")
+    {
+        var p = new VpnProfile
+        {
+            Address = "10.66.0.2/32", Endpoint = Udp, AllowedIPs = allowedIps, SempreViaHttps = alwaysHttps,
+            ServerPublicKey = WireGuardKeys.Generate().Item2,
+        };
+        p.GenerateKeys();
+        return p;
+    }
+
+    public LinuxVpnAutoConnector Auto(VpnProfile profile) =>
+        new(Vpn, () => profile, () => true, () => Now, () => Network, Log.Add);
+
+    /// <summary>Fa girare il supervisore come il timer dell'app (ogni <see cref="LinuxVpnAutoConnector.NextCheck"/>) fino al secondo dato.</summary>
+    public async Task<List<string>> RunUntilAsync(LinuxVpnAutoConnector auto, double secondsFromStart)
+    {
+        var notices = new List<string>();
+        while (Now <= Start.AddSeconds(secondsFromStart))
+        {
+            if (await auto.TickAsync() is { Length: > 0 } notice)
+                notices.Add(notice);
+            Now += auto.NextCheck;
+        }
+        return notices;
+    }
+
+    public static bool IsRelay(string? endpoint) => endpoint is not null && endpoint.StartsWith("127.0.0.1:", StringComparison.Ordinal);
+}
+
+public class ViaHttpsLinuxWireGuardTests
+{
+    private static WireGuardConfig Config(string allowedIps = "10.66.0.0/24") => FakeLinuxVpnWorld.Profile(allowedIps: allowedIps).ToConfig();
+
+    [Fact]
+    public void ConfPerWgQuickENetworkManager_SenzaRelay_EComandoPerCambiareSoloLEndpoint()
+    {
+        var cfg = Config() with { Relay = "wss://sync.example.com/v1/vpn/relay", AlwaysRelay = true };
+        var text = LinuxWireGuardCommands.ConfText(cfg);
+        Assert.DoesNotContain("Relay", text);
+        Assert.Contains("Endpoint = " + FakeLinuxVpnWorld.Udp, text);
+        Assert.Equal("pkexec wg set RdpManager peer CHIAVE endpoint 127.0.0.1:40000",
+            LinuxWireGuardCommands.WgSetEndpoint("CHIAVE", "127.0.0.1:40000").ToString());
+    }
+
+    [Fact]
+    public async Task SempreViaHttps_SiAccendeSubitoColPonte_ESpegnendoIlPonteSiChiude()
+    {
+        var w = new FakeLinuxVpnWorld();
+        var cfg = FakeLinuxVpnWorld.Profile(alwaysHttps: true).ToConfig();
+        var r = await w.Vpn.ConnectAsync(cfg);
+        Assert.True(r.Success);
+        Assert.Contains("via HTTPS", r.Message);
+        Assert.Equal(["127.0.0.1:40000"], w.Endpoints);
+        Assert.Equal(LinuxVpnPath.Relay, w.Vpn.CurrentPath);
+        Assert.Equal(1, w.Vpn.StartCount);
+        var bridge = Assert.Single(w.Bridges);
+        Assert.Equal(new Uri("wss://vpn.example.org:8443/v1/vpn/relay"), bridge.Address);
+        Assert.Equal(IPAddress.Parse("198.51.100.7"), bridge.ServerIp);
+        Assert.Contains(w.Log, l => l.Contains("via HTTPS") && l.Contains("127.0.0.1:40000"));
+
+        Assert.True((await w.Vpn.DisconnectAsync()).Success);
+        Assert.True(bridge.Disposed);
+        Assert.Equal(LinuxVpnPath.Udp, w.Vpn.CurrentPath);
+    }
+
+    [Fact]
+    public async Task Risponde_HandshakeLeggibilePrimaDelPing_PoiPing_SenzaReteDelServerNonSiSa()
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var handshake = "";
+        var pings = 0;
+        var runner = new RecordingRunner((file, _) => file == "wg"
+            ? (handshake.Length > 0 ? new ProcessResult(0, "chiave\t" + handshake + "\n", "") : new ProcessResult(1, "", "permesso negato"))
+            : new ProcessResult(0, "", ""));
+        var vpn = new LinuxWireGuard(runner, Path.Combine(AppPaths.TestRoot!, "risponde.conf"), LinuxVpnBackend.NetworkManager,
+            ping: (ip, timeout, _) =>
+            {
+                Assert.Equal(IPAddress.Parse(VpnDefaults.ServerAddress), ip);
+                Assert.Equal(TimeSpan.FromSeconds(2), timeout);
+                pings++;
+                return Task.FromResult(false);
+            });
+        var since = DateTime.UtcNow.AddSeconds(-30);
+
+        handshake = now.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True(await vpn.RespondsAsync(Config(), since));
+        Assert.Equal(0, pings);                          // con «wg show» leggibile e un handshake nuovo il ping non serve
+
+        handshake = (now - 600).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.False(await vpn.RespondsAsync(Config(), since));
+        Assert.Equal(1, pings);                          // handshake vecchio: decide il ping
+
+        handshake = "";
+        Assert.False(await vpn.RespondsAsync(Config(), since));
+        Assert.Equal(2, pings);                          // senza root «wg show» non si legge: ping
+
+        Assert.Null(await vpn.RespondsAsync(Config("192.168.50.0/24"), since));
+        Assert.Equal(2, pings);                          // 10.66.0.1 non passa dal tunnel: non si può sapere, niente ping
+    }
+
+    [Fact]
+    public void CambioDiRete_NessunIndirizzoENessunGatewayInComune()
+    {
+        LinuxLocalNetwork Net(string address, string gateway) => new([IPAddress.Parse(address)], [IPAddress.Parse(gateway)]);
+        var casa = Net("192.168.1.50", "192.168.1.1");
+        Assert.True(LinuxLocalNetwork.IsChange(casa, Net("10.20.0.7", "10.20.0.1")));
+        Assert.False(LinuxLocalNetwork.IsChange(casa, Net("192.168.1.77", "192.168.1.1")));      // stesso gateway
+        Assert.False(LinuxLocalNetwork.IsChange(casa, Net("192.168.1.50", "192.168.1.254")));    // stesso indirizzo
+        var doppia = new LinuxLocalNetwork([IPAddress.Parse("192.168.1.50"), IPAddress.Parse("172.20.10.3")],
+            [IPAddress.Parse("192.168.1.1"), IPAddress.Parse("172.20.10.1")]);
+        Assert.False(LinuxLocalNetwork.IsChange(casa, doppia));                                  // una scheda in più non conta
+        Assert.False(LinuxLocalNetwork.IsChange(casa, LinuxLocalNetwork.None));                  // senza rete non si riparte
+        Assert.True(LinuxLocalNetwork.IsChange(LinuxLocalNetwork.None, casa));
+    }
+}
+
+public class ViaHttpsLinuxSupervisoreTests
+{
+    [Fact]
+    public async Task Nm_UdpNonRisponde_DopoVentiSecondiPassaAlRelay_CinqueSecondiFinchéRisponde_PoiSessanta()
+    {
+        var w = new FakeLinuxVpnWorld { Works = FakeLinuxVpnWorld.IsRelay };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile());
+        Assert.Equal("VPN collegata.", await auto.TickAsync());
+        Assert.Equal([FakeLinuxVpnWorld.Udp], w.Endpoints);
+        Assert.Equal(LinuxVpnAutoConnector.FastCheck, auto.NextCheck);
+        w.Now += auto.NextCheck;
+
+        Assert.Empty(await w.RunUntilAsync(auto, 19));
+        Assert.Single(w.Endpoints);                      // 20 s in UDP
+        var notices = await w.RunUntilAsync(auto, 25);
+        Assert.Equal([FakeLinuxVpnWorld.Udp, "127.0.0.1:40000"], w.Endpoints);
+        Assert.Equal(LinuxVpnPath.Relay, w.Vpn.CurrentPath);
+        Assert.Contains("via HTTPS", Assert.Single(notices));
+        Assert.Equal(LinuxVpnAutoConnector.SlowCheck, auto.NextCheck);
+        Assert.Contains(w.Log, l => l.Contains("in UDP") && l.Contains("20 s"));
+        Assert.Contains(w.Log, l => l.Contains("Tunnel acceso") && l.Contains("via HTTPS: la rete blocca WireGuard"));
+
+        Assert.Empty(await w.RunUntilAsync(auto, 800));
+        Assert.Equal(2, w.Endpoints.Count);              // il modo che funziona resta
+    }
+
+    [Fact]
+    public async Task Nm_GiroCompletoAVuoto_DueMinutiDiPausa_PoiDiNuovoDallInizio()
+    {
+        var w = new FakeLinuxVpnWorld { Works = _ => false };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile());
+        await w.RunUntilAsync(auto, 165);
+        Assert.Equal([FakeLinuxVpnWorld.Udp, "127.0.0.1:40000"], w.Endpoints); // UDP 20 s, relay 30 s, poi pausa fino a 170 s
+        Assert.Contains(w.Log, l => l.Contains("2 minuti"));
+        Assert.True(w.Bridges[0].Disposed is false);
+        await w.RunUntilAsync(auto, 195);
+        Assert.Equal([FakeLinuxVpnWorld.Udp, "127.0.0.1:40000", FakeLinuxVpnWorld.Udp, "127.0.0.1:40001"], w.Endpoints);
+        Assert.True(w.Bridges[0].Disposed);              // tornando all'UDP il ponte di prima si chiude
+    }
+
+    [Fact]
+    public async Task Nm_RelayConosciutoPerCaso_UnaSolaRiprovaUdpDopoQuindiciMinuti()
+    {
+        var w = new FakeLinuxVpnWorld { Works = FakeLinuxVpnWorld.IsRelay };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile());
+        await w.RunUntilAsync(auto, 920);
+        Assert.Equal(2, w.Endpoints.Count);
+        await w.RunUntilAsync(auto, 960);
+        Assert.Equal([FakeLinuxVpnWorld.Udp, "127.0.0.1:40000", FakeLinuxVpnWorld.Udp, "127.0.0.1:40001"], w.Endpoints);
+        Assert.Contains(w.Log, l => l.Contains("15 minuti"));
+        await w.RunUntilAsync(auto, 4000);
+        Assert.Equal(4, w.Endpoints.Count);              // una volta sola, fino al prossimo cambio di rete
+    }
+
+    [Fact]
+    public async Task Nm_CambioDiRete_StabilePerSeiSecondi_RiparteDalPrimoModo_AlMassimoUnaVoltaAlMinuto()
+    {
+        var w = new FakeLinuxVpnWorld { Works = FakeLinuxVpnWorld.IsRelay };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile());
+        await w.RunUntilAsync(auto, 84);                 // relay in uso dal secondo 20, controlli ogni 60 s (25, 85, ...)
+        Assert.Equal(2, w.Endpoints.Count);
+
+        w.Network = new([IPAddress.Parse("10.20.0.7")], [IPAddress.Parse("10.20.0.1")]);
+        await w.RunUntilAsync(auto, 90);
+        Assert.Equal(2, w.Endpoints.Count);              // non ancora stabile
+        await w.RunUntilAsync(auto, 92);
+        Assert.Equal([FakeLinuxVpnWorld.Udp, "127.0.0.1:40000", FakeLinuxVpnWorld.Udp], w.Endpoints);
+        Assert.Contains(w.Log, l => l.Contains("rete è cambiata"));
+
+        w.Network = new([IPAddress.Parse("172.20.10.3")], [IPAddress.Parse("172.20.10.1")]);
+        await w.RunUntilAsync(auto, 150);
+        Assert.Equal(4, w.Endpoints.Count);              // l'UDP non passa: di nuovo il relay, ma la rete nuova aspetta i 60 s
+        Assert.True(FakeLinuxVpnWorld.IsRelay(w.Endpoints[3]));
+        await w.RunUntilAsync(auto, 160);
+        Assert.Equal(5, w.Endpoints.Count);
+        Assert.Equal(FakeLinuxVpnWorld.Udp, w.Endpoints[4]);
+    }
+
+    [Fact]
+    public async Task Nm_ServerSenzaRelay_UnaRigaNelRegistro_EPerUnOraSoloUdp()
+    {
+        var w = new FakeLinuxVpnWorld { Works = _ => false, NextBridgeMissing = HttpStatusCode.NotFound };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile());
+        await w.RunUntilAsync(auto, 1800);
+        Assert.Single(w.Endpoints, FakeLinuxVpnWorld.IsRelay);
+        Assert.True(w.Endpoints.Count > 5);              // l'UDP si riprova dopo ogni pausa di 2 minuti
+        Assert.Single(w.Log, l => l.Contains("HTTP 404") && l.Contains("va aggiornato"));
+        await w.RunUntilAsync(auto, 3900);
+        Assert.Equal(2, w.Endpoints.Count(FakeLinuxVpnWorld.IsRelay)); // dopo un'ora il relay si riprova
+    }
+
+    [Fact]
+    public async Task TuttoIlTrafficoNelTunnel_IlRelaySiSalta_ConUnaRiga()
+    {
+        var w = new FakeLinuxVpnWorld { Works = _ => false };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile(allowedIps: "0.0.0.0/0"));
+        await w.RunUntilAsync(auto, 300);
+        Assert.DoesNotContain(w.Endpoints, FakeLinuxVpnWorld.IsRelay);
+        Assert.Empty(w.Bridges);
+        Assert.Single(w.Log, l => l.Contains("AllowedIPs") && l.Contains("198.51.100.7"));
+    }
+
+    [Fact]
+    public async Task AppChiusaSulRelay_AlRiavvioAccesoMaNonRisponde_SiSistemaDaSolo()
+    {
+        var w = new FakeLinuxVpnWorld { Active = true, Endpoint = "127.0.0.1:39999" };
+        w.Works = e => FakeLinuxVpnWorld.IsRelay(e) && e != "127.0.0.1:39999"; // il ponte della volta prima è morto con l'app
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile());
+        var notices = await w.RunUntilAsync(auto, 25);
+        Assert.Equal(["127.0.0.1:40000"], w.Endpoints);
+        Assert.Contains("via HTTPS", Assert.Single(notices));
+    }
+
+    [Fact]
+    public async Task SempreViaHttps_AccensioneColRelay_SenzaUdp()
+    {
+        var w = new FakeLinuxVpnWorld { Works = FakeLinuxVpnWorld.IsRelay };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile(alwaysHttps: true));
+        var notices = await w.RunUntilAsync(auto, 600);
+        Assert.Equal(["127.0.0.1:40000"], w.Endpoints);
+        Assert.Equal(["VPN collegata via HTTPS."], notices);
+        Assert.Contains(w.Log, l => l.Contains("Tunnel acceso") && l.Contains("scelto nelle impostazioni"));
+    }
+
+    [Fact]
+    public async Task WgQuick_UnSoloPassaggioAHttpsPerAccensione_ENessunRitornoDaSoloAllUdp()
+    {
+        var w = new FakeLinuxVpnWorld(LinuxVpnBackend.WgQuick) { Works = _ => false };
+        var profile = FakeLinuxVpnWorld.Profile();
+        var auto = w.Auto(profile);
+        await w.RunUntilAsync(auto, 1800);
+        Assert.Equal([FakeLinuxVpnWorld.Udp, "127.0.0.1:40000"], w.Endpoints);
+        Assert.Single(w.Runner.Calls, c => c.StartsWith("pkexec wg set RdpManager peer " + profile.ServerPublicKey + " endpoint 127.0.0.1:40000"));
+        Assert.Equal(2, w.Runner.Calls.Count(c => c.StartsWith("pkexec")));    // l'accensione e il passaggio: due password in mezz'ora
+        Assert.Contains(w.Log, l => l.Contains("password"));
+
+        // spenta e riaccesa dall'utente: un nuovo passaggio è di nuovo possibile
+        await w.Vpn.DisconnectAsync();
+        Assert.True(w.Bridges[0].Disposed);
+        await w.Vpn.ConnectAsync(profile.ToConfig());
+        await w.RunUntilAsync(auto, (w.Now - FakeLinuxVpnWorld.Start).TotalSeconds + 30);
+        Assert.Equal(2, w.Runner.Calls.Count(c => c.StartsWith("pkexec wg set")));
+    }
+
+    [Fact]
+    public async Task WgQuick_CambioDiRete_NonRiaccende_MaRendeDiNuovoPossibileIlPassaggio()
+    {
+        var w = new FakeLinuxVpnWorld(LinuxVpnBackend.WgQuick) { Works = FakeLinuxVpnWorld.IsRelay };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile());
+        await w.RunUntilAsync(auto, 100);
+        Assert.Equal(2, w.Endpoints.Count);
+        w.Network = new([IPAddress.Parse("10.20.0.7")], [IPAddress.Parse("10.20.0.1")]);
+        await w.RunUntilAsync(auto, 300);
+        Assert.Equal(2, w.Endpoints.Count);              // niente richieste della password per il cambio di rete
+        Assert.Contains(w.Log, l => l.Contains("rete è cambiata"));
+
+        w.Works = _ => false;                            // e se poi anche il relay smette, non si torna da soli all'UDP
+        await w.RunUntilAsync(auto, 1500);
+        Assert.Equal(2, w.Endpoints.Count);
+        Assert.Equal(2, w.Runner.Calls.Count(c => c.StartsWith("pkexec")));
+    }
+}
+
+public class ViaHttpsPannelloTests
+{
+    [Fact]
+    public async Task Collegamento_SempreViaHttps_SalvatoNelProfilo_StatoViaHttps_ECambioSubitoConLaVpnAccesa()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "rdpm-vpn-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            FakeLinuxVpnWorld.Profile().Save(path);
+            var w = new FakeLinuxVpnWorld();
+            var vpn = new VpnViewModel(w.Vpn, null, new NullShellUi(), new FakeDialogs(), path,
+                installer: new LinuxWireGuardInstaller(new RecordingRunner(), _ => true));
+            Assert.Equal(0, vpn.ConnectionModeIndex);   // profilo vecchio: automatico
+            await vpn.ToggleAsync();
+            Assert.Equal("Accesa", vpn.Status);
+            Assert.Contains("password", vpn.BackendNote);
+
+            vpn.ConnectionModeIndex = 1;
+            await vpn.ModeChange;
+            Assert.True(VpnProfile.Load(path).SempreViaHttps);
+            Assert.Equal([FakeLinuxVpnWorld.Udp, "127.0.0.1:40000"], w.Endpoints);
+            Assert.Equal("Accesa via HTTPS", vpn.Status);
+
+            vpn.ConnectionModeIndex = 0;
+            await vpn.ModeChange;
+            Assert.False(VpnProfile.Load(path).SempreViaHttps);
+            Assert.Equal(FakeLinuxVpnWorld.Udp, w.Endpoints[^1]);
+            Assert.Equal("Accesa", vpn.Status);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

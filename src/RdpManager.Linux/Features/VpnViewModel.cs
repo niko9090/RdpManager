@@ -62,6 +62,55 @@ public sealed class VpnViewModel : ViewModelBase
         }
     }
 
+    /// <summary>
+    /// «Collegamento»: 0 = automatico (WireGuard in UDP e, se la rete lo blocca, via HTTPS), 1 = sempre via HTTPS. Salvato
+    /// nel profilo (i profili vecchi sono automatici); con la VPN accesa vale subito (<see cref="ModeChange"/>).
+    /// </summary>
+    public int ConnectionModeIndex
+    {
+        get => _profile.SempreViaHttps ? 1 : 0;
+        set
+        {
+            var always = value == 1;
+            if (_profile.SempreViaHttps == always)
+                return;
+            _profile.SempreViaHttps = always;
+            OnPropertyChanged();
+            ModeChange = ApplyConnectionModeAsync();
+        }
+    }
+
+    /// <summary>L'ultimo cambio di <see cref="ConnectionModeIndex"/> (salvataggio e, con la VPN accesa, riaccensione).</summary>
+    public Task ModeChange { get; private set; } = Task.CompletedTask;
+
+    private async Task ApplyConnectionModeAsync()
+    {
+        Persist();
+        if (Busy)
+            return; // un'altra operazione in corso: il collegamento scelto vale dalla prossima accensione
+        Busy = true;
+        try
+        {
+            if (!await _tunnel.IsConnectedAsync())
+                return;
+            Status = "In avvio…";
+            var r = await _tunnel.RestartAsync(_profile.ToConfig());
+            Message = !r.Success ? "Collegamento non cambiato: " + r.Message
+                : _tunnel.CurrentPath == LinuxVpnPath.Relay ? "VPN ricollegata via HTTPS."
+                : "VPN ricollegata: WireGuard in UDP, via HTTPS solo se la rete lo blocca.";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException
+                                       or OperationCanceledException or System.ComponentModel.Win32Exception)
+        {
+            Message = ex.Message;
+        }
+        finally
+        {
+            Busy = false;
+        }
+        await RefreshStateAsync();
+    }
+
     /// <summary>Installa wireguard-tools col gestore pacchetti (password con pkexec); poi, con un profilo pronto, accende la VPN.</summary>
     public async Task InstallWireGuardAsync()
     {
@@ -159,6 +208,8 @@ public sealed class VpnViewModel : ViewModelBase
             _profile.AllowedIPs = fresh.AllowedIPs;
             _profile.PersistentKeepalive = fresh.PersistentKeepalive;
             _profile.PrivateKeyProtected = fresh.PrivateKeyProtected;
+            _profile.Relay = fresh.Relay;
+            _profile.LanEndpoint = fresh.LanEndpoint;
             PcName = _profile.PcName;
             Address = _profile.Address;
             Endpoint = _profile.Endpoint;
@@ -210,7 +261,10 @@ public sealed class VpnViewModel : ViewModelBase
 
     public bool CanProvision => _sync is { SignedIn: true };
 
-    public string BackendNote => "Su Linux la VPN usa NetworkManager (nmcli) se c'è, altrimenti wg-quick: in quel caso il sistema chiede la password di amministratore (pkexec).";
+    public string BackendNote =>
+        "Su Linux la VPN usa NetworkManager (nmcli) se c'è, altrimenti wg-quick: in quel caso il sistema chiede la password di "
+        + "amministratore (pkexec). Se la rete blocca WireGuard la VPN passa da sola al collegamento via HTTPS (stesso server, "
+        + "porta della sincronizzazione): con wg-quick anche quel passaggio chiede la password, al massimo una volta per accensione.";
 
     /// <summary>Scrive i campi nel profilo e lo salva (alla chiusura del pannello e prima di accendere).</summary>
     public void Persist()
@@ -357,7 +411,7 @@ public sealed class VpnViewModel : ViewModelBase
         {
             IsConnected = false;
         }
-        Status = IsConnected ? "Accesa" : "Spenta";
+        Status = !IsConnected ? "Spenta" : _tunnel.CurrentPath == LinuxVpnPath.Relay ? "Accesa via HTTPS" : "Accesa";
     }
 
     /// <summary>Chiede al server il profilo di questo PC (chiavi create qui, al server va solo la pubblica).</summary>
@@ -383,6 +437,8 @@ public sealed class VpnViewModel : ViewModelBase
             _profile.Endpoint = profile.Endpoint;
             _profile.ServerPublicKey = profile.ServerPublicKey;
             _profile.PcName = profile.PcName;
+            _profile.Relay = profile.Relay;
+            _profile.LanEndpoint = profile.LanEndpoint;
             Message = "Profilo ottenuto dal server (indirizzo " + profile.Address + "). Ora puoi accendere la VPN.";
         }
         catch (SyncServerException ex) when (ex.Code == "vpn_disabled")

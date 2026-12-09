@@ -32,6 +32,15 @@ public sealed record WireGuardConfig
     /// fa mai l'handshake. Vedi <see cref="VpnEndpointChoice"/>.
     /// </summary>
     public string LanEndpoint { get; init; } = "";
+    /// <summary>
+    /// Indirizzo <c>wss://</c> del collegamento di riserva via HTTPS (chiave <c>Relay</c> del [Peer]), facoltativo: se manca
+    /// lo si ricava dall'endpoint pubblico. Non rende mai invalido il profilo (un valore sbagliato si ignora). Come
+    /// <see cref="LanEndpoint"/> è una chiave solo di RdpManager: nel .conf per wg-quick e NetworkManager non va. Vedi
+    /// <see cref="VpnRelay"/>.
+    /// </summary>
+    public string Relay { get; init; } = "";
+    /// <summary>«Collegamento: sempre via HTTPS» del profilo (<see cref="VpnProfile.SempreViaHttps"/>): non va nel .conf.</summary>
+    public bool AlwaysRelay { get; init; }
     public string AllowedIPs { get; init; } = VpnDefaults.Network;
     public int PersistentKeepalive { get; init; } = VpnDefaults.Keepalive;
 
@@ -76,6 +85,8 @@ public sealed record WireGuardConfig
         sb.Append("Endpoint = ").Append(Endpoint).Append("\r\n");
         if (LanEndpoint.Length > 0)
             sb.Append("LanEndpoint = ").Append(LanEndpoint).Append("\r\n");
+        if (Relay.Length > 0)
+            sb.Append("Relay = ").Append(Relay).Append("\r\n");
         sb.Append("AllowedIPs = ").Append(AllowedIPs).Append("\r\n");
         sb.Append("PersistentKeepalive = ").Append(PersistentKeepalive.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
         return sb.ToString();
@@ -121,6 +132,7 @@ public sealed record WireGuardConfig
                 ("peer", "publickey") => cfg with { PeerPublicKey = value },
                 ("peer", "endpoint") => cfg with { Endpoint = value },
                 ("peer", "lanendpoint") => cfg with { LanEndpoint = value },
+                ("peer", "relay") => cfg with { Relay = value },
                 ("peer", "allowedips") => cfg with { AllowedIPs = value },
                 ("peer", "persistentkeepalive") when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var ka)
                     => cfg with { PersistentKeepalive = ka },

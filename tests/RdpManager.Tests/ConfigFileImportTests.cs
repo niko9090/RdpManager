@@ -255,4 +255,23 @@ public class ConfigFileImportTests : IAsyncLifetime
         Assert.Equal(before.PublicKey, after.PublicKey); // la chiave privata di questo PC non cambia
         Assert.False(report.Complete);
     }
+
+    [Fact]
+    public async Task Cambiando_server_il_collegamento_via_HTTPS_del_server_vecchio_si_toglie()
+    {
+        using var sync = NewSync();
+        await ConfigFileImporter.ImportAsync(File_(), sync, _tunnel.ConnectAsync, Options());
+        var profile = VpnProfile.Load(ProfileFile);
+        profile.Relay = "wss://vecchio.example.com/v1/vpn/relay";
+        profile.Save(ProfileFile);
+
+        await ConfigFileImporter.ImportAsync(File_(), sync, _tunnel.ConnectAsync, Options());
+        Assert.Equal("wss://vecchio.example.com/v1/vpn/relay", VpnProfile.Load(ProfileFile).Relay); // stesso server: resta
+
+        var other = RdpmConfigFile.Parse($$"""
+            { "server": { "url": "{{_url}}" }, "vpn": { "endpoint": "altro.example.com:51820", "chiavePubblicaServer": "{{WireGuardKeys.Generate().PublicKey}}", "richiediChiaveAlServer": true } }
+            """);
+        await ConfigFileImporter.ImportAsync(other, NewSync(), null, Options());
+        Assert.Equal("", VpnProfile.Load(ProfileFile).Relay); // altro server: vale il suo endpoint (o la sua registrazione)
+    }
 }
