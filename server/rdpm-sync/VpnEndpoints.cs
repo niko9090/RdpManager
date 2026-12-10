@@ -111,6 +111,9 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
             return Results.Json(new
             {
                 network = ov.Network,
+                // l'indirizzo del server nella sua rete ADESSO: i client già registrati lo rileggono da qui e seguono
+                // il server quando cambia macchina (nel profilo l'hanno salvato una volta sola, alla registrazione)
+                lanEndpoint = ov.LanEndpoint,
                 devices = ov.Devices.Select(d => new
                 {
                     name = d.Name,

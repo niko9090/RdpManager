@@ -168,7 +168,7 @@ In RdpManager l'indirizzo del server va scritto (nessun valore predefinito); con
 | `RDPM_VPN_SERVER_PUBLIC_KEY` | letta da `server.pub` accanto a `wg0.conf` | chiave pubblica del server WireGuard |
 | `RDPM_VPN_ENDPOINT` | vuota (nessun default) | endpoint scritto nei profili |
 | `RDPM_VPN_DNS` | vuota | DNS scritto nei profili |
-| `RDPM_VPN_LAN_ENDPOINT` | vuota | endpoint del server dentro la LAN (es. `192.168.1.10:51820`), scritto nei profili: i PC in LAN lo usano al posto di quello pubblico (niente hairpin NAT). `docker-compose.yml` lo passa al contenitore; vuota = nessun endpoint LAN |
+| `RDPM_VPN_LAN_ENDPOINT` | vuota | endpoint del server dentro la LAN (es. `192.168.1.10:51820`), scritto nei profili: i PC in LAN lo usano al posto di quello pubblico (niente hairpin NAT). `docker-compose.yml` lo passa al contenitore; vuota = nessun endpoint LAN. Dalla 1.3.1 il server lo dà anche con l'elenco dei PC (`GET /v1/vpn/overview`, campo `lanEndpoint`): se il server cambia macchina basta cambiare questa variabile e ricreare il contenitore, e i PC già registrati lo seguono da soli (marshmelloVPN 2.4.1 e RdpManager per Linux più nuovo della 1.23.0); i client più vecchi tengono l'indirizzo ricevuto alla registrazione |
 | `RDPM_VPN_RELAY_TARGET` | `127.0.0.1:51820` | dove il collegamento via HTTPS (`/v1/vpn/relay`) consegna i pacchetti WireGuard, come IP:porta (un valore non valido lascia il predefinito, con un avviso nel log). `docker-compose.yml` lo passa al contenitore |
 | `RDPM_VPN_INTERFACE`, `RDPM_VPN_WG` | `wg0`, `wg` | interfaccia e comando `wg` |
 | `RDPM_VPN_MAX_DEVICES` | `20` | PC per account |

@@ -104,6 +104,20 @@ public class VpnTests
     }
 
     [Fact]
+    public async Task L_elenco_dei_pc_porta_l_endpoint_LAN_di_adesso_per_i_client_gia_registrati()
+    {
+        // il server trasloca: i client hanno nel profilo l'indirizzo vecchio e leggono quello nuovo dall'elenco
+        await using var without = Server(new FakeWireGuard());
+        var ov0 = await Json(await without.SendAsync(await UserAsync(without, "mario"), HttpMethod.Get, "/v1/vpn/overview"));
+        Assert.Equal("", ov0.GetProperty("lanEndpoint").GetString());
+
+        await using var with = Server(new FakeWireGuard(), o => o.VpnLanEndpoint = "192.168.1.170:51820");
+        var ov1 = await Json(await with.SendAsync(await UserAsync(with, "mario"), HttpMethod.Get, "/v1/vpn/overview"));
+        Assert.Equal("192.168.1.170:51820", ov1.GetProperty("lanEndpoint").GetString());
+        Assert.Equal(0, ov1.GetProperty("devices").GetArrayLength()); // il resto dell'elenco è quello di prima
+    }
+
+    [Fact]
     public async Task Gli_indirizzi_sono_progressivi_e_saltano_quelli_riservati()
     {
         var wg = new FakeWireGuard { Reserved = ["10.66.0.3"] };
