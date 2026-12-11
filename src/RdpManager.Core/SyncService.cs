@@ -242,14 +242,22 @@ public sealed class SyncService : IDisposable
     /// <see cref="InvalidOperationException"/>.</summary>
     public async Task<IReadOnlyList<VpnDashboardDevice>> GetVpnDevicesAsync(CancellationToken ct = default)
     {
-        var devices = await WithTokenAsync(async (url, token) =>
+        var overview = await WithTokenAsync(async (url, token) =>
         {
             using var client = new VpnDashboardClient(url);
-            return await client.GetDevicesAsync(token, ct);
+            return await client.GetOverviewAsync(token, ct);
         }, ct);
-        LearnVpnDeviceName(devices);
-        return devices;
+        VpnServerLanEndpoint = overview.LanEndpoint;
+        LearnVpnDeviceName(overview.Devices);
+        return overview.Devices;
     }
+
+    /// <summary>
+    /// L'indirizzo del server nella sua rete come l'ha pubblicato con l'ultimo elenco dei PC letto (<see cref="VpnServerLan"/>);
+    /// vuoto finché l'elenco non si è letto o se il server non lo pubblica. Chi tiene acceso il tunnel lo porta nel profilo
+    /// con <see cref="VpnServerLan.Follow"/>.
+    /// </summary>
+    public string VpnServerLanEndpoint { get; private set; } = "";
 
     private string? _vpnDeviceName;
 

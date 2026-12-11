@@ -804,6 +804,9 @@ public sealed partial class MainWindowViewModel
         try
         {
             await SyncService.RefreshVpnFolderAsync(new SyncAccess(this), _shutdown.Token);
+            // L'elenco appena letto porta anche l'indirizzo del server nella sua rete: se è cambiato, lo si segue.
+            if (await VpnViewModel.FollowServerLanAsync(SyncService, VpnFactory(), VpnProfilePath, _shutdown.Token) is { Length: > 0 } lanLine)
+                Notice(lanLine);
             outcome = await SyncService.SyncAsync(new SyncAccess(this), _shutdown.Token);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or OperationCanceledException or IOException)

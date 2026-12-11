@@ -220,6 +220,45 @@ public sealed partial class MainForm
     }
 
     /// <summary>
+    /// Il server può traslocare su un'altra macchina della sua rete: con l'elenco dei PC pubblica l'indirizzo che ha adesso
+    /// (<see cref="VpnServerLan"/>, letto a ogni giro della cartella marshmelloVPN). Se è diverso da quello del profilo lo si
+    /// salva e, col tunnel acceso, si rimette la configurazione come in <see cref="RefreshLanEndpointAsync"/>. Con
+    /// marshmelloVPN installato non si tocca niente: il suo profilo lo segue lui.
+    /// </summary>
+    private async Task FollowServerLanAsync()
+    {
+        try
+        {
+            var lan = _sync.VpnServerLanEndpoint;
+            if (lan.Length == 0 || IsDisposed || _shutdownCts.IsCancellationRequested || VpnProfile.Load().LanEndpoint == lan)
+                return;
+            if (VpnClientGuard.IsManagedByClient(new ScControl()))
+                return;
+            if (VpnServerLan.Follow(lan) is not { } profile)
+                return;
+            AppLog.Default?.Info("VPN: il server ha un nuovo indirizzo nella sua rete (" + profile.LanEndpoint + ")");
+            if (!Vpn.WireGuardNative.DllPresent)
+                return;
+            var tunnel = CreateTunnel();
+            if (tunnel.Stato is not (TunnelState.Acceso or TunnelState.InAvvio))
+                return;
+            var config = profile.ToConfig();
+            await Task.Run(() =>
+            {
+                tunnel.Spegni();
+                tunnel.Accendi(config);
+            });
+            if (!IsDisposed)
+                ShowNotice("VPN aggiornata: il server ha un nuovo indirizzo nella sua rete (" + profile.LanEndpoint + ").");
+        }
+        catch (Exception ex) when (ex is Vpn.VpnException or ArgumentException or InvalidOperationException
+                                       or System.IO.IOException or UnauthorizedAccessException)
+        {
+            AppLog.Default?.Info("VPN: il nuovo indirizzo del server non è stato applicato: " + ex.Message);
+        }
+    }
+
+    /// <summary>
     /// VPN automatica: se questo PC non ha ancora un profilo e si è nell'account, lo ottiene dal server (chiavi create qui,
     /// al server va solo la pubblica) e accende il tunnel. Restituisce una riga di stato per chi l'ha chiamata ("" = niente da fare).
     /// </summary>

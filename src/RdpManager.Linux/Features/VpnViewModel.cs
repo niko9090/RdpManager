@@ -454,4 +454,36 @@ public sealed class VpnViewModel : ViewModelBase
             return "VPN non configurata: " + ex.Message;
         }
     }
+
+    /// <summary>
+    /// Il server può traslocare su un'altra macchina della sua rete: con l'elenco dei PC pubblica l'indirizzo che ha adesso
+    /// (<see cref="VpnServerLan"/>, letto a ogni sincronizzazione). Se è diverso da quello del profilo lo si salva e, con la
+    /// VPN accesa, ci si ricollega (con NetworkManager non chiede la password; con wg-quick vale dalla prossima accensione e
+    /// lo si dice). Restituisce una riga di stato ("" = niente da dire).
+    /// </summary>
+    public static async Task<string> FollowServerLanAsync(SyncService sync, LinuxWireGuard tunnel, string? profilePath = null, CancellationToken ct = default)
+    {
+        try
+        {
+            if (VpnServerLan.Follow(sync.VpnServerLanEndpoint, profilePath) is not { } profile)
+                return "";
+            AppLog.Default?.Info("VPN: il server ha un nuovo indirizzo nella sua rete (" + profile.LanEndpoint + ")");
+            if (!await tunnel.IsConnectedAsync(ct))
+                return "";
+            if (await tunnel.GetBackendAsync(ct) != LinuxVpnBackend.NetworkManager)
+                return "Il server di marshmelloVPN ha un nuovo indirizzo nella sua rete: spegni e riaccendi marshmelloVPN per usarlo.";
+            var again = await tunnel.ConnectAsync(profile.ToConfig(), ct);
+            return again.Success ? "VPN aggiornata: il server ha un nuovo indirizzo nella sua rete." : "";
+        }
+        catch (OperationCanceledException)
+        {
+            return "";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException or IOException
+                                       or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            AppLog.Default?.Info("VPN: il nuovo indirizzo del server non è stato applicato: " + ex.Message);
+            return "";
+        }
+    }
 }

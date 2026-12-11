@@ -1,5 +1,12 @@
 # Novità di RdpManager
 
+## 1.23.1 (11/12/2026)
+
+**Il server della VPN cambia macchina: i PC lo seguono da soli**
+- L'indirizzo del server nella rete di casa si riceveva una volta sola, alla registrazione: se il server traslocava su un'altra macchina della stessa rete, i PC in casa continuavano a cercarlo al vecchio indirizzo e andava corretto a mano su ognuno. Adesso RdpManager lo riceve dal server insieme all'elenco dei PC (all'avvio e a ogni sincronizzazione, ogni 5 minuti): se è cambiato lo salva nel profilo e si ricollega al nuovo indirizzo. Chiavi e indirizzo VPN del PC non cambiano e non serve registrarlo di nuovo.
+- Su Linux con NetworkManager il ricollegamento è automatico; con wg-quick (che chiede la password di amministratore) RdpManager avvisa di spegnere e riaccendere marshmelloVPN. Su Windows vale per la VPN integrata; dove è installato marshmelloVPN se ne occupa lui (dalla 2.4.1).
+- Serve il server rdpm-sync 1.3.1 o più recente (incluso in questa versione: l'elenco dei PC porta l'indirizzo di adesso, `RDPM_VPN_LAN_ENDPOINT`); con un server più vecchio tutto resta come prima.
+
 ## 1.23.0 (06/12/2026)
 
 **Password dell'account**

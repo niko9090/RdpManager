@@ -125,6 +125,8 @@ public sealed partial class MainForm
         {
             _folderRetry.OnSuccess();
             _folderRetryTimer.Stop();
+            // L'elenco appena letto porta anche l'indirizzo del server nella sua rete: se è cambiato, lo si segue.
+            await FollowServerLanAsync();
         }
     }
 
