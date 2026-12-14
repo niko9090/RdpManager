@@ -20,8 +20,20 @@ public enum PasswordChangeResult { Ok, Conflict, DocumentRequired }
 public sealed record VpnDevice(long Id, long AccountId, string Name, string PublicKey, string Address, DateTimeOffset CreatedUtc,
     DateTimeOffset? LastSeenUtc = null, bool FixedIp = false);
 
+/// <summary>File in transito fra due PC dello stesso account.</summary>
+/// <param name="CreatedUtc">Inizio del caricamento; per un file pronto, quando è diventato pronto.</param>
+/// <param name="State"><see cref="Uploading"/> (il destinatario non lo vede) o <see cref="Ready"/>.</param>
+/// <param name="PartSize">Grandezza dei pezzi del caricamento a pezzi; 0 per un file mandato con la rotta vecchia.</param>
+/// <param name="Sha256">Impronta di tutto il file (esadecimale minuscolo), calcolata quando diventa pronto.</param>
+/// <param name="FromDeviceId">PC che ha cominciato il caricamento: solo lui lo continua, lo completa o lo annulla.</param>
 public sealed record TransferInfo(string Id, long AccountId, string FromName, string ToName, string FileName, long Size,
-    DateTimeOffset CreatedUtc);
+    DateTimeOffset CreatedUtc, string State = TransferInfo.Ready, long PartSize = 0, string? Sha256 = null, long? FromDeviceId = null)
+{
+    public const string Uploading = "uploading", Ready = "ready";
+
+    /// <summary>Numero dei pezzi: l'ultimo è più corto; un file vuoto non ne ha.</summary>
+    public long Parts => PartSize <= 0 ? 0 : Size / PartSize + (Size % PartSize == 0 ? 0 : 1);
+}
 
 /// <summary>Database SQLite: account, token (se ne salva solo l'hash) e un documento cifrato per account.</summary>
 public sealed class Store
@@ -80,7 +92,16 @@ public sealed class Store
               account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
               from_name TEXT NOT NULL, to_name TEXT NOT NULL COLLATE NOCASE,
               file_name TEXT NOT NULL, size INTEGER NOT NULL,
-              created_utc INTEGER NOT NULL);
+              created_utc INTEGER NOT NULL,
+              state TEXT NOT NULL DEFAULT 'ready',
+              part_size INTEGER NOT NULL DEFAULT 0,
+              sha256 TEXT,
+              from_device INTEGER,
+              touched_utc INTEGER);
+            CREATE TABLE IF NOT EXISTS transfer_parts(
+              transfer_id TEXT NOT NULL REFERENCES transfers(id) ON DELETE CASCADE,
+              idx INTEGER NOT NULL,
+              PRIMARY KEY(transfer_id, idx)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS settings(
               name TEXT PRIMARY KEY,
               value TEXT NOT NULL);
@@ -94,6 +115,12 @@ public sealed class Store
         AddColumnIfMissing(c, "accounts", "prev_salt", "BLOB");
         AddColumnIfMissing(c, "accounts", "prev_iterations", "INTEGER");
         AddColumnIfMissing(c, "documents", "generation", "INTEGER NOT NULL DEFAULT 1");
+        // File a pezzi (1.4): i file già in attesa sono pronti.
+        AddColumnIfMissing(c, "transfers", "state", "TEXT NOT NULL DEFAULT 'ready'");
+        AddColumnIfMissing(c, "transfers", "part_size", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(c, "transfers", "sha256", "TEXT");
+        AddColumnIfMissing(c, "transfers", "from_device", "INTEGER");
+        AddColumnIfMissing(c, "transfers", "touched_utc", "INTEGER");
     }
 
     private static void AddColumnIfMissing(SqliteConnection c, string table, string column, string definition)
@@ -735,17 +762,19 @@ public sealed class Store
 
     // ---------- VPN: file in transito fra i PC dello stesso account ----------
 
-    private const string TransferColumns = "id, account_id, from_name, to_name, file_name, size, created_utc";
+    private const string TransferColumns =
+        "id, account_id, from_name, to_name, file_name, size, created_utc, state, part_size, sha256, from_device";
 
     private static TransferInfo ReadTransfer(SqliteDataReader r) =>
         new(r.GetString(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetInt64(5),
-            DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(6)));
+            DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(6)), r.GetString(7), r.GetInt64(8),
+            r.IsDBNull(9) ? null : r.GetString(9), r.IsDBNull(10) ? null : r.GetInt64(10));
 
     public void InsertTransfer(TransferInfo t)
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = $"INSERT INTO transfers({TransferColumns}) VALUES($i,$a,$f,$t,$n,$s,$c)";
+        cmd.CommandText = $"INSERT INTO transfers({TransferColumns}, touched_utc) VALUES($i,$a,$f,$t,$n,$s,$c,$st,$p,$h,$d,$c)";
         cmd.Parameters.AddWithValue("$i", t.Id);
         cmd.Parameters.AddWithValue("$a", t.AccountId);
         cmd.Parameters.AddWithValue("$f", t.FromName);
@@ -753,6 +782,10 @@ public sealed class Store
         cmd.Parameters.AddWithValue("$n", t.FileName);
         cmd.Parameters.AddWithValue("$s", t.Size);
         cmd.Parameters.AddWithValue("$c", t.CreatedUtc.ToUnixTimeSeconds());
+        cmd.Parameters.AddWithValue("$st", t.State);
+        cmd.Parameters.AddWithValue("$p", t.PartSize);
+        cmd.Parameters.AddWithValue("$h", (object?)t.Sha256 ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$d", (object?)t.FromDeviceId ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 
@@ -770,24 +803,122 @@ public sealed class Store
         return list;
     }
 
+    /// <summary>File pronti per un PC (quelli in caricamento il destinatario non li vede).</summary>
     public List<TransferInfo> ListTransfersFor(long accountId, string toName) =>
-        QueryTransfers("account_id = $a AND to_name = $t", ("$a", accountId), ("$t", toName));
+        QueryTransfers("account_id = $a AND to_name = $t AND state = 'ready'", ("$a", accountId), ("$t", toName));
 
+    /// <summary>File in attesa nell'account, compresi i caricamenti non finiti.</summary>
     public int CountTransfers(long accountId) =>
         QueryTransfers("account_id = $a", ("$a", accountId)).Count;
 
+    /// <summary>Un file pronto per il PC <paramref name="toName"/>.</summary>
     public TransferInfo? FindTransfer(long accountId, string toName, string id) =>
-        QueryTransfers("id = $i AND account_id = $a AND to_name = $t", ("$i", id), ("$a", accountId), ("$t", toName)).FirstOrDefault();
+        QueryTransfers("id = $i AND account_id = $a AND to_name = $t AND state = 'ready'",
+            ("$i", id), ("$a", accountId), ("$t", toName)).FirstOrDefault();
 
+    /// <summary>File e caricamenti non toccati da prima di <paramref name="cutoff"/> (un file pronto: da quando lo è).</summary>
     public List<TransferInfo> ListTransfersOlderThan(DateTimeOffset cutoff) =>
-        QueryTransfers("created_utc < $c", ("$c", cutoff.ToUnixTimeSeconds()));
+        QueryTransfers("COALESCE(touched_utc, created_utc) < $c", ("$c", cutoff.ToUnixTimeSeconds()));
 
     public bool DeleteTransfer(string id)
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "DELETE FROM transfers WHERE id = $i";
+        cmd.CommandText = "DELETE FROM transfers WHERE id = $i"; // i pezzi se ne vanno con la riga (ON DELETE CASCADE)
         cmd.Parameters.AddWithValue("$i", id);
         return cmd.ExecuteNonQuery() == 1;
+    }
+
+    // ---------- caricamenti a pezzi ----------
+
+    /// <summary>Un caricamento (in corso o già pronto) cominciato dal PC <paramref name="fromDevice"/>.</summary>
+    public TransferInfo? FindUpload(long accountId, long fromDevice, string id) =>
+        QueryTransfers("id = $i AND account_id = $a AND from_device = $d", ("$i", id), ("$a", accountId), ("$d", fromDevice))
+            .FirstOrDefault();
+
+    /// <summary>I caricamenti non finiti del PC <paramref name="fromDevice"/>.</summary>
+    public List<TransferInfo> ListUploads(long accountId, long fromDevice) =>
+        QueryTransfers("account_id = $a AND from_device = $d AND state = 'uploading'", ("$a", accountId), ("$d", fromDevice));
+
+    /// <summary>I numeri dei pezzi arrivati, in ordine.</summary>
+    public List<long> ReceivedParts(string id)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT idx FROM transfer_parts WHERE transfer_id = $i ORDER BY idx";
+        cmd.Parameters.AddWithValue("$i", id);
+        using var r = cmd.ExecuteReader();
+        var list = new List<long>();
+        while (r.Read())
+            list.Add(r.GetInt64(0));
+        return list;
+    }
+
+    /// <summary>
+    /// Segna il pezzo <paramref name="idx"/> come arrivato e il caricamento come toccato adesso. Falso se il caricamento non
+    /// è più in corso (completato, annullato o scaduto nel frattempo): allora non si segna niente.
+    /// </summary>
+    public bool MarkPart(string id, long idx, DateTimeOffset now)
+    {
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        using var touch = c.CreateCommand();
+        touch.Transaction = tx;
+        touch.CommandText = "UPDATE transfers SET touched_utc = $t WHERE id = $i AND state = 'uploading'";
+        touch.Parameters.AddWithValue("$i", id);
+        touch.Parameters.AddWithValue("$t", now.ToUnixTimeSeconds());
+        if (touch.ExecuteNonQuery() != 1)
+            return false;
+        using var mark = c.CreateCommand();
+        mark.Transaction = tx;
+        mark.CommandText = "INSERT OR IGNORE INTO transfer_parts(transfer_id, idx) VALUES($i, $n)";
+        mark.Parameters.AddWithValue("$i", id);
+        mark.Parameters.AddWithValue("$n", idx);
+        mark.ExecuteNonQuery();
+        tx.Commit();
+        return true;
+    }
+
+    /// <summary>
+    /// Il caricamento diventa un file pronto, con la sua impronta; i giorni di conservazione contano da adesso. Falso se
+    /// non era più in corso.
+    /// </summary>
+    public bool CompleteUpload(string id, string sha256, DateTimeOffset now)
+    {
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        using var done = c.CreateCommand();
+        done.Transaction = tx;
+        done.CommandText = """
+            UPDATE transfers SET state = 'ready', sha256 = $h, created_utc = $t, touched_utc = $t
+            WHERE id = $i AND state = 'uploading'
+            """;
+        done.Parameters.AddWithValue("$i", id);
+        done.Parameters.AddWithValue("$h", sha256);
+        done.Parameters.AddWithValue("$t", now.ToUnixTimeSeconds());
+        if (done.ExecuteNonQuery() != 1)
+            return false;
+        using var parts = c.CreateCommand();
+        parts.Transaction = tx;
+        parts.CommandText = "DELETE FROM transfer_parts WHERE transfer_id = $i";
+        parts.Parameters.AddWithValue("$i", id);
+        parts.ExecuteNonQuery();
+        tx.Commit();
+        return true;
+    }
+
+    /// <summary>
+    /// Byte che i caricamenti non finiti devono ancora scrivere: lo spazio che hanno chiesto all'inizio e che il disco non
+    /// mostra ancora come occupato.
+    /// </summary>
+    public long PendingUploadBytes()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT COALESCE(SUM(MAX(0, t.size - t.part_size * (SELECT COUNT(*) FROM transfer_parts p WHERE p.transfer_id = t.id))), 0)
+            FROM transfers t WHERE t.state = 'uploading'
+            """;
+        return Convert.ToInt64(cmd.ExecuteScalar());
     }
 }

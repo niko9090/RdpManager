@@ -21,7 +21,6 @@ public class VpnRenameTests
         {
             o.VpnServerPublicKey = ServerKey;
             o.VpnEndpoint = "vpn.example.com:51820";
-            o.MaxFileBytes = 1024;
         }, wireGuard: wg);
 
     private static async Task<string> UserAsync(TestServer s, string user)

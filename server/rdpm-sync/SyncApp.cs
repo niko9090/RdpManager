@@ -25,7 +25,9 @@ public static class SyncApp
         builder.WebHost.ConfigureKestrel(k =>
         {
             k.AddServerHeader = false;
-            k.Limits.MaxRequestBodySize = Math.Max(options.MaxDocumentBytes, options.MaxFileBytes) + 4096;
+            // Limite per tutti i corpi: il documento, che nel cambio password arriva in base64 (un terzo in più), più un
+            // margine per gli altri campi. I file fra i PC lo cambiano per conto loro (vedi VpnFiles).
+            k.Limits.MaxRequestBodySize = (long)options.MaxDocumentBytes * 4 / 3 + 16 * 1024;
         });
         // Log senza dati sensibili: niente log delle richieste (contengono l'intestazione Authorization nei dettagli).
         builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
@@ -42,6 +44,9 @@ public static class SyncApp
 
         var app = builder.Build();
         var log = app.Logger;
+        if (options.MaxFileMbSet)
+            log.LogWarning("RDPM_SYNC_MAX_FILE_MB non esiste più e viene ignorata: i file fra i PC non hanno limite di " +
+                "grandezza, conta solo lo spazio libero sul disco.");
 
         // VPN automatica: attiva solo se c'è wg0.conf (o un'implementazione fornita, nelle prove) e la chiave pubblica del server.
         if (wireGuard is null && options.VpnConfigPath.Length > 0)

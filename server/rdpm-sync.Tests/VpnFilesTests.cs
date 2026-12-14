@@ -23,7 +23,6 @@ public class VpnFilesTests
             {
                 o.VpnServerPublicKey = ServerKey;
                 o.VpnEndpoint = "vpn.example.com:51820";
-                o.MaxFileBytes = 1024;
                 configure?.Invoke(o);
             }, wireGuard: new FakeWireGuard());
             Http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { BaseAddress = S.Http.BaseAddress };
@@ -194,22 +193,6 @@ public class VpnFilesTests
     }
 
     [Fact]
-    public async Task File_troppo_grande_rifiutato_senza_lasciare_residui()
-    {
-        await using var f = new Fixture();
-        var token = await f.UserAsync("mario", "Casa", "Ufficio");
-
-        var big = await f.Upload(token, "Casa", "Ufficio", "grosso.bin", new byte[1025]);
-        var chunked = await f.Send(token, HttpMethod.Post, "/v1/vpn/files?to=Ufficio&name=x.bin", "Casa", new ChunkedContent(2000));
-        var ok = await f.Upload(token, "Casa", "Ufficio", "limite.bin", new byte[1024]);
-
-        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, big.StatusCode);
-        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, chunked.StatusCode);
-        Assert.Equal(HttpStatusCode.Created, ok.StatusCode);
-        Assert.Single(Directory.GetFiles(f.TransferDir)); // solo quello al limite
-    }
-
-    [Fact]
     public async Task File_vuoto_o_a_se_stessi_o_destinatario_inesistente()
     {
         await using var f = new Fixture();
@@ -250,14 +233,14 @@ public class VpnFilesTests
     }
 
     [Fact]
-    public void Il_limite_si_configura_con_la_variabile_d_ambiente()
+    public async Task I_giorni_si_configurano_e_il_vecchio_limite_di_grandezza_e_ignorato()
     {
         Environment.SetEnvironmentVariable("RDPM_SYNC_MAX_FILE_MB", "7");
         Environment.SetEnvironmentVariable("RDPM_SYNC_FILE_DAYS", "2");
         try
         {
             var o = SyncOptions.FromEnvironment();
-            Assert.Equal(7L * 1024 * 1024, o.MaxFileBytes);
+            Assert.True(o.MaxFileMbSet);
             Assert.Equal(TimeSpan.FromDays(2), o.FileRetention);
         }
         finally
@@ -265,24 +248,15 @@ public class VpnFilesTests
             Environment.SetEnvironmentVariable("RDPM_SYNC_MAX_FILE_MB", null);
             Environment.SetEnvironmentVariable("RDPM_SYNC_FILE_DAYS", null);
         }
-        Assert.Equal(100L * 1024 * 1024, new SyncOptions().MaxFileBytes);
+        Assert.False(SyncOptions.FromEnvironment().MaxFileMbSet);
         Assert.Equal(TimeSpan.FromDays(7), new SyncOptions().FileRetention);
-    }
+        Assert.Equal(8 * 1024 * 1024, new SyncOptions().FilePartSize);
+        Assert.Equal(1L << 30, new SyncOptions().FileFreeReserve);
 
-    /// <summary>Corpo senza Content-Length (trasferimento a pezzi), per provare il limite durante la lettura.</summary>
-    private sealed class ChunkedContent(int size) : HttpContent
-    {
-        protected override async Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context)
-        {
-            var chunk = new byte[500];
-            for (int sent = 0; sent < size; sent += chunk.Length)
-                await stream.WriteAsync(chunk);
-        }
-
-        protected override bool TryComputeLength(out long length)
-        {
-            length = 0;
-            return false;
-        }
+        // impostata: il server la ignora e lo dice una volta nel registro all'avvio
+        await using (var s = new TestServer(o => o.MaxFileMbSet = true))
+            Assert.Single(s.Logs, l => l.Contains("RDPM_SYNC_MAX_FILE_MB"));
+        await using (var s = new TestServer())
+            Assert.DoesNotContain(s.Logs, l => l.Contains("RDPM_SYNC_MAX_FILE_MB"));
     }
 }

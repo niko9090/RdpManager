@@ -498,7 +498,7 @@ public class VpnPlanciaPcTests
     public async Task Il_proprietario_cambia_nome_indirizzo_e_ip_fisso_dalla_plancia()
     {
         var wg = new FakeWireGuard();
-        await using var s = Server(wg, o => o.MaxFileBytes = 1024);
+        await using var s = Server(wg);
         var t = await UserAsync(s, "mario");
         var key = NewKey();
         await Register(s, t, "Ufficio", key);
@@ -690,7 +690,7 @@ public class VpnPlanciaPcTests
     public async Task Se_wireguard_non_risponde_la_modifica_non_resta_nel_database()
     {
         var wg = new FakeWireGuard();
-        await using var s = Server(wg, o => o.MaxFileBytes = 1024);
+        await using var s = Server(wg);
         var t = await UserAsync(s, "mario");
         var key = NewKey();
         await Register(s, t, "A", key);

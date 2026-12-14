@@ -76,8 +76,20 @@ public sealed class SyncOptions
 
     /// <summary>Cartella dei file in transito fra i PC; vuota = «transfers» accanto al database.</summary>
     public string TransferDirectory { get; set; } = "";
-    /// <summary>Dimensione massima di un file scambiato fra i PC (RDPM_SYNC_MAX_FILE_MB, da 1 a 2048 MB).</summary>
-    public long MaxFileBytes { get; set; } = 100L * 1024 * 1024;
+    /// <summary>
+    /// I file fra i PC non hanno limite di grandezza: conta solo lo spazio sul disco. Un file si accetta se ci sta lasciando
+    /// libero almeno questo (1 GB).
+    /// </summary>
+    public long FileFreeReserve { get; set; } = 1L << 30;
+    /// <summary>Grandezza di un pezzo nei caricamenti a pezzi (8 MiB). Variabile solo nelle prove.</summary>
+    public int FilePartSize { get; set; } = 8 * 1024 * 1024;
+    /// <summary>Byte liberi nella cartella dei file (null = non si sa); senza, quelli veri del disco. Solo per le prove.</summary>
+    public Func<string, long?>? FreeSpaceProbe { get; set; }
+    /// <summary>
+    /// RDPM_SYNC_MAX_FILE_MB è impostata: non esiste più (dalla 1.4 resta solo il controllo dello spazio libero), il server
+    /// la ignora e lo scrive nel registro all'avvio.
+    /// </summary>
+    public bool MaxFileMbSet { get; set; }
     /// <summary>Dopo quanto un file non ritirato viene cancellato (RDPM_SYNC_FILE_DAYS).</summary>
     public TimeSpan FileRetention { get; set; } = TimeSpan.FromDays(7);
     /// <summary>File in attesa al massimo per account (RDPM_SYNC_MAX_PENDING_FILES).</summary>
@@ -113,8 +125,7 @@ public sealed class SyncOptions
             && ed is >= 0 and <= VpnEndpoints.MaxExpiryDays)
             o.VpnExpiryDays = ed;
         o.TransferDirectory = V("RDPM_SYNC_FILES_DIR") ?? "";
-        if (int.TryParse(V("RDPM_SYNC_MAX_FILE_MB"), out var fmb) && fmb is > 0 and <= 2048)
-            o.MaxFileBytes = fmb * 1024L * 1024;
+        o.MaxFileMbSet = V("RDPM_SYNC_MAX_FILE_MB") is not null;
         if (double.TryParse(V("RDPM_SYNC_FILE_DAYS"), NumberStyles.Float, CultureInfo.InvariantCulture, out var fd) && fd > 0)
             o.FileRetention = TimeSpan.FromDays(fd);
         if (int.TryParse(V("RDPM_SYNC_MAX_PENDING_FILES"), out var pf) && pf is > 0 and <= 1000)
