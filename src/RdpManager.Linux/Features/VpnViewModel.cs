@@ -517,6 +517,43 @@ public sealed class VpnViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Dopo una riconferma (<see cref="VpnReconfirm"/>) con un indirizzo nuovo per questo PC: col tunnel acceso e
+    /// NetworkManager lo si reimporta col profilo nuovo, nello stesso modo di adesso (UDP o via HTTPS), senza password. Con
+    /// wg-quick servirebbero due richieste della password: si avvisa invece di chiederle da soli. Spento resta spento (il
+    /// profilo nuovo vale dalla prossima accensione). Restituisce una riga di stato ("" = niente da dire).
+    /// </summary>
+    public static async Task<string> ApplyReconfirmAsync(VpnReconfirmResult result, LinuxWireGuard tunnel, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(tunnel);
+        if (!result.TunnelChanged || result.Profile is not { } profile)
+            return "";
+        try
+        {
+            if (!await tunnel.IsConnectedAsync(ct))
+                return "";
+            if (await tunnel.GetBackendAsync(ct) != LinuxVpnBackend.NetworkManager)
+                return "Il server di marshmelloVPN ha dato a questo PC un nuovo indirizzo (" + result.PcAddress
+                       + "): spegni e riaccendi marshmelloVPN per usarlo.";
+            var again = await tunnel.ReapplyAsync(profile.ToConfig(), ct);
+            if (again.Success)
+                return "VPN aggiornata: il server ha dato a questo PC l'indirizzo " + result.PcAddress + ".";
+            AppLog.Default?.Info("VPN: il nuovo indirizzo di questo PC non è stato applicato al tunnel: " + again.Message);
+            return "";
+        }
+        catch (OperationCanceledException)
+        {
+            return "";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException or IOException
+                                       or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            AppLog.Default?.Info("VPN: il nuovo indirizzo di questo PC non è stato applicato al tunnel: " + ex.Message);
+            return "";
+        }
+    }
+
+    /// <summary>
     /// Il server può traslocare su un'altra macchina della sua rete: con l'elenco dei PC pubblica l'indirizzo che ha adesso
     /// (<see cref="VpnServerLan"/>, letto a ogni sincronizzazione). Se è diverso da quello del profilo lo si salva e, con la
     /// VPN accesa, ci si ricollega (con NetworkManager non chiede la password; con wg-quick vale dalla prossima accensione e

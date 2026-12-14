@@ -205,7 +205,14 @@ public sealed class SyncService : IDisposable
     }
 
     /// <summary>Chiede al server la VPN per questo PC con l'account attuale (rifà il login se il token è scaduto).</summary>
-    public async Task<VpnGrant> RequestVpnAsync(string pcName, string publicKey, CancellationToken ct = default)
+    public Task<VpnGrant> RequestVpnAsync(string pcName, string publicKey, CancellationToken ct = default)
+        => RequestVpnAsync(pcName, publicKey, null, ct);
+
+    /// <summary>
+    /// Come sopra, con l'indirizzo che il PC ha già (riconferma, senza «/32»: <see cref="VpnReconfirm"/>). Con un 401
+    /// <c>unauthorized</c> rifà l'accesso e riprova una volta sola.
+    /// </summary>
+    public async Task<VpnGrant> RequestVpnAsync(string pcName, string publicKey, string? address, CancellationToken ct = default)
     {
         if (!SignedIn)
             throw new InvalidOperationException("Per la VPN serve prima l'accesso all'account.");
@@ -224,12 +231,12 @@ public sealed class SyncService : IDisposable
                 : await LoginAsync(State.ServerUrl, State.Username, password, ct);
             try
             {
-                return await http.RequestVpnDeviceAsync(token, pcName, publicKey, ct);
+                return await http.RequestVpnDeviceAsync(token, pcName, publicKey, address, ct);
             }
             catch (SyncServerException ex) when (ex.Code == "unauthorized")
             {
                 token = await LoginAsync(State.ServerUrl, State.Username, password, ct);
-                return await http.RequestVpnDeviceAsync(token, pcName, publicKey, ct);
+                return await http.RequestVpnDeviceAsync(token, pcName, publicKey, address, ct);
             }
         }
         finally

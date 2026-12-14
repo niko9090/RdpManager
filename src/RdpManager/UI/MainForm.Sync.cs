@@ -50,10 +50,17 @@ public sealed partial class MainForm
             _folderRetryTimer.Stop();
             await RefreshVpnFolderAsync();
         };
+        // La riconferma del profilo: un minuto dopo l'avvio (o dopo un'accensione della VPN), poi ogni 15 minuti, nel giro del
+        // controllo della VPN. Dove c'è marshmelloVPN la fa lui: qui no, come per l'indirizzo del server nella sua rete.
+        _vpnReconfirm = new VpnReconfirm(() => _sync.SignedIn && !Vpn.VpnClientGuard.IsManagedByClient(new Vpn.ScControl()),
+            (name, key, address, ct) => _sync.RequestVpnAsync(name, key, address, ct));
         _vpnWatch.Tick += async (_, _) =>
         {
             if (_autoSync && !_shutdownCts.IsCancellationRequested)
+            {
                 await ReconnectVpnPeriodicAsync();
+                await ReconfirmVpnAsync();
+            }
         };
         _vpnWatch.Start();
         Shown += async (_, _) =>
@@ -67,6 +74,8 @@ public sealed partial class MainForm
             {
                 ShowNotice(autoLine);
                 vpnUp = autoLine.StartsWith("VPN collegata", StringComparison.Ordinal);
+                if (vpnUp)
+                    _vpnReconfirm?.VpnStarted();
             }
             if (_autoSync && _sync.SignedIn && !_shutdownCts.IsCancellationRequested)
             {
@@ -165,6 +174,8 @@ public sealed partial class MainForm
                 return;
             if (line.Length > 0)
                 ShowNotice(line);
+            if (line.StartsWith("VPN collegata", StringComparison.Ordinal))
+                _vpnReconfirm?.VpnStarted();
             if (line.StartsWith("VPN collegata", StringComparison.Ordinal) && _sync.SignedIn)
             {
                 await WaitForVpnHandshakeAsync();

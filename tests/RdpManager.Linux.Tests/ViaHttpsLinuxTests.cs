@@ -49,6 +49,7 @@ internal sealed class FakeLinuxVpnWorld
     public bool BridgesOpen = true;                      // falso: il WebSocket non si apre (relay bloccato o server spento)
     public int BridgeOpensAfterChecks;                   // il WebSocket si apre dopo tanti controlli
     public List<string> Endpoints { get; } = [];
+    public List<string> Addresses { get; } = [];         // l'Address del .conf di ogni importazione e di ogni wg-quick up
     public List<FakeRelayBridge> Bridges { get; } = [];
     public List<string> Log { get; } = [];
     public LinuxLocalNetwork Network = new([IPAddress.Parse("192.168.1.50")], [IPAddress.Parse("192.168.1.1")]);
@@ -66,7 +67,10 @@ internal sealed class FakeLinuxVpnWorld
             if (file == "nmcli")
             {
                 if (args.Contains("import"))
+                {
                     Endpoints.Add(Endpoint = EndpointIn(File.ReadAllText(args[^1])));
+                    Addresses.Add(AddressIn(File.ReadAllText(args[^1])));
+                }
                 else if (args.Contains("delete") || args.Contains("down"))
                     Active = false;
                 else if (args.Contains("up"))
@@ -80,6 +84,7 @@ internal sealed class FakeLinuxVpnWorld
                 if (args[0] == "wg-quick" && args[1] == "up")
                 {
                     Endpoints.Add(Endpoint = EndpointIn(File.ReadAllText(args[2])));
+                    Addresses.Add(AddressIn(File.ReadAllText(args[2])));
                     Active = true;
                 }
                 else if (args[0] == "wg-quick" && args[1] == "down")
@@ -118,6 +123,9 @@ internal sealed class FakeLinuxVpnWorld
 
     private static string EndpointIn(string conf) =>
         conf.Split('\n').First(l => l.StartsWith("Endpoint = ", StringComparison.Ordinal))["Endpoint = ".Length..].Trim();
+
+    private static string AddressIn(string conf) =>
+        conf.Split('\n').First(l => l.StartsWith("Address = ", StringComparison.Ordinal))["Address = ".Length..].Trim();
 
     public static VpnProfile Profile(bool alwaysHttps = false, string allowedIps = "10.66.0.0/24", string address = "10.66.0.2/32")
     {

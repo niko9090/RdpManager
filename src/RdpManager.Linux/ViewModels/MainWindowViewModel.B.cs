@@ -106,6 +106,11 @@ public sealed partial class MainWindowViewModel
         }
         _vpnRecovery = new LinuxVpnKeyRecovery(VpnFactory(), () => VpnProfile.Load(VpnProfilePath),
             () => SyncService.SignedIn, (name, key, ct) => SyncService.RequestVpnAsync(name, key, ct), profilePath: () => VpnProfilePath);
+        // La riconferma del profilo: un minuto dopo l'avvio (o dopo ogni accensione della VPN), poi ogni 15 minuti, nel giro
+        // del controllo della VPN qui sotto.
+        _vpnReconfirm = new VpnReconfirm(() => SyncService.SignedIn,
+            (name, key, address, ct) => SyncService.RequestVpnAsync(name, key, address, ct), () => VpnProfilePath);
+        vpn.Started += _vpnReconfirm.VpnStarted;
         // Un colpo solo, ripianificato alla fine di ogni giro col tempo che chiede il supervisore (5 s finché il tunnel non
         // risponde, 60 s dopo). Il timer c'è prima del primo giro, così la sua ripianificazione non si perde.
         _vpnWatch = new Timer(_ => _ = AutoConnectVpnAsync(), null, LinuxVpnAutoConnector.SlowCheck, Timeout.InfiniteTimeSpan);
@@ -142,6 +147,7 @@ public sealed partial class MainWindowViewModel
 
     private LinuxVpnAutoConnector? _vpnAuto;
     private LinuxVpnKeyRecovery? _vpnRecovery;
+    private VpnReconfirm? _vpnReconfirm;
     private Timer? _vpnWatch;
     private int _vpnAutoRunning;
     private LinuxWireGuard? _vpnStartedSource;
@@ -193,12 +199,19 @@ public sealed partial class MainWindowViewModel
     {
         if (_vpnAuto is not { } auto || _shutdown.IsCancellationRequested || Interlocked.Exchange(ref _vpnAutoRunning, 1) == 1)
             return;
+        var reapplied = false;
         try
         {
             if (await auto.TickAsync(_shutdown.Token) is { Length: > 0 } line)
                 Notice(line);
             if (_vpnRecovery is { } recovery && await recovery.TickAsync(_shutdown.Token) is { Length: > 0 } recovered)
                 AppLog.Default?.Info(recovered);
+            if (_vpnReconfirm is { } reconfirm && await reconfirm.TickAsync(_shutdown.Token) is { TunnelChanged: true } moved)
+            {
+                reapplied = true; // il tunnel è appena ripartito col profilo nuovo: il supervisore lo guarda fra 5 s
+                if (await VpnViewModel.ApplyReconfirmAsync(moved, VpnFactory(), _shutdown.Token) is { Length: > 0 } changed)
+                    Notice(changed);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -213,7 +226,7 @@ public sealed partial class MainWindowViewModel
         {
             Interlocked.Exchange(ref _vpnAutoRunning, 0);
             if (!_shutdown.IsCancellationRequested)
-                TryChangeVpnWatch(auto.NextCheck);
+                TryChangeVpnWatch(reapplied ? LinuxVpnAutoConnector.FastCheck : auto.NextCheck);
         }
     }
 
@@ -223,7 +236,11 @@ public sealed partial class MainWindowViewModel
         SaveOpenSessions();
         _shutdown.Cancel();
         if (_vpnStartedSource is { } vpn)
+        {
             vpn.Started -= PokeVpnWatch;
+            if (_vpnReconfirm is { } reconfirm)
+                vpn.Started -= reconfirm.VpnStarted;
+        }
         try
         {
             System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;

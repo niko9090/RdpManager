@@ -258,6 +258,36 @@ public sealed partial class MainForm
         }
     }
 
+    private VpnReconfirm? _vpnReconfirm;
+
+    /// <summary>
+    /// La riconferma del profilo (<see cref="VpnReconfirm"/>), nel giro di controllo della VPN: un minuto dopo l'avvio o
+    /// dopo un'accensione, poi ogni 15 minuti, solo nell'account e senza marshmelloVPN installato. Con un indirizzo nuovo il
+    /// tunnel integrato acceso si riaccende col profilo salvato (<see cref="VpnReconfirmTunnel"/>).
+    /// </summary>
+    private async Task ReconfirmVpnAsync()
+    {
+        if (_vpnReconfirm is not { } reconfirm || IsDisposed || _shutdownCts.IsCancellationRequested)
+            return;
+        try
+        {
+            var result = await reconfirm.TickAsync(_shutdownCts.Token);
+            if (!result.TunnelChanged || IsDisposed || !Vpn.WireGuardNative.DllPresent)
+                return;
+            var line = await Task.Run(() => VpnReconfirmTunnel.Apply(result, CreateTunnel()));
+            if (line.Length > 0 && !IsDisposed)
+                ShowNotice(line);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is Vpn.VpnException or ArgumentException or InvalidOperationException
+                                       or System.IO.IOException or UnauthorizedAccessException)
+        {
+            AppLog.Default?.Info("VPN: il nuovo indirizzo di questo PC non è stato applicato al tunnel: " + ex.Message);
+        }
+    }
+
     /// <summary>
     /// VPN automatica: se questo PC non ha ancora un profilo e si è nell'account, lo ottiene dal server (chiavi create qui,
     /// al server va solo la pubblica) e accende il tunnel. Restituisce una riga di stato per chi l'ha chiamata ("" = niente da fare).

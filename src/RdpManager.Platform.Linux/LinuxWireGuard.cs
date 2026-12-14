@@ -289,6 +289,45 @@ public sealed class LinuxWireGuard
         }
     }
 
+    /// <summary>
+    /// Il profilo è cambiato col tunnel acceso (riconferma: il server ha dato a questo PC un altro indirizzo). Con
+    /// NetworkManager lo si reimporta con la configurazione nuova nello stesso modo di adesso, UDP o via HTTPS: un
+    /// collegamento via HTTPS in uso resta (se il ponte nuovo non si apre, UDP col profilo nuovo, poi ci pensa il
+    /// supervisore). Conta come accensione chiesta, così il supervisore lo controlla ogni 5 s finché risponde. Con wg-quick
+    /// non fa niente: l'indirizzo dell'interfaccia cambia solo spegnendo e riaccendendo (due richieste della password), e
+    /// lo decide l'utente. Con la VPN spenta non fa niente: il profilo nuovo vale dalla prossima accensione.
+    /// </summary>
+    public async Task<LinuxVpnResult> ReapplyAsync(WireGuardConfig config, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (StoppedByUser || !await IsConnectedAsync(ct).ConfigureAwait(false))
+                return new LinuxVpnResult(true, "VPN spenta: il profilo nuovo vale dalla prossima accensione.");
+            if (await GetBackendAsync(ct).ConfigureAwait(false) != LinuxVpnBackend.NetworkManager)
+                return new LinuxVpnResult(false, "Con wg-quick il profilo nuovo vale dalla prossima accensione.");
+            var path = PathKnown ? CurrentPath : config.AlwaysRelay ? LinuxVpnPath.Relay : LinuxVpnPath.Udp;
+            var r = await UpAsync(config, path, true, ct).ConfigureAwait(false);
+            if (r.TunnelUntouched)
+            {
+                // Il tunnel di prima ha l'indirizzo vecchio, che il server non accetta più: meglio l'UDP col profilo nuovo.
+                _log(r.Message + " Uso WireGuard in UDP.");
+                r = await UpAsync(config, LinuxVpnPath.Udp, true, ct).ConfigureAwait(false);
+            }
+            if (r.Success)
+            {
+                Interlocked.Increment(ref _startCount);
+                Started?.Invoke();
+            }
+            return r;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// <summary>Vero dopo uno spegnimento voluto in questa esecuzione: la ricollegazione automatica non deve riaccenderla.</summary>
     public bool StoppedByUser { get; private set; }
 

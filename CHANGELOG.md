@@ -2,6 +2,14 @@
 
 ## Non pubblicata
 
+**La VPN si riconferma da sola col server**
+- Un minuto dopo l'avvio e poi ogni 15 minuti, finché sei nell'account, RdpManager chiede di nuovo al server il profilo VPN di questo PC. Così un PC tolto dalla rete perché non si collegava da tempo, o eliminato dalla plancia ma ancora in uso, ci rientra da solo, di solito con lo stesso indirizzo.
+- Se dalla plancia cambi l'indirizzo di un PC, il PC lo prende entro 15 minuti e la VPN si ricollega da sola. Su Linux con wg-quick, che chiederebbe la password di amministratore, RdpManager invece ti avvisa di spegnere e riaccendere marshmelloVPN. Se la VPN passa via HTTPS, resta via HTTPS.
+- Se dalla plancia cambi solo il nome, il PC lo salva e la VPN non si interrompe.
+- Se il server non risponde o rifiuta (per esempio perché il PC è stato spostato in un altro account), non cambia niente e RdpManager riprova dopo 15 minuti, senza riempire il registro.
+- I profili VPN caricati da file senza account non si riconfermano. Su Windows, dove è installato marshmelloVPN, se ne occupa lui.
+- Per togliere i PC inattivi e cambiare indirizzo e nome dalla plancia serve il server rdpm-sync 1.4.0. Con un server più vecchio un PC eliminato dalla plancia rientra lo stesso da solo, ma può prendere un altro indirizzo.
+
 **VPN su Linux: collegamento di riserva via HTTPS**
 - Certe reti (per esempio il firewall di un'azienda) bloccano WireGuard. Se il tunnel non risponde entro 20 secondi, la VPN di RdpManager per Linux passa da sola al collegamento via HTTPS, verso lo stesso server della sincronizzazione: passa dove passa la plancia. Serve rdpm-sync 1.3.0.
 - Il tunnel passa via HTTPS solo dopo che il collegamento si è aperto davvero (al massimo 5 secondi). Se il server non ha il collegamento via HTTPS, o la rete blocca anche quello, la VPN resta su WireGuard e riprova più tardi.
