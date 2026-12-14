@@ -150,7 +150,7 @@ public class VpnInstallAndAutoConnectTests
         });
         // Il ping al server nel tunnel è finto: le prove non toccano la rete.
         var vpn = new LinuxWireGuard(runner, Path.Combine(AppPaths.TestRoot!, "auto-" + Guid.NewGuid().ToString("N") + ".conf"), LinuxVpnBackend.WgQuick,
-            ping: (_, _, _) => Task.FromResult(up));
+            ping: (_, _, _) => Task.FromResult<bool?>(up));
         return (new LinuxVpnAutoConnector(vpn, () => profile, () => tools, localNetwork: () => LinuxLocalNetwork.None), vpn, runner, () => up);
     }
 

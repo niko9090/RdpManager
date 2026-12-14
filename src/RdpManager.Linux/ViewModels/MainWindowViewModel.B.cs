@@ -98,6 +98,7 @@ public sealed partial class MainWindowViewModel
         _vpnStartedSource = vpn;
         try
         {
+            NetworkReallyChanged(); // la rete di adesso: gli eventi contano solo se poi cambia davvero
             System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
         }
         catch (Exception ex) when (ex is System.Net.NetworkInformation.NetworkInformationException or PlatformNotSupportedException)
@@ -147,7 +148,33 @@ public sealed partial class MainWindowViewModel
 
     private void PokeVpnWatch() => TryChangeVpnWatch(LinuxVpnAutoConnector.FastCheck);
 
-    private void OnNetworkAddressChanged(object? sender, EventArgs e) => TryChangeVpnWatch(TimeSpan.FromSeconds(1));
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        if (NetworkReallyChanged())
+            TryChangeVpnWatch(TimeSpan.FromSeconds(1));
+    }
+
+    /// <summary>La rete locale come la legge la VPN (prove: una finta).</summary>
+    internal Func<LinuxLocalNetwork> LocalNetwork { get; set; } = LinuxLocalNetwork.Current;
+
+    private LinuxLocalNetwork? _lastNetwork;
+    private readonly object _networkGate = new();
+
+    /// <summary>
+    /// L'evento di rete arriva anche quando non cambia niente che conti (il tunnel che si accende, un indirizzo IPv6 nuovo):
+    /// vale solo se la rete letta è diversa dall'ultima. Ricorda quella di adesso.
+    /// </summary>
+    internal bool NetworkReallyChanged()
+    {
+        var now = LocalNetwork();
+        lock (_networkGate)
+        {
+            if (_lastNetwork is { } last && last.SameAs(now))
+                return false;
+            _lastNetwork = now;
+            return true;
+        }
+    }
 
     private void TryChangeVpnWatch(TimeSpan due)
     {
@@ -177,7 +204,8 @@ public sealed partial class MainWindowViewModel
         {
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException
-                                       or ArgumentException or System.ComponentModel.Win32Exception)
+                                       or ArgumentException or System.ComponentModel.Win32Exception
+                                       or FormatException or UriFormatException) // per esempio un endpoint IPv6 senza parentesi
         {
             AppLog.Default?.Info("VPN automatica non riuscita: " + ex.Message);
         }

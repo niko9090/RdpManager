@@ -264,14 +264,18 @@ public sealed class VpnViewModel : ViewModelBase
     public string BackendNote =>
         "Su Linux la VPN usa NetworkManager (nmcli) se c'è, altrimenti wg-quick: in quel caso il sistema chiede la password di "
         + "amministratore (pkexec). Se la rete blocca WireGuard la VPN passa da sola al collegamento via HTTPS (stesso server, "
-        + "porta della sincronizzazione): con wg-quick anche quel passaggio chiede la password, al massimo una volta per accensione.";
+        + "porta della sincronizzazione): con wg-quick anche i cambi chiedono la password, al massimo due volte per accensione "
+        + "(il passaggio e il ritorno all'UDP).";
 
     /// <summary>Scrive i campi nel profilo e lo salva (alla chiusura del pannello e prima di accendere).</summary>
     public void Persist()
     {
         _profile.PcName = PcName.Trim();
         _profile.Address = Address.Trim();
-        _profile.Endpoint = Endpoint.Trim();
+        var endpoint = Endpoint.Trim();
+        if (!string.Equals(VpnRelay.EndpointHost(_profile.Endpoint), VpnRelay.EndpointHost(endpoint), StringComparison.OrdinalIgnoreCase))
+            _profile.Relay = ""; // altro server: il collegamento via HTTPS di quello di prima non vale, si ricava dall'endpoint
+        _profile.Endpoint = endpoint;
         _profile.ServerPublicKey = ServerPublicKey.Trim();
         _profile.Save(_profilePath);
         RefreshKeys();

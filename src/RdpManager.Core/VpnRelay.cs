@@ -129,6 +129,19 @@ public static class VpnRelay
         return false;
     }
 
+    /// <summary>
+    /// L'host di un endpoint «host:porta» (senza porta, senza parentesi per IPv6), per riconoscere un cambio di server. Un
+    /// testo che non si legge resta com'è.
+    /// </summary>
+    public static string EndpointHost(string? endpoint)
+    {
+        var text = (endpoint ?? "").Trim();
+        if (text.StartsWith('[') && text.IndexOf(']') is var close and > 0)
+            return text[1..close];
+        var colon = text.LastIndexOf(':');
+        return colon > 0 && text.IndexOf(':') == colon ? text[..colon] : text;
+    }
+
     /// <summary>Vero se le reti del profilo comprendono tutto IPv4 (una /0): tutto il traffico passa dal tunnel.</summary>
     public static bool HasAllTraffic(string? allowedIps)
         => (allowedIps ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)

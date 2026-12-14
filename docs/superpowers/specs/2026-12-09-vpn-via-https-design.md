@@ -159,6 +159,11 @@ differenze.
 
 **Ponte nel processo dell'app:**
 - in UDP il tunnel resta quello di prima, con l'endpoint vero: niente cambia per chi non è bloccato;
+- prima di toccare il tunnel (accensione, passaggio, cambio dal pannello) il ponte si avvia e si aspetta al massimo 5 s
+  (`LinuxWireGuard.BridgeOpenTimeout`) che il WebSocket sia aperto, senza risposta «senza relay». Se non lo è il ponte si
+  scarta e il tunnel non si tocca: niente reimportazione e niente `pkexec`. Il relay conta come provato a vuoto per quel
+  giro; un 404, 400 o 426 scrive la riga del server senza relay e vale per un'ora, come sopra. Con «sempre via HTTPS»
+  l'accensione usa allora l'UDP, e un tunnel già acceso in UDP resta com'è;
 - col relay il tunnel si riaccende col `.conf` che ha `Endpoint = 127.0.0.1:<porta del ponte>`. NetworkManager lo reimporta
   senza chiedere niente. Con `wg-quick` il tunnel non si spegne: cambia solo l'endpoint del peer con
   `pkexec wg set <tunnel> peer <chiave pubblica> endpoint <endpoint>`, una sola richiesta della password invece delle due di
@@ -177,37 +182,51 @@ differenze.
 **Il tunnel risponde?**
 - se `wg show <tunnel> latest-handshakes` si legge (di solito serve root): un handshake dall'inizio del tentativo, oppure,
   fuori dai tentativi, negli ultimi 180 s;
-- altrimenti un ping a `10.66.0.1` (`VpnDefaults.ServerAddress`) con al massimo 2 s, senza root: il server risponde;
+- altrimenti un ping a `10.66.0.1` (`VpnDefaults.ServerAddress`) con al massimo 2 s, senza root: il server risponde. Solo
+  il tempo scaduto (`TimedOut`) vale «non risponde». Un ping che non si può fare (`PingException`,
+  `PlatformNotSupportedException`, `Win32Exception` e simili) o un errore della rete del PC (rete o host irraggiungibile e
+  simili) vale «non si sa»: non si cambia niente;
 - se le `AllowedIPs` del profilo non portano 10.66.0.1 nel tunnel (un server diverso) non si può sapere: niente supervisione,
   come prima.
 
 **Supervisione:**
+- solo per un profilo della VPN di RdpManager: un indirizzo in `VpnDefaults.Network` (10.66.0.0/24) e `AllowedIPs` senza
+  /0. Con gli altri profili, come nella 1.23.0, si riaccende soltanto il tunnel caduto;
 - dopo un'accensione (anche dal pannello, da una sessione o da un'importazione), o con un tunnel acceso che non risponde,
-  il controllo gira ogni 5 s finché il tunnel risponde, poi ogni 60 s come prima. Un cambio degli indirizzi del PC anticipa
-  il controllo;
+  il controllo gira ogni 5 s finché il tunnel risponde, poi ogni 60 s come prima. Un cambio della rete del PC anticipa il
+  controllo; un evento di rete che non cambia la rete letta (`LinuxLocalNetwork.Current`, per esempio il tunnel stesso che
+  si accende) si ignora;
+- senza rete (nessun gateway IPv4: Wi-Fi spento, PC appena svegliato) il tentativo non avanza: non si cambia modo, non si
+  scrive niente e si controlla ogni 60 s. Quando la rete torna il tempo del tentativo riparte da zero;
 - ordine: l'endpoint scelto come prima (LAN o pubblico, `VpnEndpointChoice`) in UDP → relay → di nuovo dall'inizio. 20 s in
   UDP, 30 s col relay. Un tunnel che risponde e poi smette ha ancora i suoi 20 o 30 s nel modo in uso prima di cambiare;
 - dopo un giro completo a vuoto, 2 minuti di pausa; intanto il tunnel resta nel modo in cui è;
 - relay conosciuto per caso: una sola riprova UDP dopo 15 minuti, come su Windows (solo NetworkManager);
 - restano i 3 fallimenti di fila (`MaxFailures`) e lo spegnimento voluto (`StoppedByUser`);
+- il registro scrive «Tunnel acceso (…)» solo quando cambia il modo (o dopo una nuova accensione), non a ogni breve caduta;
 - la supervisione, come la riaccensione di prima, c'è solo con «Collega da sola all'avvio e se cade» attiva.
 
-**wg-quick:** non si gira in tondo, perché ogni cambio chiede la password. Al massimo un passaggio a HTTPS per ogni
-accensione chiesta; il ritorno all'UDP solo alla prossima accensione. Se anche il relay non risponde si aspetta.
+**wg-quick:** non si gira in tondo, perché ogni cambio chiede la password. Al massimo due richieste per ogni accensione
+chiesta: il passaggio a HTTPS e, se col relay in uso il tunnel non risponde per 30 s, un solo
+`pkexec wg set … endpoint <endpoint UDP>` che rimette l'UDP. Poi si aspetta la prossima accensione. Un relay che non si
+apre non costa password: si riprova dopo la pausa di 2 minuti, senza rimettere l'UDP già in uso. Un tunnel trovato acceso
+all'avvio può essere sul ponte dell'app di prima: lì, dopo la pausa, si rimette l'UDP (una delle due richieste).
 
 **Cambio di rete** (sottoinsieme delle regole Windows):
 - nessun IPv4 e nessun gateway in comune con la rete dell'accensione. Contano solo le schede con un gateway, tunnel escluso;
 - stabile per 6 s, almeno 60 s tra due riaccensioni;
 - con NetworkManager si ricomincia dal primo modo. Con wg-quick il tunnel resta com'è (riaccenderlo chiederebbe la
-  password), ma il passaggio a HTTPS torna possibile;
+  password) e i tentativi ripartono da capo, ma le due richieste della password restano quelle dell'accensione;
 - in tutti e due i casi si dimenticano la risposta «senza relay» e la riprova UDP già fatta.
 
-**Tutto il traffico nel tunnel:** Linux non ha «Uscita da casa». Se le `AllowedIPs` del profilo coprono l'IPv4 del server del
-relay (o del proxy) il relay si salta, con una riga nel registro, come su Android. Con «sempre via HTTPS» si usa allora l'UDP.
+**Tutto il traffico nel tunnel:** Linux non ha «Uscita da casa». Con `AllowedIPs` /0 non c'è supervisione (sopra). Se le
+`AllowedIPs` del profilo coprono comunque l'IPv4 del server del relay (o del proxy) il relay si salta, con una riga nel
+registro, come su Android. Con «sempre via HTTPS» si usa allora l'UDP.
 
 **Impostazione e stato:**
 - nel pannello marshmelloVPN, «Collegamento: Automatico / Sempre via HTTPS», salvata nel profilo. Con la VPN accesa vale
   subito (con wg-quick: una richiesta della password);
+- se nel pannello cambia l'host dell'Endpoint, `Relay` si svuota: per il server nuovo vale di nuovo la regola 3;
 - lo stato dice «Accesa via HTTPS» e l'avviso «VPN collegata via HTTPS: la rete blocca WireGuard.» quando il relay è in uso;
 - il registro scrive il modo in uso, per esempio «Tunnel acceso (via HTTPS: la rete blocca WireGuard).».
 

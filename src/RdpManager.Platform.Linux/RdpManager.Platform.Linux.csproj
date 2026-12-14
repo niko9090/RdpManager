@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\RdpManager.Core\RdpManager.Core.csproj" />
     <InternalsVisibleTo Include="RdpManager.Tests" />
+    <InternalsVisibleTo Include="RdpManager.Linux.Tests" />
   </ItemGroup>
 
 </Project>

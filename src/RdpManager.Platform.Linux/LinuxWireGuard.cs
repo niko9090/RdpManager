@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using RdpManager.Core;
@@ -107,19 +108,33 @@ public static class LinuxWireGuardCommands
 }
 
 /// <param name="RelayUnusable">Il collegamento via HTTPS non si può usare con questo profilo (il tunnel non è stato toccato).</param>
-public sealed record LinuxVpnResult(bool Success, string Message, bool RelayUnusable = false);
+/// <param name="RelayNotOpen">Il ponte non ha aperto il WebSocket in tempo: scartato, il tunnel non è stato toccato.</param>
+/// <param name="RelayMissing">Il server ha risposto «senza relay» (404, 400, 426): ponte scartato, tunnel non toccato.</param>
+public sealed record LinuxVpnResult(bool Success, string Message, bool RelayUnusable = false, bool RelayNotOpen = false,
+    HttpStatusCode? RelayMissing = null)
+{
+    /// <summary>Il collegamento via HTTPS non si è potuto usare e il tunnel è rimasto com'era.</summary>
+    public bool TunnelUntouched => RelayUnusable || RelayNotOpen || RelayMissing is not null;
+}
 
 /// <summary>
 /// Avvia, ferma e interroga la VPN WireGuard su Linux a partire dalla <see cref="WireGuardConfig"/> del Core. Col
 /// collegamento via HTTPS (<see cref="LinuxVpnPath.Relay"/>) il ponte UDP↔WebSocket (<see cref="VpnRelayBridge"/>) gira in
-/// questo processo e il tunnel ha <c>Endpoint = 127.0.0.1:&lt;porta del ponte&gt;</c>: se l'app si chiude il ponte muore
-/// con lei, e al prossimo avvio il supervisore (<see cref="LinuxVpnAutoConnector"/>) trova il tunnel acceso che non
-/// risponde e lo sistema.
+/// questo processo e il tunnel ha <c>Endpoint = 127.0.0.1:&lt;porta del ponte&gt;</c>. Il tunnel passa al ponte solo dopo
+/// che il ponte ha aperto il WebSocket (al massimo <see cref="BridgeOpenTimeout"/>): un server senza relay o un relay
+/// bloccato non lo lasciano mai puntato a un ponte che non porta da nessuna parte. Se l'app si chiude il ponte muore con
+/// lei, e al prossimo avvio il supervisore (<see cref="LinuxVpnAutoConnector"/>) trova il tunnel acceso che non risponde e
+/// lo sistema.
 /// </summary>
 public sealed class LinuxWireGuard
 {
     /// <summary>Il ping al server nel tunnel aspetta al massimo così.</summary>
     public static readonly TimeSpan PingTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>Prima di toccare il tunnel il ponte deve aprire il WebSocket entro questo tempo.</summary>
+    public static readonly TimeSpan BridgeOpenTimeout = TimeSpan.FromSeconds(5);
+
+    private static readonly TimeSpan BridgePoll = TimeSpan.FromMilliseconds(100);
 
     private readonly IProcessRunner _runner;
     private readonly string _confPath;
@@ -128,7 +143,8 @@ public sealed class LinuxWireGuard
     private readonly Func<IReadOnlyList<IPAddress>> _localAddresses;
     private readonly Func<IVpnRelayBridge> _newBridge;
     private readonly Func<Uri, CancellationToken, Task<VpnRelayRoute>> _findRoute;
-    private readonly Func<IPAddress, TimeSpan, CancellationToken, Task<bool>> _ping;
+    private readonly Func<IPAddress, TimeSpan, CancellationToken, Task<bool?>> _ping;
+    private readonly TimeSpan _bridgeWait;
     private readonly Action<string> _log;
     private IVpnRelayBridge? _bridge;
     private int _startCount;
@@ -137,10 +153,11 @@ public sealed class LinuxWireGuard
     /// <param name="findRoute">Dove va la connessione del ponte (server o proxy di sistema), per non farla entrare nel tunnel.</param>
     /// <param name="ping">Ping senza root (prove: un finto).</param>
     /// <param name="log">Righe per il registro (predefinito <see cref="AppLog.Default"/>).</param>
+    /// <param name="bridgeWait">Quanto aspettare che il ponte apra il WebSocket (predefinito <see cref="BridgeOpenTimeout"/>).</param>
     public LinuxWireGuard(IProcessRunner? runner = null, string? confPath = null, LinuxVpnBackend? backend = null,
         Func<IReadOnlyList<IPAddress>>? localAddresses = null, Func<IVpnRelayBridge>? newBridge = null,
         Func<Uri, CancellationToken, Task<VpnRelayRoute>>? findRoute = null,
-        Func<IPAddress, TimeSpan, CancellationToken, Task<bool>>? ping = null, Action<string>? log = null)
+        Func<IPAddress, TimeSpan, CancellationToken, Task<bool?>>? ping = null, Action<string>? log = null, TimeSpan? bridgeWait = null)
     {
         _runner = runner ?? new SystemProcessRunner();
         _confPath = confPath ?? LinuxWireGuardCommands.DefaultConfPath();
@@ -149,11 +166,18 @@ public sealed class LinuxWireGuard
         _log = log ?? (line => AppLog.Default?.Info(line));
         _newBridge = newBridge ?? (() => new VpnRelayBridge(line => _log("VPN via HTTPS: " + line)));
         _findRoute = findRoute ?? FindRouteAsync;
-        _ping = ping ?? PingAsync;
+        _ping = ping ?? ((address, timeout, ct) => PingAsync(address, timeout, ct));
+        _bridgeWait = bridgeWait ?? BridgeOpenTimeout;
     }
 
     /// <summary>Come passa il tunnel acceso da questa istanza (UDP finché non si accende o non si passa via HTTPS).</summary>
     public LinuxVpnPath CurrentPath { get; private set; } = LinuxVpnPath.Udp;
+
+    /// <summary>
+    /// Falso finché questa istanza non ha acceso, cambiato o spento il tunnel: un tunnel trovato acceso all'avvio può essere
+    /// ancora sul ponte dell'app di prima, e allora <see cref="CurrentPath"/> è solo un'ipotesi.
+    /// </summary>
+    public bool PathKnown { get; private set; }
 
     /// <summary>
     /// Accensioni chieste in questa esecuzione (pannello, sessioni, importazione, VPN automatica): il supervisore riconosce
@@ -267,11 +291,14 @@ public sealed class LinuxWireGuard
     {
         StoppedByUser = false;
         var r = await UpAsync(config, config.AlwaysRelay ? LinuxVpnPath.Relay : LinuxVpnPath.Udp, tunnelUp, ct).ConfigureAwait(false);
-        if (r.RelayUnusable)
+        if (r.TunnelUntouched)
         {
-            // «Sempre via HTTPS» con un profilo che non lo permette: meglio l'UDP che niente.
+            // «Sempre via HTTPS» ma adesso non si può (profilo, ponte che non si apre, server senza relay): meglio l'UDP che
+            // niente. Un tunnel già acceso in UDP resta com'è (con wg-quick sarebbe una richiesta della password per niente).
             _log(r.Message + " Uso WireGuard in UDP.");
-            r = await UpAsync(config, LinuxVpnPath.Udp, tunnelUp, ct).ConfigureAwait(false);
+            r = tunnelUp && PathKnown && CurrentPath == LinuxVpnPath.Udp
+                ? new LinuxVpnResult(true, "VPN connessa.")
+                : await UpAsync(config, LinuxVpnPath.Udp, tunnelUp, ct).ConfigureAwait(false);
         }
         if (r.Success)
         {
@@ -310,7 +337,22 @@ public sealed class LinuxWireGuard
             catch (Exception ex) when (ex is System.Net.Sockets.SocketException or InvalidOperationException)
             {
                 bridge?.Dispose();
-                return new LinuxVpnResult(false, "Ponte del collegamento via HTTPS non avviato: " + ex.Message);
+                return new LinuxVpnResult(false, "Ponte del collegamento via HTTPS non avviato: " + ex.Message, RelayNotOpen: true);
+            }
+            LinuxVpnResult? notReady;
+            try
+            {
+                notReady = await WaitForBridgeAsync(bridge, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                bridge.Dispose();
+                throw;
+            }
+            if (notReady is not null)
+            {
+                bridge.Dispose(); // il tunnel non si tocca: niente reimportazione e niente password
+                return notReady;
             }
             config = config with { Endpoint = local.ToString(), LanEndpoint = "" };
             _log("VPN: collegamento via HTTPS verso " + relayAddress + " (ponte " + local + ")"
@@ -338,8 +380,29 @@ public sealed class LinuxWireGuard
         var old = _bridge;
         _bridge = bridge;
         CurrentPath = path;
+        PathKnown = true;
         old?.Dispose();
         return path == LinuxVpnPath.Relay ? r with { Message = "VPN connessa via HTTPS." } : r;
+    }
+
+    /// <summary>
+    /// Il ponte deve avere il WebSocket aperto, senza risposta «senza relay», entro <see cref="BridgeOpenTimeout"/>. Null se
+    /// è pronto; altrimenti il motivo (il tunnel non va toccato).
+    /// </summary>
+    private async Task<LinuxVpnResult?> WaitForBridgeAsync(IVpnRelayBridge bridge, CancellationToken ct)
+    {
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            if (bridge.RelayMissingStatus is { } missing)
+                return new LinuxVpnResult(false, VpnRelay.MissingOnServerLog(missing), RelayMissing: missing);
+            if (bridge.Connected)
+                return null;
+            if (watch.Elapsed >= _bridgeWait)
+                return new LinuxVpnResult(false, $"Collegamento via HTTPS non aperto entro {(int)BridgeOpenTimeout.TotalSeconds} s "
+                    + "(relay bloccato o server non raggiungibile): il tunnel resta com'è.", RelayNotOpen: true);
+            await Task.Delay(BridgePoll, ct).ConfigureAwait(false);
+        }
     }
 
     private async Task<LinuxVpnResult> NmUpAsync(WireGuardConfig config, CancellationToken ct)
@@ -376,6 +439,7 @@ public sealed class LinuxWireGuard
         _bridge?.Dispose();
         _bridge = null;
         CurrentPath = LinuxVpnPath.Udp;
+        PathKnown = true;
     }
 
     public async Task<LinuxVpnResult> DisconnectAsync(CancellationToken ct = default)
@@ -422,7 +486,8 @@ public sealed class LinuxWireGuard
     /// <summary>
     /// Vero se il tunnel risponde: un handshake da <paramref name="sinceUtc"/> in poi se «wg show» si legge, altrimenti il
     /// ping a <see cref="VpnDefaults.ServerAddress"/> (al massimo <see cref="PingTimeout"/>, senza root; il server risponde).
-    /// Null se non si può sapere: le reti del profilo non portano quell'indirizzo nel tunnel (un server diverso).
+    /// Null se non si può sapere: le reti del profilo non portano quell'indirizzo nel tunnel (un server diverso), o il ping
+    /// non si può fare (<see cref="PingAsync"/>).
     /// </summary>
     public async Task<bool?> RespondsAsync(WireGuardConfig config, DateTime sinceUtc, CancellationToken ct = default)
     {
@@ -436,19 +501,35 @@ public sealed class LinuxWireGuard
         return await _ping(server, PingTimeout, ct).ConfigureAwait(false);
     }
 
-    private static async Task<bool> PingAsync(IPAddress address, TimeSpan timeout, CancellationToken ct)
+    /// <summary>
+    /// Ping senza root: vero se risponde, falso solo se il tempo scade senza risposta. Null («non si sa») se il ping non si
+    /// può fare (niente permessi, niente comando ping) o se è la rete del PC a dire subito che non si arriva (rete o host
+    /// irraggiungibile e simili): non è il tunnel che non risponde, e il supervisore non deve cambiare niente.
+    /// </summary>
+    internal static async Task<bool?> PingAsync(IPAddress address, TimeSpan timeout, CancellationToken ct,
+        Func<IPAddress, TimeSpan, CancellationToken, Task<IPStatus>>? send = null)
     {
         try
         {
-            using var ping = new Ping();
-            var reply = await ping.SendPingAsync(address, timeout, null, null, ct).ConfigureAwait(false);
-            return reply.Status == IPStatus.Success;
+            var status = await (send ?? SendPingAsync)(address, timeout, ct).ConfigureAwait(false);
+            return status switch
+            {
+                IPStatus.Success => true,
+                IPStatus.TimedOut => false,
+                _ => null,
+            };
         }
         catch (Exception ex) when (ex is PingException or InvalidOperationException or System.Net.Sockets.SocketException
                                        or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
         {
-            return false;
+            return null;
         }
+    }
+
+    private static async Task<IPStatus> SendPingAsync(IPAddress address, TimeSpan timeout, CancellationToken ct)
+    {
+        using var ping = new Ping();
+        return (await ping.SendPingAsync(address, timeout, null, null, ct).ConfigureAwait(false)).Status;
     }
 
     /// <summary>Il percorso del ponte col proxy predefinito di .NET (su Linux https_proxy/http_proxy), al massimo 5 s di ricerca.</summary>

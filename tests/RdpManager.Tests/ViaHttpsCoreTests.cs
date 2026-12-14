@@ -32,6 +32,17 @@ public class ViaHttpsCoreTests
     }
 
     [Fact]
+    public void HostDellEndpoint_SenzaPortaESenzaParentesi_PerRiconoscereUnAltroServer()
+    {
+        Assert.Equal("vpn.example.com", VpnRelay.EndpointHost(" vpn.example.com:51820 "));
+        Assert.Equal("203.0.113.10", VpnRelay.EndpointHost("203.0.113.10:51820"));
+        Assert.Equal("2001:db8::1", VpnRelay.EndpointHost("[2001:db8::1]:51820"));
+        Assert.Equal("2001:db8::1:51820", VpnRelay.EndpointHost("2001:db8::1:51820")); // non si legge: resta com'è
+        Assert.Equal("vpn.example.com", VpnRelay.EndpointHost("vpn.example.com"));
+        Assert.Equal("", VpnRelay.EndpointHost(null));
+    }
+
+    [Fact]
     public void Regola2_DallIndirizzoHttpsDelServer_StessoHostEPorta_PercorsoSostituito()
     {
         Assert.Equal(new Uri("wss://server.example.com:8443/v1/vpn/relay"), VpnRelay.FromServerUrl("https://server.example.com:8443/qualcosa"));

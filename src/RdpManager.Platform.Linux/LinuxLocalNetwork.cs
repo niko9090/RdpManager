@@ -15,6 +15,16 @@ public sealed record LinuxLocalNetwork(IReadOnlyList<IPAddress> Addresses, IRead
 
     public bool IsEmpty => Addresses.Count == 0 && Gateways.Count == 0;
 
+    /// <summary>C'è almeno un gateway IPv4: senza, il PC non ha rete (Wi-Fi spento, appena svegliato) e il tunnel non può rispondere.</summary>
+    public bool HasIpv4Gateway => Gateways.Any(g => g.AddressFamily == AddressFamily.InterNetwork);
+
+    /// <summary>Stessi indirizzi e stessi gateway, in qualunque ordine (il confronto del record guarda solo le liste, non il contenuto).</summary>
+    public bool SameAs(LinuxLocalNetwork other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Addresses.ToHashSet().SetEquals(other.Addresses) && Gateways.ToHashSet().SetEquals(other.Gateways);
+    }
+
     /// <summary>
     /// Vero se <paramref name="now"/> è un'altra rete rispetto a <paramref name="before"/>: nessun IPv4 e nessun gateway in
     /// comune. Una scheda in più o in meno (cavo e Wi-Fi insieme, hotspot) non conta: WireGuard cambia strada da solo. Senza

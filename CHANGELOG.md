@@ -4,7 +4,9 @@
 
 **VPN su Linux: collegamento di riserva via HTTPS**
 - Certe reti (per esempio il firewall di un'azienda) bloccano WireGuard. Se il tunnel non risponde entro 20 secondi, la VPN di RdpManager per Linux passa da sola al collegamento via HTTPS, verso lo stesso server della sincronizzazione: passa dove passa la plancia. Serve rdpm-sync 1.3.0.
-- Con NetworkManager non chiede niente. Con wg-quick il passaggio chiede la password di amministratore, al massimo una volta ogni volta che accendi la VPN.
+- Il tunnel passa via HTTPS solo dopo che il collegamento si è aperto davvero (al massimo 5 secondi). Se il server non ha il collegamento via HTTPS, o la rete blocca anche quello, la VPN resta su WireGuard e riprova più tardi.
+- Con NetworkManager non chiede niente. Con wg-quick chiede la password di amministratore al massimo due volte ogni volta che accendi la VPN: per passare via HTTPS e, se poi quel collegamento non risponde, per tornare a WireGuard.
+- Senza rete (Wi-Fi spento, PC appena acceso dalla sospensione) la VPN aspetta e non cambia niente.
 - Nella finestra marshmelloVPN c'è la scelta «Collegamento: Automatico / Sempre via HTTPS». Quando la VPN passa via HTTPS, lo stato dice «Accesa via HTTPS» e compare un avviso.
 - Se cambi rete (per esempio dal Wi-Fi di casa a quello dell'ufficio), con NetworkManager la VPN riprova prima WireGuard.
 - Un proxy indicato nelle variabili `https_proxy` o `http_proxy` si usa da solo.

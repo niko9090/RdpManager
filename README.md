@@ -543,8 +543,9 @@ Su Linux non cambia niente: la VPN resta quella di RdpManager (NetworkManager o 
 **Collegamento via HTTPS su Linux (dopo la 1.23.0).** Se WireGuard in UDP non risponde (reti che lo bloccano), la VPN di
 RdpManager per Linux manda gli stessi pacchetti dentro un WebSocket HTTPS verso il server della sincronizzazione
 (`wss://<server>:8443/v1/vpn/relay`, serve rdpm-sync 1.3.0). Il ponte gira nell'app e il tunnel punta a `127.0.0.1:<porta>`.
-Con NetworkManager non chiede niente; con `wg-quick` il passaggio chiede la password (`pkexec wg set`), al massimo una volta
-per accensione. Nella finestra marshmelloVPN c'è «Collegamento: Automatico / Sempre via HTTPS». Regole complete nella
+Il tunnel passa al ponte solo dopo che il ponte ha aperto il WebSocket (al massimo 5 s). Con NetworkManager non chiede
+niente; con `wg-quick` i cambi chiedono la password (`pkexec wg set`), al massimo due volte per accensione: il passaggio e il
+ritorno all'UDP. Nella finestra marshmelloVPN c'è «Collegamento: Automatico / Sempre via HTTPS». Regole complete nella
 sezione «Linux» di `docs/superpowers/specs/2026-12-09-vpn-via-https-design.md`.
 
 *Non provato su un PC Linux vero:* NetworkManager e `wg-quick` reali col ponte su `127.0.0.1`, `pkexec wg set` e il ping senza
