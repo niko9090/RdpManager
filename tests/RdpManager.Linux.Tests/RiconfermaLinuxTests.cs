@@ -132,7 +132,7 @@ public class RiconfermaLinuxTests
         Assert.True((await w.Vpn.ConnectAsync(profile.ToConfig())).Success);
         var now = FakeLinuxVpnWorld.Start;
         var sent = new List<string>();
-        var reconfirm = new VpnReconfirm(() => true, (name, key, address, _) =>
+        var reconfirm = new VpnReconfirm(() => true, (name, key, address, _, _) =>
             {
                 sent.Add(address);
                 return Task.FromResult(new VpnGrant(name, NewAddress, profile.ServerPublicKey, FakeLinuxVpnWorld.Udp,
@@ -156,5 +156,59 @@ public class RiconfermaLinuxTests
         Assert.Equal("", await VpnViewModel.ApplyReconfirmAsync(await reconfirm.TickAsync(), w.Vpn));
         Assert.Equal(["10.66.0.2", "10.66.0.9"], sent);
         Assert.Equal(2, w.Addresses.Count);              // stesso indirizzo: niente di nuovo
+    }
+
+    // La riconferma non dipende dal tunnel: il giro di controllo la fa per prima, con un blocco di errori suo.
+
+    [Fact]
+    public async Task PcToltoDalServer_NessunModoRisponde_LaRiconfermaParteDopoUnMinuto_EPoiAlmenoOgniQuindici()
+    {
+        var w = new FakeLinuxVpnWorld { Works = _ => false }; // il server non conosce più la chiave: niente handshake da nessuna parte
+        var profile = FakeLinuxVpnWorld.Profile();
+        var path = Save(profile);
+        var sent = new List<DateTime>();
+        var reconfirm = new VpnReconfirm(() => true, (name, _, _, _, _) =>
+            {
+                sent.Add(w.Now);
+                return Task.FromResult(new VpnGrant(name, profile.Address, profile.ServerPublicKey, FakeLinuxVpnWorld.Udp,
+                    "10.66.0.0/24", "", 25)); // rientra con lo stesso indirizzo
+            }, () => path, () => w.Now, w.Log.Add);
+        w.Vpn.Started += reconfirm.VpnStarted; // come nell'app: ogni accensione la anticipa a un minuto dopo
+        var round = new LinuxVpnWatchRound(w.Auto(profile), () => w.Vpn, reconfirm, null, _ => { }, w.Log.Add);
+
+        var end = FakeLinuxVpnWorld.Start.AddMinutes(40);
+        while (w.Now <= end)
+            w.Now += await round.RunAsync();
+
+        Assert.NotEmpty(sent);
+        Assert.InRange(sent[0], FakeLinuxVpnWorld.Start.AddMinutes(1), FakeLinuxVpnWorld.Start.AddMinutes(2));
+        foreach (var (before, after) in sent.Zip(sent.Skip(1).Append(end)))
+            Assert.True(after - before <= VpnReconfirm.Interval + LinuxVpnAutoConnector.SlowCheck, $"{before:T} → {after:T}");
+        Assert.Equal(0, w.Pkexec);
+        Assert.Equal(profile.Address, VpnProfile.Load(path).Address);
+    }
+
+    [Fact]
+    public async Task SupervisoreCheFallisceAOgniGiro_LaRiconfermaParteAUnMinuto_EPoiOgniQuindici()
+    {
+        var w = new FakeLinuxVpnWorld();
+        var profile = FakeLinuxVpnWorld.Profile();
+        var path = Save(profile);
+        var sent = new List<DateTime>();
+        var reconfirm = new VpnReconfirm(() => true, (name, _, _, _, _) =>
+            {
+                sent.Add(w.Now);
+                return Task.FromResult(new VpnGrant(name, profile.Address, profile.ServerPublicKey, FakeLinuxVpnWorld.Udp,
+                    "10.66.0.0/24", "", 25));
+            }, () => path, () => w.Now, w.Log.Add);
+        var broken = new LinuxVpnAutoConnector(w.Vpn, () => throw new IOException("profilo illeggibile"), () => true, () => w.Now);
+        var log = new List<string>();
+        var round = new LinuxVpnWatchRound(broken, () => w.Vpn, reconfirm, null, _ => { }, log.Add);
+
+        while (w.Now <= FakeLinuxVpnWorld.Start.AddMinutes(17))
+            w.Now += await round.RunAsync();
+
+        Assert.Equal([FakeLinuxVpnWorld.Start.AddMinutes(1), FakeLinuxVpnWorld.Start.AddMinutes(16)], sent);
+        Assert.Equal(18, log.Count(l => l.Contains("profilo illeggibile")));
     }
 }

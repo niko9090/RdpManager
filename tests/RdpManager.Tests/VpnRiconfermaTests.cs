@@ -8,7 +8,7 @@ namespace RdpManager.Tests;
 
 /// <summary>
 /// La riconferma (rdpm-sync 1.4.0): il PC richiede il suo profilo al server con nome, chiave pubblica e indirizzo, un minuto
-/// dopo l'avvio e poi ogni 15. Indirizzo nuovo: profilo ricevuto salvato e tunnel da riaccendere; solo il nome: si salva e
+/// dopo l'avvio e poi ogni 15. Indirizzo nuovo: indirizzo e nome salvati e tunnel da riaccendere; solo il nome: si salva e
 /// basta; niente di nuovo o un errore: non cambia niente.
 /// </summary>
 public class VpnRiconfermaTests
@@ -39,12 +39,14 @@ public class VpnRiconfermaTests
     private sealed class FakeServer
     {
         public List<(string Name, string Key, string Address)> Requests { get; } = [];
+        public List<string?> Servers { get; } = [];          // l'indirizzo del server di ogni richiesta (null = dell'account)
         public Func<VpnGrant> Answer { get; set; } = () => Grant();
         public Action? During { get; set; }
 
-        public async Task<VpnGrant> RequestAsync(string name, string key, string address, CancellationToken ct)
+        public async Task<VpnGrant> RequestAsync(string name, string key, string address, string? server, CancellationToken ct)
         {
             Requests.Add((name, key, address));
+            Servers.Add(server);
             await Task.Yield();
             During?.Invoke();
             return Answer();
@@ -61,10 +63,33 @@ public class VpnRiconfermaTests
         public VpnProfile Before { get; }
         public VpnReconfirm Reconfirm { get; }
 
+        /// <summary>L'indirizzo del server dell'account: di solito quello pubblico.</summary>
+        public string? AccountUrl = "https://server.example.com:8443/";
+
+        /// <summary>L'indirizzo pubblico del file di configurazione del client (null = nessun file).</summary>
+        public string? SavedPublicUrl;
+
+        /// <summary>Il DNS finto: niente rete vera nelle prove. Un nome che non c'è non si risolve.</summary>
+        public Dictionary<string, string> Dns { get; } = new() { ["server.example.com"] = "203.0.113.10" };
+
         public World(string address = "10.66.0.5/32")
         {
             (Path, Before) = Registered(address);
-            Reconfirm = new VpnReconfirm(() => SignedIn, Server.RequestAsync, () => Path, () => Now, Log.Add);
+            Reconfirm = new VpnReconfirm(() => SignedIn, Server.RequestAsync, () => Path, () => Now, Log.Add,
+                () => AccountUrl, () => SavedPublicUrl, Resolve);
+        }
+
+        private Task<IPAddress[]> Resolve(string host, CancellationToken ct) =>
+            Dns.TryGetValue(host, out var ip)
+                ? Task.FromResult(new[] { IPAddress.Parse(ip) })
+                : Task.FromException<IPAddress[]>(new System.Net.Sockets.SocketException(11001));
+
+        /// <summary>Cambia le reti del profilo salvato.</summary>
+        public void SetAllowedIps(string allowedIps)
+        {
+            var p = VpnProfile.Load(Path);
+            p.AllowedIPs = allowedIps;
+            p.Save(Path);
         }
 
         /// <summary>Il prossimo giro all'ora giusta (fa avanzare l'orologio fino a lì).</summary>
@@ -130,10 +155,10 @@ public class VpnRiconfermaTests
     }
 
     [Fact]
-    public async Task IndirizzoCambiato_SiSalvaIlProfiloRicevuto_EIlTunnelVaRiacceso()
+    public async Task IndirizzoCambiato_SiSalvanoIndirizzoENome_EIlTunnelVaRiacceso()
     {
         var w = new World();
-        w.Server.Answer = () => Grant(address: "10.66.0.9/32", endpoint: "vpn.example.com:51820");
+        w.Server.Answer = () => Grant(address: "10.66.0.9/32", name: "PC-AZIENDA-2", endpoint: "vpn.example.com:51820");
 
         var r = await w.NextAsync();
 
@@ -143,7 +168,8 @@ public class VpnRiconfermaTests
         var saved = VpnProfile.Load(w.Path);
         Assert.Equal("10.66.0.9/32", saved.Address);
         Assert.Equal("10.66.0.9/32", r.Profile!.Address);
-        Assert.Equal("vpn.example.com:51820", saved.Endpoint);   // il profilo ricevuto, tutto
+        Assert.Equal("PC-AZIENDA-2", saved.PcName);
+        Assert.Equal(w.Before.Endpoint, saved.Endpoint);         // solo indirizzo e nome: il resto del profilo resta
         // La chiave resta quella del PC; il collegamento via HTTPS e l'indirizzo del server nella sua rete restano.
         Assert.Equal(w.Before.PrivateKeyProtected, saved.PrivateKeyProtected);
         Assert.Equal(w.Before.ServerPublicKey, saved.ServerPublicKey);
@@ -159,12 +185,26 @@ public class VpnRiconfermaTests
     }
 
     [Fact]
-    public async Task IndirizzoCambiato_SenzaIndirizzoDelServerNellaSuaRete_SiTieneQuelloDiPrima()
+    public async Task IndirizzoCambiato_RetiDnsEndpointCambiatiAMano_Restano()
     {
         var w = new World();
-        w.Server.Answer = () => Grant(address: "10.66.0.9/32", lanEndpoint: "");
+        var custom = VpnProfile.Load(w.Path);
+        custom.AllowedIPs = "10.66.0.0/24, 192.0.2.0/24";  // la LAN di casa aggiunta a mano
+        custom.Dns = "";
+        custom.Endpoint = "altro.example.com:51999";
+        custom.PersistentKeepalive = 0;
+        custom.Save(w.Path);
+        w.Server.Answer = () => Grant(address: "10.66.0.9/32", lanEndpoint: "192.0.2.20:51820");
+
         Assert.True((await w.NextAsync()).TunnelChanged);
-        Assert.Equal(w.Before.LanEndpoint, VpnProfile.Load(w.Path).LanEndpoint);
+
+        var saved = VpnProfile.Load(w.Path);
+        Assert.Equal("10.66.0.9/32", saved.Address);
+        Assert.Equal("10.66.0.0/24, 192.0.2.0/24", saved.AllowedIPs);
+        Assert.Equal("", saved.Dns);
+        Assert.Equal("altro.example.com:51999", saved.Endpoint);
+        Assert.Equal(0, saved.PersistentKeepalive);
+        Assert.Equal(w.Before.LanEndpoint, saved.LanEndpoint); // l'indirizzo LAN del server lo segue la sincronizzazione
     }
 
     [Fact]
@@ -386,6 +426,149 @@ public class VpnRiconfermaTests
         Assert.Equal("", VpnReconfirmTunnel.Apply(await w.NextAsync(), tunnel));
         Assert.Empty(tunnel.Calls);
     }
+
+    // B: la richiesta deve arrivare al server anche quando il tunnel non porta niente (PC tolto, indirizzo cambiato).
+
+    [Fact]
+    public async Task AccountSullIndirizzoPubblico_LaRichiestaVaLi()
+    {
+        var w = new World();
+        await w.NextAsync();
+        Assert.Equal([null], w.Server.Servers);
+        Assert.Empty(w.Log);
+    }
+
+    [Fact]
+    public async Task AccountSullIndirizzoInterno_SiUsaQuelloPubblicoDelFileDiConfigurazione()
+    {
+        var w = new World { AccountUrl = "http://10.66.0.1:8787", SavedPublicUrl = "https://sync.example.com:8443" };
+        w.Dns["sync.example.com"] = "203.0.113.20";
+
+        await w.NextAsync();
+
+        Assert.Equal(["https://sync.example.com:8443/"], w.Server.Servers);
+    }
+
+    [Fact]
+    public async Task AccountSullIndirizzoInterno_SenzaFile_SiUsaQuelloDelCollegamentoViaHttps()
+    {
+        var w = new World { AccountUrl = "http://10.66.0.1:8787" };
+        await w.NextAsync();
+        Assert.Equal(["https://server.example.com:8443/"], w.Server.Servers); // dalla chiave Relay del profilo
+    }
+
+    [Fact]
+    public async Task AccountSullIndirizzoInterno_SenzaRelay_SiUsaIlNomeDellEndpointSullaPorta8443()
+    {
+        var w = new World { AccountUrl = "http://10.66.0.1:8787" };
+        var p = VpnProfile.Load(w.Path);
+        p.Relay = "";
+        p.Endpoint = "vpn.example.com:51820";
+        p.Save(w.Path);
+        w.Dns["vpn.example.com"] = "203.0.113.30";
+
+        await w.NextAsync();
+
+        Assert.Equal(["https://vpn.example.com:8443/"], w.Server.Servers);
+    }
+
+    [Fact]
+    public async Task UnNomeCheStaNellaVpn_SiSalta_ESiPassaAlProssimo()
+    {
+        var w = new World { AccountUrl = "https://intranet.example.com:8443", SavedPublicUrl = "https://interno.example.com" };
+        w.Dns["intranet.example.com"] = "10.66.0.1";
+        w.Dns["interno.example.com"] = "10.66.0.1";
+
+        await w.NextAsync();
+
+        Assert.Equal(["https://server.example.com:8443/"], w.Server.Servers);
+    }
+
+    [Fact]
+    public async Task AccountSullIndirizzoInterno_NessunIndirizzoPubblico_SiSaltaIlGiro_ConUnaRigaSola()
+    {
+        var w = new World { AccountUrl = "http://10.66.0.1:8787" };
+        var p = VpnProfile.Load(w.Path);
+        p.Relay = "";
+        p.Endpoint = "10.66.0.1:51820";
+        p.Save(w.Path);
+        var before = w.File();
+
+        Assert.Equal(VpnReconfirmChange.None, (await w.NextAsync()).Change);
+        Assert.Equal(VpnReconfirmChange.None, (await w.NextAsync()).Change);
+
+        Assert.Empty(w.Server.Requests);
+        Assert.Contains("passa dalla VPN", Assert.Single(w.Log));
+        Assert.Equal(before, w.File());
+        Assert.Equal(T0.AddMinutes(31), w.Reconfirm.NextUtc); // e il giro dopo, come sempre
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0/0")]
+    [InlineData("0.0.0.0/1, 128.0.0.0/1")]
+    [InlineData("10.66.0.0/24, 0.0.0.0/0")]
+    public async Task TuttoIlTrafficoDallaVpn_SiMandaAllIndirizzoDellAccount(string allowedIps)
+    {
+        // Nessun indirizzo resta fuori dal tunnel: si manda come tutto il resto, così a VPN spenta arriva (rischio scritto).
+        var w = new World();
+        w.SetAllowedIps(allowedIps);
+
+        await w.NextAsync();
+
+        Assert.Equal([null], w.Server.Servers);
+        Assert.Empty(w.Log);
+    }
+
+    [Fact]
+    public async Task UnNomeDellAccountCheNonSiRisolve_SiUsaQuello()
+    {
+        var w = new World { AccountUrl = "https://sconosciuto.example.com:8443" };
+        await w.NextAsync();
+        Assert.Equal([null], w.Server.Servers); // non si può dire che passi dalla VPN: se non risponde, si riprova
+    }
+
+    // A: la riconferma non dipende dal tunnel. Il giro di Windows la fa per prima e con un blocco di errori suo.
+
+    [Fact]
+    public async Task Windows_RicollegamentoCheFallisceAOgniGiro_LaRiconfermaParteLoStesso()
+    {
+        var w = new World();
+        var reconnects = 0;
+        var log = new List<string>();
+
+        for (var seconds = 0; seconds <= 17 * 60; seconds += 60) // il timer della finestra, per 17 minuti
+        {
+            w.Now = T0.AddSeconds(seconds);
+            await VpnWatchRound.RunAsync(async () => await w.Reconfirm.TickAsync(),
+                () =>
+                {
+                    reconnects++;
+                    throw new System.ComponentModel.Win32Exception(1060, "Il servizio specificato non esiste.");
+                },
+                log.Add);
+        }
+
+        Assert.Equal(18, reconnects);
+        Assert.Equal(2, w.Server.Requests.Count);        // a 1 minuto e a 16
+        Assert.Equal(T0.AddMinutes(31), w.Reconfirm.NextUtc);
+        Assert.Equal(18, log.Count(l => l.StartsWith("Controllo periodico della VPN non riuscito", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Windows_UnErroreDellaRiconferma_NonFermaIlRicollegamento()
+    {
+        var reconnects = 0;
+        var log = new List<string>();
+
+        await VpnWatchRound.RunAsync(() => throw new IOException("disco pieno"), () =>
+        {
+            reconnects++;
+            return Task.CompletedTask;
+        }, log.Add);
+
+        Assert.Equal(1, reconnects);
+        Assert.Contains("disco pieno", Assert.Single(log));
+    }
 }
 
 /// <summary>
@@ -520,6 +703,21 @@ public sealed class VpnRiconfermaServerTests : IDisposable
     }
 
     [Fact]
+    public async Task UnAltroIndirizzo_RichiestaENuovoAccessoVannoLi_EQuelloDellAccountResta()
+    {
+        using var sync = await SignedInAsync();
+        sync.State.ServerUrl = "http://127.0.0.1:9/";    // l'indirizzo interno, dentro il tunnel morto: non si deve usare
+        _statuses.Enqueue(401);
+
+        var grant = await sync.RequestVpnAsync("PC-AZIENDA", Key, "10.66.0.5", _url);
+
+        Assert.Equal("10.66.0.5/32", grant.Address);
+        Assert.Equal(["token-1", "token-2"], _posts.Select(p => p.Token)); // il token dell'account vale anche lì
+        Assert.Equal(2, _logins);                        // e dopo il 401 il nuovo accesso si fa lì
+        Assert.Equal("http://127.0.0.1:9/", sync.State.ServerUrl);
+    }
+
+    [Fact]
     public async Task Con401AncheDopoIlNuovoAccesso_NonSiRiprovaAncora_ENonCambiaNiente()
     {
         using var sync = await SignedInAsync();
@@ -529,7 +727,7 @@ public sealed class VpnRiconfermaServerTests : IDisposable
         _statuses.Enqueue(401);
         var log = new List<string>();
         var now = DateTime.UtcNow;
-        var reconfirm = new VpnReconfirm(() => sync.SignedIn, (n, k, a, ct) => sync.RequestVpnAsync(n, k, a, ct), () => path,
+        var reconfirm = new VpnReconfirm(() => sync.SignedIn, (n, k, a, s, ct) => sync.RequestVpnAsync(n, k, a, s, ct), () => path,
             () => now, log.Add);
         now += VpnReconfirm.FirstDelay;
 

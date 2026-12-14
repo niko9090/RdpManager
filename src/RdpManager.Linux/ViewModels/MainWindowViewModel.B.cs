@@ -92,7 +92,7 @@ public sealed partial class MainWindowViewModel
                 }
             });
         var vpn = VpnFactory();
-        _vpnAuto = new LinuxVpnAutoConnector(vpn, () => VpnProfile.Load(VpnProfilePath));
+        var auto = new LinuxVpnAutoConnector(vpn, () => VpnProfile.Load(VpnProfilePath));
         // Accensione dal pannello, da una sessione o da un'importazione, o rete cambiata: controllo ravvicinato.
         vpn.Started += PokeVpnWatch;
         _vpnStartedSource = vpn;
@@ -106,11 +106,14 @@ public sealed partial class MainWindowViewModel
         }
         _vpnRecovery = new LinuxVpnKeyRecovery(VpnFactory(), () => VpnProfile.Load(VpnProfilePath),
             () => SyncService.SignedIn, (name, key, ct) => SyncService.RequestVpnAsync(name, key, ct), profilePath: () => VpnProfilePath);
-        // La riconferma del profilo: un minuto dopo l'avvio (o dopo ogni accensione della VPN), poi ogni 15 minuti, nel giro
-        // del controllo della VPN qui sotto.
+        // La riconferma del profilo: un minuto dopo l'avvio (o dopo ogni accensione della VPN), poi ogni 15 minuti, per prima
+        // nel giro del controllo della VPN qui sotto. Se l'indirizzo dell'account passa dalla VPN usa quello pubblico salvato.
         _vpnReconfirm = new VpnReconfirm(() => SyncService.SignedIn,
-            (name, key, address, ct) => SyncService.RequestVpnAsync(name, key, address, ct), () => VpnProfilePath);
+            (name, key, address, server, ct) => SyncService.RequestVpnAsync(name, key, address, server, ct), () => VpnProfilePath,
+            accountUrl: () => SyncService.State.ServerUrl, savedPublicUrl: () => ClientConfig.FindDefault()?.ServerUrl);
         vpn.Started += _vpnReconfirm.VpnStarted;
+        _vpnRound = new LinuxVpnWatchRound(auto, () => VpnFactory(), _vpnReconfirm, _vpnRecovery, Notice,
+            line => AppLog.Default?.Info(line));
         // Un colpo solo, ripianificato alla fine di ogni giro col tempo che chiede il supervisore (5 s finché il tunnel non
         // risponde, 60 s dopo). Il timer c'è prima del primo giro, così la sua ripianificazione non si perde.
         _vpnWatch = new Timer(_ => _ = AutoConnectVpnAsync(), null, LinuxVpnAutoConnector.SlowCheck, Timeout.InfiniteTimeSpan);
@@ -145,9 +148,9 @@ public sealed partial class MainWindowViewModel
         }
     }
 
-    private LinuxVpnAutoConnector? _vpnAuto;
     private LinuxVpnKeyRecovery? _vpnRecovery;
     private VpnReconfirm? _vpnReconfirm;
+    private LinuxVpnWatchRound? _vpnRound;
     private Timer? _vpnWatch;
     private int _vpnAutoRunning;
     private LinuxWireGuard? _vpnStartedSource;
@@ -197,36 +200,21 @@ public sealed partial class MainWindowViewModel
     /// <summary>Connessione automatica della VPN (avvio e ricollegamento): un giro alla volta, errori nel registro.</summary>
     internal async Task AutoConnectVpnAsync()
     {
-        if (_vpnAuto is not { } auto || _shutdown.IsCancellationRequested || Interlocked.Exchange(ref _vpnAutoRunning, 1) == 1)
+        if (_vpnRound is not { } round || _shutdown.IsCancellationRequested || Interlocked.Exchange(ref _vpnAutoRunning, 1) == 1)
             return;
-        var reapplied = false;
+        var next = LinuxVpnAutoConnector.SlowCheck;
         try
         {
-            if (await auto.TickAsync(_shutdown.Token) is { Length: > 0 } line)
-                Notice(line);
-            if (_vpnRecovery is { } recovery && await recovery.TickAsync(_shutdown.Token) is { Length: > 0 } recovered)
-                AppLog.Default?.Info(recovered);
-            if (_vpnReconfirm is { } reconfirm && await reconfirm.TickAsync(_shutdown.Token) is { TunnelChanged: true } moved)
-            {
-                reapplied = true; // il tunnel è appena ripartito col profilo nuovo: il supervisore lo guarda fra 5 s
-                if (await VpnViewModel.ApplyReconfirmAsync(moved, VpnFactory(), _shutdown.Token) is { Length: > 0 } changed)
-                    Notice(changed);
-            }
+            next = await round.RunAsync(_shutdown.Token); // gli errori di ogni parte li tiene il giro, nel registro
         }
         catch (OperationCanceledException)
         {
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException
-                                       or ArgumentException or System.ComponentModel.Win32Exception
-                                       or FormatException or UriFormatException) // per esempio un endpoint IPv6 senza parentesi
-        {
-            AppLog.Default?.Info("VPN automatica non riuscita: " + ex.Message);
         }
         finally
         {
             Interlocked.Exchange(ref _vpnAutoRunning, 0);
             if (!_shutdown.IsCancellationRequested)
-                TryChangeVpnWatch(reapplied ? LinuxVpnAutoConnector.FastCheck : auto.NextCheck);
+                TryChangeVpnWatch(next);
         }
     }
 

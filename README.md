@@ -835,9 +835,11 @@ Per chi gestisce il server: `pwsh server/crea-config-client.ps1` legge `config/l
 - **Riconferma della VPN**: un minuto dopo l'avvio e poi ogni 15 minuti, finché sei nell'account, RdpManager richiede al
   server il profilo di questo PC (nome, chiave pubblica e indirizzo). Un PC tolto per inattività o eliminato dalla plancia
   rientra da solo, di solito con lo stesso indirizzo; un indirizzo o un nome cambiati dalla plancia arrivano entro 15
-  minuti (con un indirizzo nuovo la VPN si ricollega; su Linux con wg-quick si avvisa). Vale anche per un profilo fatto a
-  mano verso il server dell'account; un profilo di un altro server non si tocca. Dove è installato marshmelloVPN se ne
-  occupa lui.
+  minuti (con un indirizzo nuovo la VPN si ricollega; su Linux con wg-quick si avvisa). Del profilo cambiano solo
+  indirizzo e nome: reti, DNS ed endpoint messi a mano restano. Gira anche quando il tunnel non porta niente, e se
+  l'indirizzo dell'account è quello interno (dentro la VPN) usa l'indirizzo pubblico salvato, se c'è. Vale anche per un
+  profilo fatto a mano verso il server dell'account; un profilo di un altro server non si tocca. Dove è installato
+  marshmelloVPN se ne occupa lui.
 - La sincronizzazione parte da sola all'avvio, poco dopo ogni modifica e ogni 5 minuti; **Sincronizza ora** la forza.
 - Il documento è cifrato sul PC con la password dell'account: il server non vede nulla in chiaro. **Se si perde la
   password i dati sul server non si recuperano.** Sul PC la password dell'account è salvata con DPAPI, come le altre.

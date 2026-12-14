@@ -1,5 +1,13 @@
 # Novità di RdpManager
 
+## Non pubblicata
+
+**La riconferma della VPN arriva anche quando il tunnel non porta niente**
+- La riconferma del profilo VPN parte sempre un minuto dopo l'avvio e poi ogni 15 minuti, anche quando la VPN non porta traffico, per esempio perché il server aveva tolto il PC. Prima, se il controllo della VPN dava un errore a ogni giro, la riconferma non partiva.
+- Se l'account usa l'indirizzo interno del server, quello che si raggiunge solo dalla VPN, la riconferma usa l'indirizzo pubblico salvato: così un PC tolto dal server rientra lo stesso. Se un indirizzo pubblico non c'è, salta il giro e lo scrive una volta sola nel registro.
+- Quando il server dà al PC un altro indirizzo, RdpManager cambia solo indirizzo e nome: le reti, il DNS e l'endpoint che hai messo a mano nel profilo restano.
+- Se il profilo manda tutto il traffico nella VPN, o su Linux con wg-quick e un DNS nel profilo, un PC tolto dal server rientra solo dopo che hai spento la VPN.
+
 ## 1.24.0 (14/12/2026)
 
 **La VPN si riconferma da sola col server**

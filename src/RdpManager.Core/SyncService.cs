@@ -212,7 +212,16 @@ public sealed class SyncService : IDisposable
     /// Come sopra, con l'indirizzo che il PC ha già (riconferma, senza «/32»: <see cref="VpnReconfirm"/>). Con un 401
     /// <c>unauthorized</c> rifà l'accesso e riprova una volta sola.
     /// </summary>
-    public async Task<VpnGrant> RequestVpnAsync(string pcName, string publicKey, string? address, CancellationToken ct = default)
+    public Task<VpnGrant> RequestVpnAsync(string pcName, string publicKey, string? address, CancellationToken ct = default)
+        => RequestVpnAsync(pcName, publicKey, address, null, ct);
+
+    /// <summary>
+    /// Come sopra, mandata a <paramref name="serverUrl"/> invece che all'indirizzo dell'account (null o vuoto = quello
+    /// dell'account): un indirizzo pubblico dello stesso server quando quello dell'account passa dalla VPN
+    /// (<see cref="VpnReconfirmServer"/>). Il token dell'account vale anche lì; il nuovo accesso dopo un 401 si fa lì.
+    /// </summary>
+    public async Task<VpnGrant> RequestVpnAsync(string pcName, string publicKey, string? address, string? serverUrl,
+        CancellationToken ct = default)
     {
         if (!SignedIn)
             throw new InvalidOperationException("Per la VPN serve prima l'accesso all'account.");
@@ -225,17 +234,22 @@ public sealed class SyncService : IDisposable
                 throw new InvalidOperationException("Per la VPN serve prima l'accesso all'account.");
             if (SavedPasswordRefused() is { } refused)
                 throw refused; // il token è revocato e la password salvata non vale più: niente rete
-            var http = Http(State.ServerUrl);
+            // Un altro indirizzo ha un client suo, chiuso alla fine: quello dell'account resta per il resto.
+            var other = string.IsNullOrWhiteSpace(serverUrl) || SyncHttp.NormalizeUrl(serverUrl) == SyncHttp.NormalizeUrl(State.ServerUrl)
+                ? null
+                : new SyncHttp(serverUrl);
+            using var owned = other;
+            var http = other ?? Http(State.ServerUrl);
             var token = PasswordProtector.TryUnprotect(State.ProtectedToken, out var saved) && saved is not null
                 ? saved
-                : await LoginAsync(State.ServerUrl, State.Username, password, ct);
+                : await LoginAsync(http, State.Username, password, ct);
             try
             {
                 return await http.RequestVpnDeviceAsync(token, pcName, publicKey, address, ct);
             }
             catch (SyncServerException ex) when (ex.Code == "unauthorized")
             {
-                token = await LoginAsync(State.ServerUrl, State.Username, password, ct);
+                token = await LoginAsync(http, State.Username, password, ct);
                 return await http.RequestVpnDeviceAsync(token, pcName, publicKey, address, ct);
             }
         }
@@ -869,7 +883,10 @@ public sealed class SyncService : IDisposable
     /// limiti del server per l'utente, e un PC che riprovasse ogni 5 minuti bloccherebbe l'account a tutti.
     /// La generazione restituita dall'accesso non si salva (vedi <see cref="SignInAsync"/>).
     /// </summary>
-    private async Task<string> LoginAsync(string url, string user, string password, CancellationToken ct)
+    private Task<string> LoginAsync(string url, string user, string password, CancellationToken ct)
+        => LoginAsync(Http(url), user, password, ct);
+
+    private async Task<string> LoginAsync(SyncHttp http, string user, string password, CancellationToken ct)
     {
         if (SavedPasswordRefused() is { } refused)
             throw refused;
@@ -877,7 +894,7 @@ public sealed class SyncService : IDisposable
         LoginResult login;
         try
         {
-            login = await Http(url).LoginAsync(user, auth, Device, ct);
+            login = await http.LoginAsync(user, auth, Device, ct);
         }
         catch (SyncServerException ex) when (ex.Code is "password_changed" or "invalid_credentials")
         {

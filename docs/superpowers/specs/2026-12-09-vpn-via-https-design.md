@@ -230,6 +230,35 @@ registro, come su Android. Con «sempre via HTTPS» si usa allora l'UDP.
 - lo stato dice «Accesa via HTTPS» e l'avviso «VPN collegata via HTTPS: la rete blocca WireGuard.» quando il relay è in uso;
 - il registro scrive il modo in uso, per esempio «Tunnel acceso (via HTTPS: la rete blocca WireGuard).».
 
+## La riconferma del profilo e il tunnel (RdpManager, Windows e Linux)
+
+La riconferma (rdpm-sync 1.4.0: il PC richiede il suo profilo un minuto dopo l'avvio e poi ogni 15 minuti) serve proprio
+quando il tunnel non porta niente: un PC tolto dal server per inattività ha una chiave che il server non conosce più, e un
+PC a cui la plancia ha cambiato indirizzo manda pacchetti che il server scarta. Quindi:
+- non dipende dal tunnel. Nel giro di controllo della VPN viene per prima, con un blocco di errori suo: un supervisore o un
+  ricollegamento che fallisce a ogni giro non la ferma (`LinuxVpnWatchRound`, `VpnWatchRound`);
+- la richiesta HTTPS è normale (rotte e DNS del sistema). Va bene l'indirizzo dell'account se il suo host è fuori dalle reti
+  del profilo: è il caso normale, `https://server.example.com:8443` e le reti `10.66.0.0/24` che dà il server;
+- se l'host dell'account sta nelle reti del profilo (l'indirizzo interno `http://10.66.0.1:8787`, su cui l'accesso ripiega
+  quando quello pubblico non risponde, o uno scritto a mano) si usa un indirizzo pubblico salvato: quello di
+  `rdpmanager-config.json`, se no quello del collegamento via HTTPS del profilo (regole 1 e 3, `https://host:porta`). È lo
+  stesso rdpm-sync dietro Caddy, quindi il token dell'account vale. Se non ce n'è uno fuori dalle reti del profilo il giro
+  si salta, con una sola riga nel registro (`VpnReconfirmServer`);
+- contano solo le reti della VPN, da /8 in su. Una rete più larga (`0.0.0.0/0`, o `0.0.0.0/1` e `128.0.0.0/1`) vuol dire
+  «tutto il traffico» e nessun indirizzo resta fuori: la richiesta va all'indirizzo dell'account come il resto.
+
+**Rischi che restano:**
+- **tutto il traffico nel tunnel** (`AllowedIPs` /0 o che comprendono l'IPv4 pubblico del server; il server non lo dà mai,
+  succede con un `.conf` importato o un profilo cambiato a mano): la richiesta entra nel tunnel. Col PC tolto o con
+  l'indirizzo cambiato non arriva, e non c'è un modo di uscire. Su Linux una sola connessione fuori dal tunnel vorrebbe
+  `CAP_NET_ADMIN` (wg-quick e NetworkManager usano un fwmark); il collegamento via HTTPS in questo caso si salta (sopra), e il
+  tunnel integrato di Windows non ce l'ha. Rimedio: il PC resta anche senza internet, l'utente spegne la VPN, e la
+  riconferma, che gira anche a VPN spenta, lo fa rientrare entro 15 minuti;
+- **Linux con wg-quick e un DNS nel profilo** (il server lo manda se ha `RDPM_VPN_DNS`, per esempio `10.66.0.1`): wg-quick
+  lo imposta come unico DNS (`resolvconf -x`). Col tunnel che non porta niente nessun nome si risolve: niente riconferma e
+  niente internet. Rimedio come sopra. Con NetworkManager e systemd-resolved il DNS del tunnel non prende i nomi pubblici;
+  con il solo `resolv.conf` la risposta arriva circa 5 s più tardi. Il tunnel integrato di Windows non imposta il DNS.
+
 ## Rilasci
 
 - rdpm-sync 1.3.0, sul NAS;
