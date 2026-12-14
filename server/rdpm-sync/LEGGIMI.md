@@ -194,14 +194,11 @@ In RdpManager l'indirizzo del server va scritto (nessun valore predefinito); con
 | `RDPM_VPN_MAX_DEVICES` | `20` | PC per account |
 | `RDPM_SYNC_VPN_EXPIRY_DAYS` | `30` | giorni senza contatto dopo cui un PC senza IP fisso si toglie dalla VPN (da 0 a 3650; 0 = mai). Il valore salvato dalla plancia vale di più. `docker-compose.yml` lo passa al contenitore |
 | `RDPM_SYNC_WEB_ADMINS` | vuoto | utenti (separati da virgola) che nella plancia web `/vpn` sono amministratori: modificano ed eliminano ogni PC, ne cambiano l'account, impostano i giorni della scadenza e reimpostano le password |
-| `RDPM_SYNC_MAX_FILE_MB` | `100` | dimensione massima di un file scambiato fra i PC (1–2048) |
-| `RDPM_SYNC_FILE_DAYS` | `7` | giorni dopo cui un file non ritirato viene cancellato |
-| `RDPM_SYNC_MAX_PENDING_FILES` | `50` | file in attesa al massimo per account |
+| `RDPM_SYNC_FILE_DAYS` | `7` | giorni dopo cui un file non ritirato, o un caricamento a pezzi non toccato, viene cancellato |
+| `RDPM_SYNC_MAX_PENDING_FILES` | `50` | file in attesa al massimo per account, compresi i caricamenti non finiti |
 | `RDPM_SYNC_FILES_DIR` | `transfers` accanto al database | cartella dei file in transito |
 
-Scambio di file fra i PC dello stesso account (stesso token della plancia, intestazione `X-Device-Name` = il PC che chiama):
-`POST /v1/vpn/files?to=<PC>&name=<file>` (corpo = contenuto), `GET /v1/vpn/files` (in arrivo per il PC che chiama),
-`POST /v1/vpn/files/{id}/accept` (scarica e cancella), `POST /v1/vpn/files/{id}/reject` (cancella).
+`RDPM_SYNC_MAX_FILE_MB` non esiste più dalla 1.4: se è impostata il server la ignora e lo scrive nel registro all'avvio.
 
 Plancia web di marshmelloVPN: `https://<server>/vpn` (accesso con gli account esistenti, senza accesso rimanda a `/vpn/accesso`).
 Mostra dispositivi, IP VPN, connesso sì/no (ultimo handshake da `wg show`, altrimenti ultimo contatto salvato) e dati
@@ -225,6 +222,57 @@ che non risponde) torna alla plancia con un messaggio; se WireGuard non risponde
 a mano in `wg0.conf` restano in sola lettura. Rotte (tutte POST con il token anti-falsificazione `csrf` della pagina):
 `/vpn/pc/modifica` (`id`, `nome`, `indirizzo`, `ipfisso`, `account`), `/vpn/pc/elimina` (`id`; la vecchia `/vpn/revoca`
 fa lo stesso), `/vpn/impostazioni` (`giorni`).
+
+## File fra i PC (a pezzi dalla 1.4)
+
+Scambio di file fra i PC dello stesso account: stesso token della plancia, intestazione `X-Device-Name` = il PC che
+chiama. Il file passa dal server: chi invia carica, chi riceve scarica, anche se il destinatario è spento.
+
+**Nessun limite di grandezza.** Conta solo lo spazio sul disco: un file si accetta se ci sta lasciando 1 GB libero,
+contando anche i byte che i caricamenti non finiti devono ancora scrivere. Se non ci sta: `507 server_full`, con
+«Sul server ci sono 12,3 GB liberi: il file ne occupa 20,0 GB.». La rotta vecchia ricontrolla lo spazio anche durante
+l'invio (un corpo senza `Content-Length` non dice quanto è grande).
+
+**Rotte vecchie** (le app di prima, tutto in una richiesta; restano): `POST /v1/vpn/files?to=<PC>&name=<file>` (corpo =
+contenuto, risponde 201 con `{id, from, to, name, size, createdUtc}`), `GET /v1/vpn/files` (i file pronti per il PC che
+chiama), `POST /v1/vpn/files/{id}/accept` (scarica e cancella), `POST /v1/vpn/files/{id}/reject` (cancella).
+
+**Caricamento a pezzi** (pausa, ripresa, pezzi in parallelo). Un caricamento appartiene al PC che l'ha cominciato: gli
+altri PC, anche dello stesso account, ricevono 404. Finché non è completo il destinatario non lo vede.
+
+| Chiamata | Effetto |
+|---|---|
+| `POST /v1/vpn/files/uploads` `{to, name, size}` | controlla destinatario, nome, file in attesa e spazio; crea il caricamento e risponde 201 `{id, partSize, parts}` (pezzi da 8 MiB, l'ultimo più corto; `size` 0 = file vuoto, 0 pezzi) |
+| `PUT /v1/vpn/files/uploads/{id}/parts/{n}` | corpo = i byte del pezzo `n` (da `n × partSize`), intestazione `X-Part-Sha256` con lo SHA-256 in esadecimale; 204. Ripetere un pezzo lo sovrascrive; pezzi diversi si scrivono insieme, ognuno al suo posto |
+| `GET /v1/vpn/files/uploads/{id}` | per riprendere: `{id, to, name, size, partSize, parts, state, createdUtc, received: [0,1,2,5,…]}`; `state` è `uploading` o `ready` (pronto: `received` li elenca tutti) |
+| `GET /v1/vpn/files/uploads` | `{uploads: [...]}`: i caricamenti non finiti di questo PC, come sopra |
+| `POST /v1/vpn/files/uploads/{id}/complete` | con tutti i pezzi: calcola lo SHA-256 del file, lo rende pronto e risponde 201 come la rotta vecchia (ripetuto: stessa risposta); se ne mancano: `409 parts_missing` con `missing: [...]` |
+| `DELETE /v1/vpn/files/uploads/{id}` | chi invia annulla: file parziale e riga cancellati, 204 |
+| `GET /v1/vpn/files/{id}/content` | chi riceve scarica un file pronto, anche a pezzi con `Range: bytes=a-b` (206 e `Content-Range`; fuori dal file 416). Intestazioni `X-File-Name` (codificato come in un URL) e `X-File-Sha256`. Non cancella |
+| `POST /v1/vpn/files/{id}/done` | chi riceve conferma di avere tutto: file e riga cancellati, 204 |
+
+Errori dei pezzi: `400 invalid_part` (numero fuori dal file), `400 part_sha_missing` (manca l'impronta o non è
+esadecimale da 64 caratteri), `400 part_size` (lunghezza sbagliata), `422 part_corrupt` (l'impronta non corrisponde: il
+pezzo non conta, e se ce n'era uno buono al suo posto resta quello), `404 upload_not_found` (caricamento scaduto,
+annullato o di un altro PC: si ricomincia da capo), `409 upload_closed` (il caricamento è già completo; anche per
+`DELETE` di un file già pronto, che ormai può solo rifiutare il destinatario).
+
+Altre regole:
+- sul disco, nella cartella dei file: `<id>.part` mentre si carica, `<id>.bin` quando è pronto; i pezzi arrivati sono
+  nel database (tabella `transfer_parts`) e sopravvivono a un riavvio del server. Su Linux il file parziale è sparso:
+  i pezzi non ancora arrivati non occupano il disco;
+- un pezzo che arriva dopo `complete` o dopo l'annullamento non tocca niente (`409` o `404`): chi chiude aspetta i
+  pezzi già in scrittura e intanto non ne fa cominciare altri;
+- `complete` legge tutto il file per l'impronta: con un file grande ci vogliono minuti (alla velocità del disco). Le app
+  devono dargli un tempo lungo; se lo interrompono e lo richiamano, il server finisce il primo, il secondo lo aspetta e
+  riceve la stessa risposta 201;
+- un caricamento non toccato da `RDPM_SYNC_FILE_DAYS` giorni si cancella; un file pronto si conserva per altrettanti
+  giorni da quando è diventato pronto;
+- i limiti di Kestrel sul corpo: nessuno per la rotta vecchia, `partSize` più 4 KB per un pezzo; per tutto il resto il
+  documento in base64 più un margine (`RDPM_SYNC_MAX_DOC_MB` resta);
+- l'impronta `X-File-Sha256` c'è per ogni file arrivato dalla 1.4, anche con la rotta vecchia; i file già in attesa
+  prima dell'aggiornamento non l'hanno;
+- nel registro una riga quando un caricamento comincia e una quando finisce, viene annullato o scade; mai una per pezzo.
 
 ## Senza Docker (prove)
 
