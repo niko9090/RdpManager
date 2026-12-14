@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
 using RdpmSync;
 
 namespace RdpmSync.Tests;
@@ -61,6 +62,61 @@ public class VpnScadenzaTests
         public void Dispose()
         {
             try { Directory.Delete(_dir, true); }
+            catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Al_primo_avvio_della_1_4_il_conto_dei_pc_di_prima_riparte_da_adesso()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "rdpm-scadenza-" + Guid.NewGuid().ToString("N"));
+        var db = Path.Combine(dir, "db.sqlite");
+        var time = new ManualTime();
+        var options = new SyncOptions { DatabasePath = db, VpnEndpoint = "vpn.example.com:51820", VpnExpiryDays = 30 };
+        var log = new CaptureLoggerProvider(new ConcurrentQueue<string>()).CreateLogger("prova");
+        try
+        {
+            // Un database della 1.3 (senza fixed_ip): un PC visto 90 giorni fa e uno registrato 90 giorni fa e mai visto.
+            var old = new Store(db, time);
+            old.CreateAccount("mario", "segreto-di-prova-abbastanza-lungo", 1000);
+            var account = old.FindAccount("mario")!.Id;
+            old.InsertDevice(account, "Ufficio", NewKey(), "10.66.0.2");
+            old.InsertDevice(account, "Mai visto", NewKey(), "10.66.0.3");
+            using (var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = db, Pooling = false }.ToString()))
+            {
+                c.Open();
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = """
+                    UPDATE vpn_devices SET created_utc = $t;
+                    UPDATE vpn_devices SET last_seen_utc = $t WHERE name = 'Ufficio';
+                    ALTER TABLE vpn_devices DROP COLUMN fixed_ip;
+                    """;
+                cmd.Parameters.AddWithValue("$t", time.GetUtcNow().AddDays(-90).ToUnixTimeSeconds());
+                cmd.ExecuteNonQuery();
+            }
+
+            // La 1.4 aggiunge la colonna: il conto di tutti i PC riparte da adesso, e il primo giro non toglie nessuno.
+            var start = time.GetUtcNow();
+            var store = new Store(db, time);
+            Assert.All(store.ListDevices(), d => Assert.Equal(start, d.LastSeenUtc));
+            var vpn = new VpnEndpoints(options, store, new FakeWireGuard(), ServerKey, log, time);
+            Assert.Equal(0, (await vpn.MaintenanceAsync()).Removed);
+            Assert.Equal(2, store.ListDevices().Count);
+
+            // Una volta sola: un riavvio dopo 20 giorni non fa ripartire di nuovo il conto.
+            time.Advance(TimeSpan.FromDays(20));
+            store = new Store(db, time);
+            Assert.All(store.ListDevices(), d => Assert.Equal(start, d.LastSeenUtc));
+
+            // Dopo 30 giorni senza contatto si tolgono.
+            time.Advance(TimeSpan.FromDays(11));
+            vpn = new VpnEndpoints(options, store, new FakeWireGuard(), ServerKey, log, time);
+            Assert.Equal(2, (await vpn.MaintenanceAsync()).Removed);
+            Assert.Empty(store.ListDevices());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); }
             catch (IOException) { }
         }
     }

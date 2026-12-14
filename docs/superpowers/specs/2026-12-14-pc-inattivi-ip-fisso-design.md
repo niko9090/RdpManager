@@ -33,6 +33,9 @@ volta 1 minuto dopo l'avvio, porta `last_seen_utc` all'handshake se questo è pi
 - **Sicurezza:** se il server non riesce a leggere gli handshake (wg assente, errore o tempo scaduto), quel giro **non
   toglie niente**. Così un guasto di lettura non svuota l'elenco.
 - I peer messi a mano in wg0.conf, fuori dal blocco gestito, non scadono mai e non si toccano.
+- **Partenza morbida:** quando la migrazione aggiunge la colonna `fixed_ip` (al primo avvio della 1.4.0, una volta sola
+  per database), `last_seen_utc` di tutti i PC esistenti diventa «adesso» se è vuoto o più vecchio. Così il primo giro
+  non toglie i PC spenti da tempo, e c'è tempo (la soglia intera) per fissare l'IP di quelli importanti.
 
 ### IP fisso
 

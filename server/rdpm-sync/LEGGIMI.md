@@ -114,8 +114,10 @@ La rete ha 253 indirizzi: i PC che non si vedono da tempo li liberano da soli.
 
 - **Ultimo contatto** di un PC: il più recente fra l'ultima registrazione o riconferma (`POST /v1/vpn/devices`) e
   l'ultimo handshake WireGuard. Gli handshake si perdono quando il tunnel riparte, quindi il server li salva nel
-  database: 1 minuto dopo l'avvio e poi ogni 5 minuti legge `wg show wg0 latest-handshakes`. Un PC registrato prima
-  della 1.4 e mai visto conta dalla data di registrazione.
+  database: 1 minuto dopo l'avvio e poi ogni 5 minuti legge `wg show wg0 latest-handshakes`.
+- **Partenza morbida**: al primo avvio della 1.4 su un database di prima (una volta sola) il conto di tutti i PC
+  esistenti riparte da quel momento: nessuno viene tolto prima della soglia intera, e c'è il tempo di fissare l'IP di
+  quelli importanti (per esempio un PC dell'ufficio spento da un mese).
 - **Scadenza**: subito dopo, ogni PC **senza IP fisso** senza contatto da più di 30 giorni (`RDPM_SYNC_VPN_EXPIRY_DAYS`,
   o il valore della plancia, che vale di più; 0 = mai) viene tolto: niente più riga nel database, peer tolto da
   `wg0.conf` e dal tunnel, indirizzo di nuovo libero. Nel registro: `VPN: tolto <utente>/<nome> (<indirizzo>): nessun

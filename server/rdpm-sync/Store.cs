@@ -108,7 +108,15 @@ public sealed class Store
             """);
         // Database creati prima: aggiunge le colonne che mancano (ultimo contatto, IP fisso, generazione e segreto precedente).
         AddColumnIfMissing(c, "vpn_devices", "last_seen_utc", "INTEGER");
-        AddColumnIfMissing(c, "vpn_devices", "fixed_ip", "INTEGER NOT NULL DEFAULT 0");
+        if (AddColumnIfMissing(c, "vpn_devices", "fixed_ip", "INTEGER NOT NULL DEFAULT 0"))
+        {
+            // Primo avvio della 1.4 su questo database (una volta sola): il conto della scadenza riparte da adesso per
+            // tutti i PC, così il primo giro non toglie quelli spenti da tempo prima che si possa fissarne l'IP.
+            using var start = c.CreateCommand();
+            start.CommandText = "UPDATE vpn_devices SET last_seen_utc = $n WHERE last_seen_utc IS NULL OR last_seen_utc < $n";
+            start.Parameters.AddWithValue("$n", _time.GetUtcNow().ToUnixTimeSeconds());
+            start.ExecuteNonQuery();
+        }
         AddColumnIfMissing(c, "accounts", "must_change_password", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(c, "accounts", "generation", "INTEGER NOT NULL DEFAULT 1");
         AddColumnIfMissing(c, "accounts", "prev_hash", "BLOB");
@@ -123,12 +131,15 @@ public sealed class Store
         AddColumnIfMissing(c, "transfers", "touched_utc", "INTEGER");
     }
 
-    private static void AddColumnIfMissing(SqliteConnection c, string table, string column, string definition)
+    /// <summary>Aggiunge la colonna se manca; vero se l'ha aggiunta adesso.</summary>
+    private static bool AddColumnIfMissing(SqliteConnection c, string table, string column, string definition)
     {
         using var check = c.CreateCommand();
         check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'";
-        if (Convert.ToInt64(check.ExecuteScalar()) == 0)
-            Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        if (Convert.ToInt64(check.ExecuteScalar()) != 0)
+            return false;
+        Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        return true;
     }
 
     private SqliteConnection Open()
