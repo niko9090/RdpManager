@@ -180,6 +180,12 @@ public sealed class LinuxWireGuard
     public bool PathKnown { get; private set; }
 
     /// <summary>
+    /// Il tunnel acceso da questa istanza passa via HTTPS (punta al ponte su 127.0.0.1): l'endpoint UDP del profilo, LAN o
+    /// pubblico, adesso non lo usa.
+    /// </summary>
+    public bool RelayInUse => PathKnown && CurrentPath == LinuxVpnPath.Relay;
+
+    /// <summary>
     /// Accensioni chieste in questa esecuzione (pannello, sessioni, importazione, VPN automatica): il supervisore riconosce
     /// così un'accensione nuova anche se non l'ha fatta lui. I suoi cambi di modo (<see cref="SwitchAsync"/>) non contano.
     /// </summary>

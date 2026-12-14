@@ -477,14 +477,15 @@ public sealed class VpnViewModel : ViewModelBase
             if (!VpnProvisioning.NeedsProvisioning(before))
             {
                 // Profilo nato prima dell'endpoint LAN: lo si chiede una volta al server; se arriva e la VPN è accesa si
-                // ricollega (con NetworkManager non chiede la password; con wg-quick vale dalla prossima accensione).
+                // ricollega (con NetworkManager non chiede la password; con wg-quick vale dalla prossima accensione). Via
+                // HTTPS no: il ponte non usa l'endpoint LAN (vedi FollowServerLanAsync).
                 if (before.LanEndpointAsked)
                     return "";
                 var refreshed = await VpnProvisioning.EnsureAsync(sync, profilePath, ct: ct);
                 if (refreshed is null || refreshed.LanEndpoint.Length == 0 || refreshed.LanEndpoint == before.LanEndpoint)
                     return "";
                 AppLog.Default?.Info("VPN: endpoint LAN ricevuto dal server (" + refreshed.LanEndpoint + ")");
-                if (await tunnel.GetBackendAsync(ct) != LinuxVpnBackend.NetworkManager || !await tunnel.IsConnectedAsync(ct))
+                if (tunnel.RelayInUse || await tunnel.GetBackendAsync(ct) != LinuxVpnBackend.NetworkManager || !await tunnel.IsConnectedAsync(ct))
                     return "";
                 var again = await tunnel.ConnectAsync(refreshed.ToConfig(), ct);
                 return again.Success ? "VPN aggiornata con l'endpoint LAN del server." : "";
@@ -519,16 +520,22 @@ public sealed class VpnViewModel : ViewModelBase
     /// Il server può traslocare su un'altra macchina della sua rete: con l'elenco dei PC pubblica l'indirizzo che ha adesso
     /// (<see cref="VpnServerLan"/>, letto a ogni sincronizzazione). Se è diverso da quello del profilo lo si salva e, con la
     /// VPN accesa, ci si ricollega (con NetworkManager non chiede la password; con wg-quick vale dalla prossima accensione e
-    /// lo si dice). Restituisce una riga di stato ("" = niente da dire).
+    /// lo si dice). Col collegamento via HTTPS in uso non si tocca niente: il ponte non usa l'indirizzo LAN, e ricollegarsi
+    /// rimetterebbe l'UDP che la rete blocca. Il supervisore rilegge il profilo, quindi l'indirizzo nuovo vale quando il
+    /// tunnel torna in UDP. Restituisce una riga di stato ("" = niente da dire).
     /// </summary>
-    public static async Task<string> FollowServerLanAsync(SyncService sync, LinuxWireGuard tunnel, string? profilePath = null, CancellationToken ct = default)
+    public static Task<string> FollowServerLanAsync(SyncService sync, LinuxWireGuard tunnel, string? profilePath = null, CancellationToken ct = default)
+        => FollowServerLanAsync(sync.VpnServerLanEndpoint, tunnel, profilePath, ct);
+
+    /// <summary>Come sopra, con l'indirizzo pubblicato dal server già letto (prove).</summary>
+    internal static async Task<string> FollowServerLanAsync(string? published, LinuxWireGuard tunnel, string? profilePath, CancellationToken ct = default)
     {
         try
         {
-            if (VpnServerLan.Follow(sync.VpnServerLanEndpoint, profilePath) is not { } profile)
+            if (VpnServerLan.Follow(published, profilePath) is not { } profile)
                 return "";
             AppLog.Default?.Info("VPN: il server ha un nuovo indirizzo nella sua rete (" + profile.LanEndpoint + ")");
-            if (!await tunnel.IsConnectedAsync(ct))
+            if (tunnel.RelayInUse || !await tunnel.IsConnectedAsync(ct))
                 return "";
             if (await tunnel.GetBackendAsync(ct) != LinuxVpnBackend.NetworkManager)
                 return "Il server di marshmelloVPN ha un nuovo indirizzo nella sua rete: spegni e riaccendi marshmelloVPN per usarlo.";

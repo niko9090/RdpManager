@@ -9,6 +9,7 @@
 - Senza rete (Wi-Fi spento, PC appena acceso dalla sospensione) la VPN aspetta e non cambia niente.
 - Nella finestra marshmelloVPN c'è la scelta «Collegamento: Automatico / Sempre via HTTPS». Quando la VPN passa via HTTPS, lo stato dice «Accesa via HTTPS» e compare un avviso.
 - Se cambi rete (per esempio dal Wi-Fi di casa a quello dell'ufficio), con NetworkManager la VPN riprova prima WireGuard.
+- Se il server cambia indirizzo nella sua rete mentre la VPN passa via HTTPS, il collegamento resta com'è e non chiede niente: il nuovo indirizzo si usa quando la VPN torna a WireGuard.
 - Un proxy indicato nelle variabili `https_proxy` o `http_proxy` si usa da solo.
 - Se nessun modo risponde (server spento o Internet assente), la VPN riprova dopo 2 minuti.
 
