@@ -228,7 +228,17 @@ Il PC genera la coppia di chiavi WireGuard e manda **solo la chiave pubblica**. 
   `name`: 1–64 caratteri tra lettere, cifre, spazio, `.` `_` `-`. Idempotente: stessa chiave = stesso peer; stesso nome con chiave
   nuova = stesso indirizzo e chiave sostituita. Errori: `400 invalid_name`, `400 invalid_public_key`, `409 key_in_use` (chiave di
   un altro account), `409 too_many_devices`, `409 network_full`, `503 vpn_unavailable` (WireGuard non risponde: nulla è salvato).
+  Dalla 1.4 il corpo può avere anche `"address":"10.66.0.N"` (o `10.66.0.N/32`): l'indirizzo che il PC aveva. Vale solo
+  quando si crea una riga nuova (chiave non registrata e nome assente nell'account) e se è valido (N da 2 a 254), libero
+  nel database e non usato dai peer messi a mano; altrimenti si prende il primo libero, senza errore. Ogni richiesta vale
+  come contatto: un PC senza contatto da più di `RDPM_SYNC_VPN_EXPIRY_DAYS` giorni (30 di base, 0 = mai; la plancia può
+  cambiarlo) e senza IP fisso viene tolto dal server, quindi il client la ripete (riconferma) ogni 15 minuti.
 - `GET /v1/vpn/devices` → `200 [{"name","address","publicKey","createdUtc"}]`, solo i PC dell'account.
+- `GET /v1/vpn/overview` → `200 {"network","lanEndpoint","devices":[{"name","address","connected","lastContact","deviceId",
+  "owner","fixedIp","expiresUtc"}]}`: tutti i PC della VPN, anche quelli messi a mano in `wg0.conf` (con `owner` vuoto).
+  `fixedIp` (bool, dalla 1.4): IP fisso acceso dalla plancia, il PC non scade mai. `expiresUtc` (dalla 1.4): quando il PC
+  si toglie dalla rete se non si collega prima (ultimo contatto più i giorni), `null` se non scade (IP fisso, scadenza
+  spenta, peer messo a mano). Campi in più: i client che non li conoscono li ignorano.
 - `DELETE /v1/vpn/devices/{name}` → `204`, o `404 not_found` (anche se il PC è di un altro account).
 - `POST /v1/vpn/devices/{name}/rename` `{"name":"Studio"}` → `200 {"name":"Studio","address":"10.66.0.N/32"}`. Rinomina un PC
   dell'account (anche da un altro PC dello stesso account): chiave e indirizzo restano, il nome nuovo compare a tutti in

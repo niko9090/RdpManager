@@ -99,7 +99,7 @@ Per un utente autenticato (Bearer; contratto completo in `docs/sync-server-api.m
 
 | Chiamata | Effetto |
 |---|---|
-| `POST /v1/vpn/devices` `{name, publicKey}` | primo IP libero in `10.66.0.0/24` (da `.2`; `.1` è il server); peer salvato nel database, scritto in `wg0.conf` e applicato con `wg set`; risponde col profilo: `address` (`10.66.0.N/32`), `serverPublicKey`, `endpoint`, `allowedIPs`, `dns`, `persistentKeepalive`. Stessa chiave = stesso peer (200); stesso nome con chiave nuova = stesso indirizzo, chiave sostituita |
+| `POST /v1/vpn/devices` `{name, publicKey, address?}` | primo IP libero in `10.66.0.0/24` (da `.2`; `.1` è il server); peer salvato nel database, scritto in `wg0.conf` e applicato con `wg set`; risponde col profilo: `address` (`10.66.0.N/32`), `serverPublicKey`, `endpoint`, `allowedIPs`, `dns`, `persistentKeepalive`. Stessa chiave = stesso peer (200, vale come contatto); stesso nome con chiave nuova = stesso indirizzo, chiave sostituita. `address` (facoltativo, dalla 1.4) è l'indirizzo che il PC aveva: per un PC nuovo si usa se è libero, altrimenti si prende il primo libero |
 | `GET /v1/vpn/devices` | i PC di **questo** account |
 | `DELETE /v1/vpn/devices/{nome}` | toglie il PC dall'account e dal tunnel |
 
@@ -107,6 +107,26 @@ Un utente vede e toglie solo i propri PC (quelli degli altri sono «inesistenti�
 suoi peer. Limite di 20 PC per account (`RDPM_VPN_MAX_DEVICES`). Senza `RDPM_VPN_CONF` o senza `server.pub` le
 chiamate rispondono `503 vpn_disabled`. Se `wg` non risponde, l'aggiunta fallisce con `503 vpn_unavailable` e non
 lascia nulla nel database.
+
+### PC inattivi e IP fisso (dalla 1.4)
+
+La rete ha 253 indirizzi: i PC che non si vedono da tempo li liberano da soli.
+
+- **Ultimo contatto** di un PC: il più recente fra l'ultima registrazione o riconferma (`POST /v1/vpn/devices`) e
+  l'ultimo handshake WireGuard. Gli handshake si perdono quando il tunnel riparte, quindi il server li salva nel
+  database: 1 minuto dopo l'avvio e poi ogni 5 minuti legge `wg show wg0 latest-handshakes`. Un PC registrato prima
+  della 1.4 e mai visto conta dalla data di registrazione.
+- **Scadenza**: subito dopo, ogni PC **senza IP fisso** senza contatto da più di 30 giorni (`RDPM_SYNC_VPN_EXPIRY_DAYS`,
+  o il valore della plancia, che vale di più; 0 = mai) viene tolto: niente più riga nel database, peer tolto da
+  `wg0.conf` e dal tunnel, indirizzo di nuovo libero. Nel registro: `VPN: tolto <utente>/<nome> (<indirizzo>): nessun
+  contatto dal <data>`. Se il server non riesce a leggere gli handshake (`wg` assente, errore o tempo scaduto) quel giro
+  non toglie niente; se WireGuard non accetta la modifica i PC restano e si riprova al giro dopo.
+- **IP fisso**: si accende dalla plancia; un PC con IP fisso non scade mai. I peer messi a mano in `wg0.conf`, fuori dal
+  blocco gestito, non scadono mai e non si toccano.
+- **Ritorno**: un PC tolto che si riaccende si registra di nuovo da solo (le app lo riconfermano ogni 15 minuti) e chiede
+  il suo indirizzo di prima, che di solito è ancora libero.
+
+Per vedere chi è stato tolto: `sudo /usr/local/bin/docker logs rdpm-sync | grep "VPN: tolto"`.
 
 ## VPN via HTTPS (collegamento di riserva, dalla 1.3)
 
@@ -172,6 +192,8 @@ In RdpManager l'indirizzo del server va scritto (nessun valore predefinito); con
 | `RDPM_VPN_RELAY_TARGET` | `127.0.0.1:51820` | dove il collegamento via HTTPS (`/v1/vpn/relay`) consegna i pacchetti WireGuard, come IP:porta (un valore non valido lascia il predefinito, con un avviso nel log). `docker-compose.yml` lo passa al contenitore |
 | `RDPM_VPN_INTERFACE`, `RDPM_VPN_WG` | `wg0`, `wg` | interfaccia e comando `wg` |
 | `RDPM_VPN_MAX_DEVICES` | `20` | PC per account |
+| `RDPM_SYNC_VPN_EXPIRY_DAYS` | `30` | giorni senza contatto dopo cui un PC senza IP fisso si toglie dalla VPN (da 0 a 3650; 0 = mai). Il valore salvato dalla plancia vale di più. `docker-compose.yml` lo passa al contenitore |
+| `RDPM_SYNC_WEB_ADMINS` | vuoto | utenti (separati da virgola) che nella plancia web `/vpn` sono amministratori: modificano ed eliminano ogni PC, ne cambiano l'account, impostano i giorni della scadenza e reimpostano le password |
 | `RDPM_SYNC_MAX_FILE_MB` | `100` | dimensione massima di un file scambiato fra i PC (1–2048) |
 | `RDPM_SYNC_FILE_DAYS` | `7` | giorni dopo cui un file non ritirato viene cancellato |
 | `RDPM_SYNC_MAX_PENDING_FILES` | `50` | file in attesa al massimo per account |
@@ -180,11 +202,29 @@ In RdpManager l'indirizzo del server va scritto (nessun valore predefinito); con
 Scambio di file fra i PC dello stesso account (stesso token della plancia, intestazione `X-Device-Name` = il PC che chiama):
 `POST /v1/vpn/files?to=<PC>&name=<file>` (corpo = contenuto), `GET /v1/vpn/files` (in arrivo per il PC che chiama),
 `POST /v1/vpn/files/{id}/accept` (scarica e cancella), `POST /v1/vpn/files/{id}/reject` (cancella).
-| `RDPM_SYNC_WEB_ADMINS` | vuoto | utenti (separati da virgola) che dalla plancia web `/vpn` possono revocare i dispositivi |
 
 Plancia web di marshmelloVPN: `https://<server>/vpn` (accesso con gli account esistenti, senza accesso rimanda a `/vpn/accesso`).
-Mostra dispositivi, IP VPN, connesso sì/no (ultimo handshake da `wg show`, altrimenti ultimo contatto registrato) e dati
+Mostra dispositivi, IP VPN, connesso sì/no (ultimo handshake da `wg show`, altrimenti ultimo contatto salvato) e dati
 del server; mai chiavi. Usarla solo dietro HTTPS (la password viaggia nel modulo; il cookie è HttpOnly e Secure).
+
+Dalla 1.4 ogni scheda di un PC mostra anche l'etichetta «IP fisso» e, se il PC può scadere, «Si toglie dalla rete il
+<data> se non si collega prima». Chi può fare cosa:
+
+- **chiunque**, sui PC del proprio account: **Modifica** (nome, indirizzo `10.66.0.N` con N da 2 a 254, casella «IP fisso:
+  non togliere mai questo PC») ed **Elimina**. Il nome segue le regole della registrazione e dev'essere libero
+  nell'account (i file in attesa seguono il nome); l'indirizzo dev'essere libero fra i PC gestiti e fra i peer messi a
+  mano. Dopo il salvataggio il server riscrive `wg0.conf` e applica al tunnel; un indirizzo nuovo arriva al PC alla
+  prossima riconferma (entro 15 minuti) o al riavvio della VPN. Un PC eliminato ma ancora acceso e collegato
+  all'account si registra di nuovo da solo;
+- **amministratori** (`RDPM_SYNC_WEB_ADMINS`): ogni PC, e in più l'**account proprietario** di un PC (il nome dev'essere
+  libero nell'account di arrivo; i file in attesa restano nell'account di prima), l'impostazione «Togli i PC senza
+  contatto da N giorni (0 = mai)» (vuota = torna a `RDPM_SYNC_VPN_EXPIRY_DAYS`) e «Reimposta password».
+
+Ogni errore (nome non valido o già usato, indirizzo occupato o fuori rete, account inesistente, PC non trovato, WireGuard
+che non risponde) torna alla plancia con un messaggio; se WireGuard non risponde il database torna com'era. I peer messi
+a mano in `wg0.conf` restano in sola lettura. Rotte (tutte POST con il token anti-falsificazione `csrf` della pagina):
+`/vpn/pc/modifica` (`id`, `nome`, `indirizzo`, `ipfisso`, `account`), `/vpn/pc/elimina` (`id`; la vecchia `/vpn/revoca`
+fa lo stesso), `/vpn/impostazioni` (`giorni`).
 
 ## Senza Docker (prove)
 

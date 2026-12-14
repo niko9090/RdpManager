@@ -27,6 +27,8 @@ services:
       RDPM_VPN_ENDPOINT: ${RDPM_VPN_ENDPOINT:-}
       RDPM_VPN_DNS: ${RDPM_VPN_DNS:-}
       RDPM_VPN_LAN_ENDPOINT: ${RDPM_VPN_LAN_ENDPOINT:-}
+      # Giorni senza contatto dopo cui un PC senza IP fisso si toglie dalla VPN (0 = mai); la plancia /vpn vale di piu'
+      RDPM_SYNC_VPN_EXPIRY_DAYS: ${RDPM_SYNC_VPN_EXPIRY_DAYS:-30}
       # VPN via HTTPS (/v1/vpn/relay): dove consegnare i pacchetti WireGuard. Con la rete del contenitore wireguard
       # wireguard-go risponde su 127.0.0.1:51820 (vedi LEGGIMI.md)
       RDPM_VPN_RELAY_TARGET: ${RDPM_VPN_RELAY_TARGET:-127.0.0.1:51820}
