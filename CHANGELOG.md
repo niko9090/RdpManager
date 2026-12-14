@@ -1,6 +1,6 @@
 # Novità di RdpManager
 
-## Non pubblicata
+## 1.24.0 (14/12/2026)
 
 **La VPN si riconferma da sola col server**
 - Un minuto dopo l'avvio e poi ogni 15 minuti, finché sei nell'account, RdpManager chiede di nuovo al server il profilo VPN di questo PC. Così un PC tolto dalla rete perché non si collegava da tempo, o eliminato dalla plancia ma ancora in uso, ci rientra da solo, di solito con lo stesso indirizzo.
