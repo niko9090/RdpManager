@@ -42,9 +42,15 @@ volta 1 minuto dopo l'avvio, porta `last_seen_utc` all'handshake se questo è pi
 ### Ritorno di un PC tolto
 
 `POST /v1/vpn/devices` accetta un campo facoltativo `address` («10.66.0.N» o «10.66.0.N/32»): l'indirizzo che il PC
-aveva. Vale **solo se si crea una riga nuova**, cioè quando la chiave non è registrata e il nome non c'è nell'account.
+aveva. Vale **solo se si crea una riga nuova**, cioè quando la chiave non è registrata.
 Si usa se è valido (N da 2 a 254), libero nel database e non usato dai peer messi a mano; altrimenti si prende il primo
 libero come oggi. Così un PC che torna dopo la scadenza riprende di solito il suo indirizzo.
+
+**Nome già preso.** Con `address` (riconferma o ritorno) il nome **non sostituisce mai la chiave di un altro PC**: se la
+chiave non è registrata e il nome c'è già nell'account, si crea una riga nuova col primo nome libero «<nome>-2»,
+«<nome>-3»… (nei 64 caratteri, accorciando il nome se serve; stesse regole del nome) e la risposta porta il nome nuovo.
+Senza `address` (prima registrazione) lo stesso nome con una chiave nuova sostituisce la chiave come prima (PC
+reinstallato).
 
 ### Plancia web (/vpn)
 

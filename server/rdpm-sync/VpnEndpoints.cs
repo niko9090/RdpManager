@@ -60,7 +60,21 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
 
     public bool Enabled => wg is not null && serverPublicKey.Length > 0;
 
-    public static bool ValidName(string? n) => n is { Length: >= 1 and <= 64 } && NameRegex().IsMatch(n);
+    public static bool ValidName(string? n) => n is { Length: >= 1 and <= MaxNameLength } && NameRegex().IsMatch(n);
+
+    private const int MaxNameLength = 64;
+
+    /// <summary>Il primo nome libero nell'account fra «nome-2», «nome-3»…, accorciando il nome per stare nei 64 caratteri.</summary>
+    private string FreeName(long accountId, string name)
+    {
+        for (int n = 2; ; n++)
+        {
+            var suffix = "-" + n.ToString(CultureInfo.InvariantCulture);
+            var candidate = name[..Math.Min(name.Length, MaxNameLength - suffix.Length)].TrimEnd() + suffix;
+            if (store.FindDevice(accountId, candidate) is null)
+                return candidate;
+        }
+    }
 
     public static bool ValidKey(string? k)
     {
@@ -218,9 +232,18 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                     return Results.Json(Profile(byKey));
                 }
 
-                if (store.FindDevice(t.AccountId, name!) is { } existing)
+                // Con «address» è una riconferma o un PC che torna: il nome non toglie mai la chiave a un altro PC (i due se
+                // la ruberebbero a vicenda a ogni riconferma). Si crea una riga nuova col primo nome libero.
+                var returning = !string.IsNullOrWhiteSpace(body?.Address);
+                string? taken = null;
+                if (returning && store.FindDevice(t.AccountId, name!) is not null)
                 {
-                    // Stesso nome, chiave nuova (PC reinstallato): stesso indirizzo, chiave sostituita.
+                    taken = name;
+                    name = FreeName(t.AccountId, name!);
+                }
+                else if (store.FindDevice(t.AccountId, name!) is { } existing)
+                {
+                    // Stesso nome, chiave nuova, nessun indirizzo (PC reinstallato): stesso indirizzo, chiave sostituita.
                     var old = existing;
                     store.ReplaceDeviceKey(existing.Id, key!);
                     try { await wg!.ApplyAsync(Desired()); }
@@ -261,7 +284,10 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                     try { await wg.ApplyAsync(Desired()); } catch (Exception) { /* verrà riallineato all'avvio */ }
                     return SyncApp.Err(503, "vpn_unavailable", "Il server WireGuard non risponde: riprova fra poco.");
                 }
-                log.LogInformation("VPN: aggiunto {User}/{Name} con {Address}", t.Username, name, ip);
+                if (taken is not null)
+                    log.LogInformation("VPN: aggiunto {User}/{Name} con {Address} ({Taken} è il nome di un altro PC)", t.Username, name, ip, taken);
+                else
+                    log.LogInformation("VPN: aggiunto {User}/{Name} con {Address}", t.Username, name, ip);
                 return Results.Json(Profile(created), statusCode: 201);
             }
             finally

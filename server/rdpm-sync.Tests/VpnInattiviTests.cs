@@ -347,7 +347,11 @@ public class VpnPlanciaPcTests
         return s.Http.SendAsync(req);
     }
 
-    private static async Task<JsonElement> Json(HttpResponseMessage r) => await r.Content.ReadFromJsonAsync<JsonElement>();
+    private static async Task<JsonElement> Json(HttpResponseMessage r)
+    {
+        await r.Content.LoadIntoBufferAsync(); // si legge anche più volte
+        return JsonDocument.Parse(await r.Content.ReadAsStringAsync()).RootElement;
+    }
 
     private static async Task<string> Address(HttpResponseMessage r) => (await Json(r)).GetProperty("address").GetString()!;
 
@@ -455,8 +459,53 @@ public class VpnPlanciaPcTests
         var again = await Register(s, t, "Casa", key, "10.66.0.50");
         Assert.Equal(HttpStatusCode.OK, again.StatusCode);
         Assert.Equal("10.66.0.2/32", await Address(again));
-        // stesso nome con chiave nuova (PC reinstallato): stesso indirizzo di prima
-        Assert.Equal("10.66.0.2/32", await Address(await Register(s, t, "Casa", NewKey(), "10.66.0.50")));
+        // stesso nome con chiave nuova senza indirizzo (PC reinstallato): stesso indirizzo di prima
+        Assert.Equal("10.66.0.2/32", await Address(await Register(s, t, "Casa", NewKey())));
+        // con l'indirizzo è un altro PC che torna: riga nuova, e l'indirizzo chiesto vale
+        Assert.Equal("10.66.0.50/32", await Address(await Register(s, t, "Casa", NewKey(), "10.66.0.50")));
+    }
+
+    [Fact]
+    public async Task La_riconferma_non_ruba_la_chiave_a_un_altro_pc_con_lo_stesso_nome()
+    {
+        var wg = new FakeWireGuard();
+        await using var s = Server(wg);
+        var t = await UserAsync(s, "mario");
+        string k1 = NewKey(), k2 = NewKey(), k3 = NewKey();
+        Assert.Equal("10.66.0.2/32", await Address(await Register(s, t, "Ufficio", k1)));
+
+        // un PC tolto per inattività torna col suo nome, che intanto è di un altro PC: riga nuova col primo nome libero
+        var back = await Register(s, t, "Ufficio", k2, "10.66.0.7");
+        Assert.Equal(HttpStatusCode.Created, back.StatusCode);
+        Assert.Equal("Ufficio-2", (await Json(back)).GetProperty("name").GetString());
+        Assert.Equal("10.66.0.7/32", await Address(back));
+        // ognuno tiene la sua chiave, anche ai giri dopo: niente furti a vicenda
+        for (int i = 0; i < 2; i++)
+        {
+            var one = await Register(s, t, "Ufficio", k1, "10.66.0.2");
+            Assert.Equal(HttpStatusCode.OK, one.StatusCode);
+            Assert.Equal("Ufficio", (await Json(one)).GetProperty("name").GetString());
+            var two = await Register(s, t, "Ufficio", k2, "10.66.0.7");
+            Assert.Equal(HttpStatusCode.OK, two.StatusCode);
+            Assert.Equal("Ufficio-2", (await Json(two)).GetProperty("name").GetString());
+            Assert.Equal("10.66.0.7/32", await Address(two));
+        }
+        Assert.Equal(new[] { k1, k2 }.Order(), wg.Peers.Select(p => p.PublicKey).Order());
+
+        // il nome libero dopo: -3 (anche con le maiuscole diverse); nomi lunghi accorciati a 64 caratteri
+        Assert.Equal("ufficio-3", (await Json(await Register(s, t, "ufficio", k3, "10.66.0.30"))).GetProperty("name").GetString());
+        var longName = new string('L', 64);
+        await Register(s, t, longName, NewKey());
+        var shortened = (await Json(await Register(s, t, longName, NewKey(), "10.66.0.40"))).GetProperty("name").GetString()!;
+        Assert.Equal(new string('L', 62) + "-2", shortened);
+
+        // senza indirizzo (prima registrazione) resta il caso «PC reinstallato»: la chiave si sostituisce
+        var reinstalled = NewKey();
+        var r = await Register(s, t, "Ufficio", reinstalled);
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.Equal("Ufficio", (await Json(r)).GetProperty("name").GetString());
+        Assert.Equal("10.66.0.2/32", await Address(r));
+        Assert.DoesNotContain(wg.Peers, p => p.PublicKey == k1);
     }
 
     // ---------- API: fixedIp ed expiresUtc nell'elenco ----------
