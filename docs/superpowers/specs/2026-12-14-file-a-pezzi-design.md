@@ -126,8 +126,10 @@ Aggiunti dopo che il server è stato scritto; il codice è in `server/rdpm-sync/
 **Codici di errore:**
 - `400 invalid_part`, `400 part_sha_missing`, `400 part_size`;
 - `422 part_corrupt`;
-- `404 upload_not_found`: il caricamento non c'è più (scaduto o annullato) e si ricomincia una volta;
-- `409 upload_closed`: pezzo arrivato dopo `complete` o `DELETE`;
+- `404 upload_not_found`: il caricamento non c'è più (scaduto o annullato, anche un pezzo arrivato dopo il `DELETE`) o
+  è di un altro PC; si ricomincia una volta;
+- `409 upload_closed`: il caricamento è già completo (un pezzo arrivato dopo `complete`, o un `DELETE` di un file già
+  pronto);
 - `409 parts_missing`: risposta di `complete` con l'elenco dei pezzi che mancano;
 - `507 server_full`.
 
@@ -141,6 +143,12 @@ Una rotta sconosciuta a un server vecchio risponde 404 senza corpo JSON, o 405.
     risponde 201;
   - un `complete` su un file già pronto risponde di nuovo 201.
 - **`DELETE` di un file già pronto:** 409, perché ormai solo il destinatario può rifiutarlo.
+- **`GET /v1/vpn/files/uploads/{id}`** (e ogni voce di `GET /v1/vpn/files/uploads`) porta anche `parts`, `state`
+  (`uploading` o `ready`) e `createdUtc`. Per un file già pronto `received` elenca tutti i pezzi: un'app che riprende
+  dopo un `complete` andato a buon fine chiama di nuovo `complete` e riceve 201.
+- **Range fuori dal file:** 416 con `Content-Range: bytes */<grandezza>`. Più intervalli in una richiesta non si
+  usano: il server manda tutto il file con 200.
+- **Pezzo interrotto** (pausa): non conta; alla ripresa `received` non lo elenca e si rimanda.
 - **`X-File-Sha256`:** manca nei file arrivati sul server prima della 1.4.0. In quel caso l'app salta il confronto e
   non dice «rovinato».
 - **Spazio:** il controllo dello spazio conta anche i byte che i caricamenti non finiti devono ancora scrivere.
