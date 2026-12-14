@@ -55,6 +55,10 @@ chiave non è registrata e il nome c'è già nell'account, si crea una riga nuov
 Senza `address` (prima registrazione) lo stesso nome con una chiave nuova sostituisce la chiave come prima (PC
 reinstallato).
 
+**Chiave di un peer messo a mano.** Se la chiave non è registrata ma è di un peer messo a mano in wg0.conf (fuori dal
+blocco gestito), la risposta è 409 `key_in_use`, «Questa chiave è di un PC messo a mano nel server.», e non si crea né
+cambia niente: vale per la prima registrazione e per la riconferma. Se wg0.conf non si legge, 503 `vpn_unavailable`.
+
 ### Plancia web (/vpn)
 
 Chi può fare cosa:
@@ -108,7 +112,8 @@ Il PC chiede di nuovo il suo profilo al server, con `POST /v1/vpn/devices` e il 
   - se cambia solo il nome, o altri campi che non toccano il tunnel, si salva senza riaccendere;
   - se non cambia niente, non si fa nulla.
 - **401 `unauthorized`:** nuovo accesso come già si fa, poi un solo nuovo tentativo.
-- **409** (`key_in_use`: il PC è stato spostato in un altro account; `too_many_devices`, `network_full`), **503**, errori
+- **409** (`key_in_use`: il PC è stato spostato in un altro account, o la sua chiave è di un peer messo a mano nel server;
+  `too_many_devices`, `network_full`), **503**, errori
   di rete: non si cambia niente e si riprova al giro dopo. La stessa riga di registro non si ripete a ogni giro.
 - I profili importati da file senza account non si riconfermano.
 

@@ -522,6 +522,41 @@ public class VpnPlanciaPcTests
     }
 
     [Fact]
+    public async Task La_chiave_di_un_peer_messo_a_mano_non_si_registra()
+    {
+        var wg = new FakeWireGuard();
+        var manual = NewKey();
+        wg.Manual.Add(new WgManualPeer(manual, "10.66.0.9", "Telefono"));
+        await using var s = Server(wg);
+        var t = await UserAsync(s, "mario");
+        var key = NewKey();
+        Assert.Equal(HttpStatusCode.Created, (await Register(s, t, "Casa", key)).StatusCode);
+        var applied = wg.Applications;
+
+        // prima registrazione, riconferma con indirizzo, o «PC reinstallato» sul nome di un PC che c'è già: sempre 409
+        foreach (var (name, address) in new[] { ("Telefono", (string?)null), ("Telefono", "10.66.0.9"), ("Casa", null) })
+        {
+            var r = await Register(s, t, name, manual, address);
+            Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+            var body = await Json(r);
+            Assert.Equal("key_in_use", body.GetProperty("error").GetString());
+            Assert.Equal("Questa chiave è di un PC messo a mano nel server.", body.GetProperty("message").GetString());
+        }
+        // non si è creato né cambiato niente
+        Assert.Equal(applied, wg.Applications);
+        Assert.Equal([key], wg.Peers.Select(p => p.PublicKey));
+        Assert.Equal(new[] { "Casa", "Telefono" }, (await Overview(s, t)).Select(d => d.GetProperty("name").GetString()).Order());
+
+        // wg0.conf che non si legge: 503 per una chiave nuova, la riconferma di un PC già registrato va avanti
+        wg.ManualUnreadable = true;
+        var down = await Register(s, t, "Studio", NewKey());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, down.StatusCode);
+        Assert.Equal("vpn_unavailable", (await Json(down)).GetProperty("error").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await Register(s, t, "Casa", key, "10.66.0.2")).StatusCode);
+        Assert.Single(wg.Peers);
+    }
+
+    [Fact]
     public async Task La_riconferma_non_ruba_la_chiave_a_un_altro_pc_con_lo_stesso_nome()
     {
         var wg = new FakeWireGuard();

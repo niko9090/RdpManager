@@ -232,6 +232,20 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                     return Results.Json(Profile(byKey));
                 }
 
+                // La chiave di un peer messo a mano in wg0.conf: registrarla la scriverebbe due volte, e il tunnel si rompe.
+                bool manualKey;
+                try { manualKey = wg!.ManualPeers().Any(m => m.PublicKey == key); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    log.LogError(ex, "VPN: wg0.conf non leggibile per {User}/{Name}", t.Username, name);
+                    return SyncApp.Err(503, "vpn_unavailable", "Il server WireGuard non risponde: riprova fra poco.");
+                }
+                if (manualKey)
+                {
+                    log.LogWarning("VPN: {User}/{Name} ha chiesto di registrare la chiave di un peer messo a mano: rifiutato", t.Username, name);
+                    return SyncApp.Err(409, "key_in_use", "Questa chiave è di un PC messo a mano nel server.");
+                }
+
                 // Con «address» è una riconferma o un PC che torna: il nome non toglie mai la chiave a un altro PC (i due se
                 // la ruberebbero a vicenda a ogni riconferma). Si crea una riga nuova col primo nome libero.
                 var returning = !string.IsNullOrWhiteSpace(body?.Address);

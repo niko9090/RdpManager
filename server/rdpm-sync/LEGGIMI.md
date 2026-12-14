@@ -99,7 +99,7 @@ Per un utente autenticato (Bearer; contratto completo in `docs/sync-server-api.m
 
 | Chiamata | Effetto |
 |---|---|
-| `POST /v1/vpn/devices` `{name, publicKey, address?}` | primo IP libero in `10.66.0.0/24` (da `.2`; `.1` è il server); peer salvato nel database, scritto in `wg0.conf` e applicato con `wg set`; risponde col profilo: `address` (`10.66.0.N/32`), `serverPublicKey`, `endpoint`, `allowedIPs`, `dns`, `persistentKeepalive`. Stessa chiave = stesso peer (200, vale come contatto); stesso nome con chiave nuova = stesso indirizzo, chiave sostituita. `address` (facoltativo, dalla 1.4) è l'indirizzo che il PC aveva: per un PC nuovo si usa se è libero, altrimenti si prende il primo libero |
+| `POST /v1/vpn/devices` `{name, publicKey, address?}` | primo IP libero in `10.66.0.0/24` (da `.2`; `.1` è il server); peer salvato nel database, scritto in `wg0.conf` e applicato con `wg set`; risponde col profilo: `address` (`10.66.0.N/32`), `serverPublicKey`, `endpoint`, `allowedIPs`, `dns`, `persistentKeepalive`. Stessa chiave = stesso peer (200, vale come contatto); stesso nome con chiave nuova = stesso indirizzo, chiave sostituita. `address` (facoltativo, dalla 1.4) è l'indirizzo che il PC aveva: per un PC nuovo si usa se è libero, altrimenti si prende il primo libero. Con `address` (riconferma o ritorno) il nome non sostituisce mai la chiave di un altro PC: se il nome è già preso si crea un PC nuovo col primo nome libero «<nome>-2», «<nome>-3»…, e la risposta lo porta. La chiave di un peer messo a mano in `wg0.conf` non si registra: 409 `key_in_use` |
 | `GET /v1/vpn/devices` | i PC di **questo** account |
 | `DELETE /v1/vpn/devices/{nome}` | toglie il PC dall'account e dal tunnel |
 

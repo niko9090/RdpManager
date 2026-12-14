@@ -17,13 +17,18 @@ public sealed class FakeWireGuard : IWireGuardPeers
     public string[] Reserved { get; set; } = [];
     public Dictionary<string, DateTimeOffset> Handshakes { get; } = [];
     public List<WgManualPeer> Manual { get; } = [];
+    /// <summary>Simula wg0.conf che non si legge quando si cercano i peer messi a mano.</summary>
+    public bool ManualUnreadable { get; set; }
     /// <summary>Simula «wg show … latest-handshakes» che non risponde (wg assente, errore o tempo scaduto).</summary>
     public bool HandshakesUnreadable { get; set; }
     private int _handshakeReads;
     /// <summary>Quante volte il server ha provato a leggere gli handshake per la scadenza dei PC.</summary>
     public int HandshakeReads => Volatile.Read(ref _handshakeReads);
 
-    public IReadOnlyList<WgManualPeer> ManualPeers() => Manual;
+    public IReadOnlyList<WgManualPeer> ManualPeers() =>
+        ManualUnreadable ? throw new IOException("wg0.conf non leggibile")
+        : Denied ? throw new UnauthorizedAccessException("permesso negato")
+        : Manual;
 
     public Task<IReadOnlyDictionary<string, DateTimeOffset>> HandshakesAsync(CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyDictionary<string, DateTimeOffset>>(
