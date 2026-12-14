@@ -49,6 +49,12 @@ public sealed class SyncOptions
     public int MaxDevicesPerAccount { get; set; } = 20;
 
     /// <summary>
+    /// Giorni senza contatto dopo cui un PC senza IP fisso si toglie dalla VPN (RDPM_SYNC_VPN_EXPIRY_DAYS, da 0 a 3650;
+    /// 0 = mai). Il valore impostato dalla plancia /vpn vale più di questo.
+    /// </summary>
+    public int VpnExpiryDays { get; set; } = 30;
+
+    /// <summary>
     /// Dove il collegamento via HTTPS (relay WebSocket <c>/v1/vpn/relay</c>) consegna i pacchetti WireGuard: IP:porta del
     /// WireGuard del server (RDPM_VPN_RELAY_TARGET). rdpm-sync condivide la rete del contenitore wireguard, quindi
     /// wireguard-go risponde su 127.0.0.1:51820. Un valore non valido lascia quello predefinito (con un avviso nel registro).
@@ -103,6 +109,9 @@ public sealed class SyncOptions
         o.WebAdmins = V("RDPM_SYNC_WEB_ADMINS") ?? "";
         if (int.TryParse(V("RDPM_VPN_MAX_DEVICES"), out var md) && md is > 0 and <= 250)
             o.MaxDevicesPerAccount = md;
+        if (int.TryParse(V("RDPM_SYNC_VPN_EXPIRY_DAYS"), NumberStyles.None, CultureInfo.InvariantCulture, out var ed)
+            && ed is >= 0 and <= VpnEndpoints.MaxExpiryDays)
+            o.VpnExpiryDays = ed;
         o.TransferDirectory = V("RDPM_SYNC_FILES_DIR") ?? "";
         if (int.TryParse(V("RDPM_SYNC_MAX_FILE_MB"), out var fmb) && fmb is > 0 and <= 2048)
             o.MaxFileBytes = fmb * 1024L * 1024;

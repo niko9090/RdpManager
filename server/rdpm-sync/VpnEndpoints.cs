@@ -1,15 +1,32 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace RdpmSync;
 
-public sealed record VpnDeviceRequest(string? Name, string? PublicKey);
+/// <param name="Address">Facoltativo: l'indirizzo che il PC aveva («10.66.0.N» o «10.66.0.N/32»). Vale solo per una riga nuova,
+/// se è libero; altrimenti si prende il primo libero.</param>
+public sealed record VpnDeviceRequest(string? Name, string? PublicKey, string? Address = null);
 
 public sealed record VpnRenameRequest(string? Name);
 
 public sealed record VpnMoveRequest(string? FromUsername, string? FromSecret);
 
+/// <param name="ExpiresUtc">Quando il PC si toglie dalla rete se non si collega prima; null se non scade (IP fisso, scadenza
+/// spenta o peer messo a mano).</param>
 public sealed record VpnDeviceView(long Id, string Name, string Address, string Owner, bool FromHandshake, DateTimeOffset? LastContact,
-    DateTimeOffset CreatedUtc, string DeviceId = "");
+    DateTimeOffset CreatedUtc, string DeviceId = "", long AccountId = 0, bool FixedIp = false, DateTimeOffset? ExpiresUtc = null);
+
+/// <summary>Un giro di manutenzione: handshake letti o no, ultimi contatti aggiornati, PC tolti per inattività.</summary>
+public sealed record VpnMaintenanceResult(bool HandshakesRead, int Saved, int Removed);
+
+public enum VpnEditOutcome
+{
+    Saved, SavedNewAddress, Deleted, NotFound, Forbidden, InvalidName, NameTaken, InvalidAddress, AddressTaken, AddressReserved,
+    AccountNotFound, AccountForbidden, WireGuardDown, Disabled,
+}
+
+/// <summary>Esito di una modifica o eliminazione dalla plancia. <paramref name="Account"/>: l'account di arrivo (per «nome già usato»).</summary>
+public sealed record VpnEditResult(VpnEditOutcome Outcome, string Account = "", string Address = "");
 
 public sealed record VpnOverview(bool Enabled, string Network, string Endpoint, string Dns,
     IReadOnlyList<VpnDeviceView> Devices, string LanEndpoint = "");
@@ -30,7 +47,16 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
     public const string Network = "10.66.0.0/24";
     public const int Keepalive = 25;
 
+    /// <summary>Soglia massima dei giorni senza contatto (dieci anni).</summary>
+    public const int MaxExpiryDays = 3650;
+    /// <summary>Nome dell'impostazione salvata dalla plancia (vale più di RDPM_SYNC_VPN_EXPIRY_DAYS).</summary>
+    public const string ExpiryDaysSetting = "vpn_expiry_days";
+    /// <summary>Il primo giro di manutenzione parte 1 minuto dopo l'avvio, poi uno ogni 5 minuti.</summary>
+    public static readonly TimeSpan MaintenanceFirstDelay = TimeSpan.FromMinutes(1);
+    public static readonly TimeSpan MaintenanceInterval = TimeSpan.FromMinutes(5);
+
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private bool _handshakesUnreadable;
 
     public bool Enabled => wg is not null && serverPublicKey.Length > 0;
 
@@ -42,6 +68,45 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
             return false;
         try { return Convert.FromBase64String(k).Length == 32; }
         catch (FormatException) { return false; }
+    }
+
+    /// <summary>«10.66.0.N» o «10.66.0.N/32» con N da 2 a 254 diventa «10.66.0.N»; qualunque altra cosa null.</summary>
+    public static string? NormalizeAddress(string? text)
+    {
+        var m = AddressRegex().Match(text?.Trim() ?? "");
+        return m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is >= 2 and <= 254
+            ? $"10.66.0.{n}"
+            : null;
+    }
+
+    /// <summary>Giorni impostati dalla plancia; null se vale la variabile d'ambiente.</summary>
+    public int? ExpiryDaysFromWeb =>
+        store.GetSetting(ExpiryDaysSetting) is { } s && int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out var d)
+        && d <= MaxExpiryDays ? d : null;
+
+    /// <summary>Giorni senza contatto dopo cui un PC senza IP fisso si toglie (0 = mai): quelli della plancia, altrimenti la variabile.</summary>
+    public int ExpiryDays => ExpiryDaysFromWeb ?? options.VpnExpiryDays;
+
+    /// <summary>Salva i giorni dalla plancia; null torna al valore della variabile d'ambiente.</summary>
+    public void SetExpiryDays(int? days)
+    {
+        if (days is < 0 or > MaxExpiryDays)
+            throw new ArgumentOutOfRangeException(nameof(days));
+        store.SetSetting(ExpiryDaysSetting, days?.ToString(CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>
+    /// Quando il PC si toglie se non si collega prima: ultimo contatto (salvato o handshake di adesso, il più recente; senza,
+    /// la registrazione) più i giorni. Null se il PC ha l'IP fisso o la scadenza è spenta.
+    /// </summary>
+    public static DateTimeOffset? ExpiresAt(VpnDevice d, DateTimeOffset? handshake, int days)
+    {
+        if (d.FixedIp || days <= 0)
+            return null;
+        var last = d.LastSeenUtc ?? d.CreatedUtc;
+        if (handshake is { } h && h > last)
+            last = h;
+        return last + TimeSpan.FromDays(days);
     }
 
     /// <summary>Primo 10.66.0.N libero da .2 a .254 (il .1 è il server); null se la rete è piena.</summary>
@@ -66,8 +131,10 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
         persistentKeepalive = Keepalive,
     };
 
-    private IReadOnlyCollection<WgPeer> Desired() =>
-        store.ListDevices().Select(d => new WgPeer(d.PublicKey, d.Address + "/32", $"{d.AccountId}-{d.Name}")).ToList();
+    /// <summary>I peer gestiti come sono nel database, senza quelli in <paramref name="without"/> (che si stanno togliendo).</summary>
+    private IReadOnlyCollection<WgPeer> Desired(IReadOnlySet<long>? without = null) =>
+        store.ListDevices().Where(d => without is null || !without.Contains(d.Id))
+            .Select(d => new WgPeer(d.PublicKey, d.Address + "/32", $"{d.AccountId}-{d.Name}")).ToList();
 
     /// <summary>Riporta wg0.conf e il tunnel allo stato del database (all'avvio: peer di account eliminati spariscono).</summary>
     public async Task ReconcileAsync()
@@ -122,6 +189,8 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                     lastContact = d.LastContact,
                     deviceId = d.DeviceId,
                     owner = d.Owner,
+                    fixedIp = d.FixedIp,
+                    expiresUtc = d.ExpiresUtc,
                 }),
             });
         });
@@ -169,14 +238,16 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 if (store.ListDevices(t.AccountId).Count >= options.MaxDevicesPerAccount)
                     return SyncApp.Err(409, "too_many_devices", $"Hai già {options.MaxDevicesPerAccount} PC in marshmelloVPN: togline uno.");
 
-                IEnumerable<string> used;
-                try { used = store.ListDevices().Select(d => d.Address).Concat(wg!.ReservedAddresses()).ToList(); }
+                HashSet<string> used;
+                try { used = store.ListDevices().Select(d => d.Address).Concat(wg!.ReservedAddresses()).ToHashSet(); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     log.LogError(ex, "VPN: wg0.conf non leggibile per {User}/{Name}", t.Username, name);
                     return SyncApp.Err(503, "vpn_unavailable", "Il server WireGuard non risponde: riprova fra poco.");
                 }
-                if (NextFree(used) is not { } ip)
+                // Un PC tolto per inattività che torna chiede l'indirizzo di prima: lo riprende se è ancora libero.
+                var ip = NormalizeAddress(body?.Address) is { } wanted && !used.Contains(wanted) ? wanted : NextFree(used);
+                if (ip is null)
                     return SyncApp.Err(409, "network_full", "La rete marshmelloVPN è piena.");
 
                 store.InsertDevice(t.AccountId, name!, key!, ip);
@@ -307,12 +378,15 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
     public async Task<VpnOverview> OverviewAsync()
     {
         var handshakes = wg is null ? new Dictionary<string, DateTimeOffset>() : await wg.HandshakesAsync();
+        var days = ExpiryDays;
         var devices = store.ListDevicesWithOwner().Select(x =>
         {
             DateTimeOffset? hs = handshakes.TryGetValue(x.Device.PublicKey, out var h) ? h : null;
-            var last = hs ?? x.Device.LastSeenUtc;
-            return new VpnDeviceView(x.Device.Id, x.Device.Name, x.Device.Address, x.Owner, hs is not null, last, x.Device.CreatedUtc,
-                $"dev-{x.Device.Id}");
+            // l'ultimo contatto salvato può venire da un handshake di prima che il tunnel ripartisse: vale il più recente
+            bool fromHandshake = hs is { } v && (x.Device.LastSeenUtc is not { } seen || v >= seen);
+            var last = fromHandshake ? hs : x.Device.LastSeenUtc;
+            return new VpnDeviceView(x.Device.Id, x.Device.Name, x.Device.Address, x.Owner, fromHandshake, last, x.Device.CreatedUtc,
+                $"dev-{x.Device.Id}", x.Device.AccountId, x.Device.FixedIp, ExpiresAt(x.Device, hs, days));
         }).ToList();
 
         // Peer messi a mano in wg0.conf: non hanno account né registrazione, ma sono PC della rete e hanno un handshake.
@@ -332,28 +406,207 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
         return new VpnOverview(Enabled, Network, options.VpnEndpoint, options.VpnDns, devices, options.VpnLanEndpoint);
     }
 
-    /// <summary>Revoca un dispositivo qualunque (azione da amministratore). False se non esiste.</summary>
-    public async Task<bool> RevokeAsync(long deviceId, string by)
+    /// <summary>
+    /// Modifica dalla plancia: nome, indirizzo, IP fisso e (solo amministratori) account. Chi non è amministratore tocca solo i
+    /// PC del suo account. Dopo il salvataggio wg0.conf e il tunnel si riallineano; se WireGuard non risponde il database torna
+    /// com'era.
+    /// </summary>
+    public async Task<VpnEditResult> EditDeviceAsync(long deviceId, TokenInfo by, bool admin, string? name, string? address, bool fixedIp,
+        string? account)
     {
         if (!Enabled)
-            return false;
+            return new(VpnEditOutcome.Disabled);
+        name = name?.Trim();
+        account = account?.Trim();
         await _gate.WaitAsync();
         try
         {
-            if (store.GetDevice(deviceId) is not { } d)
-                return false;
-            store.DeleteDevice(d.Id);
-            try { await wg!.ApplyAsync(Desired()); }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+            if (store.GetDeviceWithOwner(deviceId) is not { } found)
+                return new(VpnEditOutcome.NotFound);
+            var (d, owner) = found;
+            if (!admin && d.AccountId != by.AccountId)
+                return new(VpnEditOutcome.Forbidden);
+            if (!ValidName(name))
+                return new(VpnEditOutcome.InvalidName);
+            if (NormalizeAddress(address) is not { } ip)
+                return new(VpnEditOutcome.InvalidAddress);
+
+            long target = d.AccountId;
+            string targetName = owner;
+            if (!string.IsNullOrEmpty(account))
             {
-                log.LogError(ex, "VPN: peer {Name} tolto dal database ma non dal tunnel", d.Name);
+                var to = Store.ValidUsername(account) ? store.FindAccount(account) : null;
+                if (!admin && to?.Id != d.AccountId)
+                    return new(VpnEditOutcome.AccountForbidden);
+                if (to is null)
+                    return new(VpnEditOutcome.AccountNotFound);
+                (target, targetName) = (to.Id, to.Username);
             }
-            log.LogInformation("VPN: dispositivo {Name} ({Address}) revocato da {Admin}", d.Name, d.Address, by);
-            return true;
+            // Il confronto non distingue maiuscole (colonna NOCASE): lo stesso PC può cambiarle, un altro PC no.
+            if (store.FindDevice(target, name!) is { } other && other.Id != d.Id)
+                return new(VpnEditOutcome.NameTaken, targetName);
+            if (ip != d.Address)
+            {
+                if (store.ListDevices().Any(x => x.Address == ip))
+                    return new(VpnEditOutcome.AddressTaken, Address: ip);
+                try
+                {
+                    if (wg!.ReservedAddresses().Contains(ip))
+                        return new(VpnEditOutcome.AddressReserved, Address: ip);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    log.LogError(ex, "VPN: wg0.conf non leggibile, modifica di {User}/{Name} non fatta", owner, d.Name);
+                    return new(VpnEditOutcome.WireGuardDown);
+                }
+            }
+            if (target == d.AccountId && name == d.Name && ip == d.Address && fixedIp == d.FixedIp)
+                return new(VpnEditOutcome.Saved);
+
+            if (!store.UpdateDevice(d.Id, target, name!, ip, fixedIp))
+                return new(VpnEditOutcome.NotFound);
+            // L'IP fisso non tocca wg0.conf; nome e account cambiano l'etichetta, l'indirizzo il peer.
+            if (target != d.AccountId || name != d.Name || ip != d.Address)
+            {
+                try { await wg!.ApplyAsync(Desired()); }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                {
+                    store.UpdateDevice(d.Id, d.AccountId, d.Name, d.Address, d.FixedIp);
+                    log.LogError(ex, "VPN: modifica di {User}/{Name} annullata, WireGuard non risponde", owner, d.Name);
+                    try { await wg!.ApplyAsync(Desired()); } catch (Exception) { /* verrà riallineato all'avvio */ }
+                    return new(VpnEditOutcome.WireGuardDown);
+                }
+            }
+            log.LogInformation("VPN: PC {User}/{Name} ({Address}) modificato da {By}: ora {NewUser}/{NewName} ({NewAddress}), IP fisso {Fixed}",
+                owner, d.Name, d.Address, by.Username, targetName, name, ip, fixedIp ? "sì" : "no");
+            return new(ip != d.Address ? VpnEditOutcome.SavedNewAddress : VpnEditOutcome.Saved);
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Elimina un PC dalla plancia (anche la vecchia «revoca»): l'amministratore ogni PC, gli altri solo i propri. Prima si
+    /// toglie da WireGuard, poi dal database: se WireGuard non risponde non cambia niente.
+    /// </summary>
+    public async Task<VpnEditResult> DeleteDeviceAsync(long deviceId, TokenInfo by, bool admin)
+    {
+        if (!Enabled)
+            return new(VpnEditOutcome.Disabled);
+        await _gate.WaitAsync();
+        try
+        {
+            if (store.GetDeviceWithOwner(deviceId) is not { } found)
+                return new(VpnEditOutcome.NotFound);
+            var (d, owner) = found;
+            if (!admin && d.AccountId != by.AccountId)
+                return new(VpnEditOutcome.Forbidden);
+            try { await wg!.ApplyAsync(Desired(new HashSet<long> { d.Id })); }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+            {
+                log.LogError(ex, "VPN: {User}/{Name} non eliminato, WireGuard non risponde", owner, d.Name);
+                try { await wg!.ApplyAsync(Desired()); } catch (Exception) { /* verrà riallineato all'avvio */ }
+                return new(VpnEditOutcome.WireGuardDown);
+            }
+            store.DeleteDevice(d.Id);
+            log.LogInformation("VPN: PC {User}/{Name} ({Address}) eliminato da {By}", owner, d.Name, d.Address, by.Username);
+            return new(VpnEditOutcome.Deleted);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Un giro di manutenzione: salva gli handshake in <c>last_seen_utc</c> (quelli più recenti), poi toglie i PC senza IP fisso
+    /// senza contatto da più di <see cref="ExpiryDays"/> giorni. Se gli handshake non si leggono non toglie niente: un guasto
+    /// di lettura non deve svuotare l'elenco. I peer messi a mano in wg0.conf non sono nel database e non si toccano.
+    /// </summary>
+    public async Task<VpnMaintenanceResult> MaintenanceAsync(CancellationToken ct = default)
+    {
+        if (!Enabled)
+            return new(false, 0, 0);
+        // Si legge fuori dal cancello (wg può metterci fino al tempo massimo); le decisioni si prendono dentro.
+        var handshakes = await wg!.TryReadHandshakesAsync(ct);
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (handshakes is null)
+            {
+                if (!_handshakesUnreadable)
+                    log.LogWarning("VPN: gli handshake di WireGuard non si leggono: finché non tornano nessun PC viene tolto per inattività");
+                _handshakesUnreadable = true;
+                return new(false, 0, 0);
+            }
+            if (_handshakesUnreadable)
+                log.LogInformation("VPN: gli handshake di WireGuard si leggono di nuovo");
+            _handshakesUnreadable = false;
+
+            var now = _time.GetUtcNow();
+            // un orologio sbagliato non deve rimandare la scadenza nel futuro
+            var saved = store.SaveHandshakes(handshakes.ToDictionary(h => h.Key, h => h.Value > now ? now : h.Value));
+            var days = ExpiryDays;
+            if (days == 0)
+                return new(true, saved, 0);
+            var expired = store.ListDevicesWithOwner()
+                .Where(x => !x.Device.FixedIp && now - (x.Device.LastSeenUtc ?? x.Device.CreatedUtc) > TimeSpan.FromDays(days))
+                .ToList();
+            if (expired.Count == 0)
+                return new(true, saved, 0);
+
+            // Prima WireGuard, poi il database: se WireGuard non risponde i PC restano e si riprova al giro dopo.
+            try { await wg.ApplyAsync(Desired(expired.Select(x => x.Device.Id).ToHashSet())); }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+            {
+                log.LogError(ex, "VPN: {Count} PC senza contatto non tolti, WireGuard non risponde: si riprova al prossimo giro", expired.Count);
+                try { await wg.ApplyAsync(Desired()); } catch (Exception) { /* verrà riallineato al prossimo giro o all'avvio */ }
+                return new(true, saved, 0);
+            }
+            foreach (var (d, owner) in expired)
+            {
+                store.DeleteDevice(d.Id);
+                log.LogInformation("VPN: tolto {User}/{Name} ({Address}): nessun contatto dal {Date}", owner, d.Name, d.Address,
+                    VpnWeb.Format(d.LastSeenUtc ?? d.CreatedUtc));
+            }
+            return new(true, saved, expired.Count);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Il lavoro in sottofondo: un giro <see cref="MaintenanceFirstDelay"/> dopo l'avvio, poi ogni <see cref="MaintenanceInterval"/>,
+    /// finché <paramref name="stop"/> non si spegne. Un giro andato male si scrive nel registro e non ferma i successivi.
+    /// </summary>
+    public async Task RunMaintenanceAsync(CancellationToken stop)
+    {
+        try
+        {
+            await Task.Delay(MaintenanceFirstDelay, _time, stop);
+            using var timer = new PeriodicTimer(MaintenanceInterval, _time);
+            do
+            {
+                try { await MaintenanceAsync(stop); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // qualunque guasto (database, WireGuard, un annullamento non nostro): si scrive e si riprova al giro dopo
+                    log.LogError(ex, "VPN: giro dei PC senza contatto non riuscito");
+                }
+            }
+            while (await timer.WaitForNextTickAsync(stop));
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            // il server si spegne
         }
     }
 
@@ -384,4 +637,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
 
     [GeneratedRegex(@"^[A-Za-z0-9+/]{43}=$")]
     private static partial Regex KeyRegex();
+
+    [GeneratedRegex(@"^10\.66\.0\.(\d{1,3})(?:/32)?$")]
+    private static partial Regex AddressRegex();
 }

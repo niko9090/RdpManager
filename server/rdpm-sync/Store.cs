@@ -16,8 +16,9 @@ public enum PutResult { Ok, Conflict }
 
 public enum PasswordChangeResult { Ok, Conflict, DocumentRequired }
 
+/// <param name="FixedIp">IP fisso, acceso dalla plancia: il PC non scade mai per inattività.</param>
 public sealed record VpnDevice(long Id, long AccountId, string Name, string PublicKey, string Address, DateTimeOffset CreatedUtc,
-    DateTimeOffset? LastSeenUtc = null);
+    DateTimeOffset? LastSeenUtc = null, bool FixedIp = false);
 
 public sealed record TransferInfo(string Id, long AccountId, string FromName, string ToName, string FileName, long Size,
     DateTimeOffset CreatedUtc);
@@ -72,6 +73,7 @@ public sealed class Store
               address TEXT NOT NULL UNIQUE,
               created_utc INTEGER NOT NULL,
               last_seen_utc INTEGER,
+              fixed_ip INTEGER NOT NULL DEFAULT 0,
               UNIQUE(account_id, name));
             CREATE TABLE IF NOT EXISTS transfers(
               id TEXT PRIMARY KEY,
@@ -79,9 +81,13 @@ public sealed class Store
               from_name TEXT NOT NULL, to_name TEXT NOT NULL COLLATE NOCASE,
               file_name TEXT NOT NULL, size INTEGER NOT NULL,
               created_utc INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS settings(
+              name TEXT PRIMARY KEY,
+              value TEXT NOT NULL);
             """);
-        // Database creati prima: aggiunge le colonne che mancano (ultimo contatto, generazione e segreto precedente).
+        // Database creati prima: aggiunge le colonne che mancano (ultimo contatto, IP fisso, generazione e segreto precedente).
         AddColumnIfMissing(c, "vpn_devices", "last_seen_utc", "INTEGER");
+        AddColumnIfMissing(c, "vpn_devices", "fixed_ip", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(c, "accounts", "must_change_password", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(c, "accounts", "generation", "INTEGER NOT NULL DEFAULT 1");
         AddColumnIfMissing(c, "accounts", "prev_hash", "BLOB");
@@ -438,9 +444,9 @@ public sealed class Store
 
     private static VpnDevice ReadDevice(SqliteDataReader r) =>
         new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(5)),
-            r.IsDBNull(6) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(6)));
+            r.IsDBNull(6) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(6)), r.GetInt64(7) != 0);
 
-    private const string DeviceColumns = "id, account_id, name, public_key, address, created_utc, last_seen_utc";
+    private const string DeviceColumns = "id, account_id, name, public_key, address, created_utc, last_seen_utc, fixed_ip";
 
     /// <summary>Registra un contatto del PC col server (nuova registrazione o richiesta ripetuta).</summary>
     public void TouchDevice(long deviceId)
@@ -459,14 +465,54 @@ public sealed class Store
         using var c = Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
-            SELECT d.id, d.account_id, d.name, d.public_key, d.address, d.created_utc, d.last_seen_utc, a.username
+            SELECT d.id, d.account_id, d.name, d.public_key, d.address, d.created_utc, d.last_seen_utc, d.fixed_ip, a.username
             FROM vpn_devices d JOIN accounts a ON a.id = d.account_id ORDER BY d.id
             """;
         using var r = cmd.ExecuteReader();
         var list = new List<(VpnDevice, string)>();
         while (r.Read())
-            list.Add((ReadDevice(r), r.GetString(7)));
+            list.Add((ReadDevice(r), r.GetString(8)));
         return list;
+    }
+
+    /// <summary>
+    /// Porta l'ultimo contatto dei PC all'ultimo handshake WireGuard, solo se è più recente di quello salvato (gli handshake si
+    /// perdono quando il tunnel riparte, il database no). Restituisce quanti PC sono cambiati.
+    /// </summary>
+    public int SaveHandshakes(IReadOnlyDictionary<string, DateTimeOffset> handshakes)
+    {
+        if (handshakes.Count == 0)
+            return 0;
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        using var cmd = c.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE vpn_devices SET last_seen_utc = $t WHERE public_key = $k AND (last_seen_utc IS NULL OR last_seen_utc < $t)";
+        var key = cmd.Parameters.Add("$k", SqliteType.Text);
+        var at = cmd.Parameters.Add("$t", SqliteType.Integer);
+        int changed = 0;
+        foreach (var (publicKey, when) in handshakes)
+        {
+            key.Value = publicKey;
+            at.Value = when.ToUnixTimeSeconds();
+            changed += cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return changed;
+    }
+
+    /// <summary>Un dispositivo con il nome dell'account proprietario; null se non esiste.</summary>
+    public (VpnDevice Device, string Owner)? GetDeviceWithOwner(long deviceId)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT d.id, d.account_id, d.name, d.public_key, d.address, d.created_utc, d.last_seen_utc, d.fixed_ip, a.username
+            FROM vpn_devices d JOIN accounts a ON a.id = d.account_id WHERE d.id = $i
+            """;
+        cmd.Parameters.AddWithValue("$i", deviceId);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? (ReadDevice(r), r.GetString(8)) : null;
     }
 
     public VpnDevice? GetDevice(long deviceId)
@@ -606,6 +652,86 @@ public sealed class Store
     }
 
     public bool DeleteDevice(long deviceId) => Run("DELETE FROM vpn_devices WHERE id = $x", deviceId) == 1;
+
+    /// <summary>
+    /// Modifica dalla plancia: account, nome, indirizzo e IP fisso in una transazione. Se il PC resta nello stesso account e
+    /// cambia nome, i file in attesa destinati a lui passano al nome nuovo (come nella rinomina); se cambia account restano
+    /// dove sono, nell'account di prima (non passano ad altri). Chi chiama controlla prima nome e indirizzo; false se il PC
+    /// non esiste o se nome o indirizzo sono già presi (vincoli del database).
+    /// </summary>
+    public bool UpdateDevice(long deviceId, long accountId, string name, string address, bool fixedIp)
+    {
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        long oldAccount;
+        string oldName;
+        using (var get = c.CreateCommand())
+        {
+            get.Transaction = tx;
+            get.CommandText = "SELECT account_id, name FROM vpn_devices WHERE id = $i";
+            get.Parameters.AddWithValue("$i", deviceId);
+            using var r = get.ExecuteReader();
+            if (!r.Read())
+                return false;
+            oldAccount = r.GetInt64(0);
+            oldName = r.GetString(1);
+        }
+        try
+        {
+            using (var dev = c.CreateCommand())
+            {
+                dev.Transaction = tx;
+                dev.CommandText = "UPDATE vpn_devices SET account_id = $a, name = $n, address = $ad, fixed_ip = $f WHERE id = $i";
+                dev.Parameters.AddWithValue("$a", accountId);
+                dev.Parameters.AddWithValue("$n", name);
+                dev.Parameters.AddWithValue("$ad", address);
+                dev.Parameters.AddWithValue("$f", fixedIp ? 1 : 0);
+                dev.Parameters.AddWithValue("$i", deviceId);
+                dev.ExecuteNonQuery();
+            }
+        }
+        catch (SqliteException e) when (e.SqliteErrorCode == 19)
+        {
+            return false;
+        }
+        if (accountId == oldAccount && name != oldName)
+        {
+            using var files = c.CreateCommand();
+            files.Transaction = tx;
+            files.CommandText = "UPDATE transfers SET to_name = $n WHERE account_id = $a AND to_name = $o";
+            files.Parameters.AddWithValue("$n", name);
+            files.Parameters.AddWithValue("$a", accountId);
+            files.Parameters.AddWithValue("$o", oldName);
+            files.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return true;
+    }
+
+    // ---------- impostazioni cambiate dalla plancia (valgono più delle variabili d'ambiente) ----------
+
+    public string? GetSetting(string name)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT value FROM settings WHERE name = $n";
+        cmd.Parameters.AddWithValue("$n", name);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    /// <summary>Salva un'impostazione; null la toglie (torna a valere la variabile d'ambiente).</summary>
+    public void SetSetting(string name, string? value)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = value is null
+            ? "DELETE FROM settings WHERE name = $n"
+            : "INSERT INTO settings(name, value) VALUES($n, $v) ON CONFLICT(name) DO UPDATE SET value = excluded.value";
+        cmd.Parameters.AddWithValue("$n", name);
+        if (value is not null)
+            cmd.Parameters.AddWithValue("$v", value);
+        cmd.ExecuteNonQuery();
+    }
 
     // ---------- VPN: file in transito fra i PC dello stesso account ----------
 

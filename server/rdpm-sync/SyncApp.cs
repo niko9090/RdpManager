@@ -13,7 +13,7 @@ public sealed record CredentialsRequest(string? Username, string? Password, stri
 /// <summary>Costruisce l'applicazione web (minimal API). Contratto: docs/sync-server-api.md.</summary>
 public static class SyncApp
 {
-    public const string Version = "1.3.1";
+    public const string Version = "1.4.0";
     private const int MinSecretLength = 16, MaxSecretLength = 256;
 
     public static WebApplication Build(SyncOptions options, TimeProvider? time = null, string? url = null,
@@ -55,11 +55,16 @@ public static class SyncApp
         }
         var vpn = new VpnEndpoints(options, store, wireGuard, serverKey, log, time);
         if (vpn.Enabled)
+        {
             app.Lifetime.ApplicationStarted.Register(() => _ = Task.Run(async () =>
             {
                 try { await vpn.ReconcileAsync(); }
                 catch (Exception ex) { log.LogError(ex, "VPN: allineamento iniziale di wg0.conf non riuscito"); }
             }));
+            // In sottofondo: 1 minuto dopo l'avvio e poi ogni 5 salva gli handshake e toglie i PC senza contatto da troppo.
+            // Si chiama subito (non con Task.Run): il primo timer nasce prima che l'avvio finisca. Si ferma con il server.
+            app.Lifetime.ApplicationStarted.Register(() => _ = vpn.RunMaintenanceAsync(app.Lifetime.ApplicationStopping));
+        }
 
         // relay: il server ha il collegamento della VPN via HTTPS (/v1/vpn/relay), per le prove e per vederlo a colpo d'occhio.
         app.MapGet("/health", () => Results.Json(new { status = "ok", version = Version, relay = true }));

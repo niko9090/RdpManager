@@ -151,24 +151,28 @@ public class VpnWebTests
     }
 
     [Fact]
-    public async Task Solo_l_amministratore_revoca_e_il_peer_sparisce()
+    public async Task La_revoca_la_fanno_il_proprietario_o_l_amministratore_e_il_peer_sparisce()
     {
         var wg = new FakeWireGuard();
         await using var s = Server(wg);
         await s.CreateAccountAsync("mario", Pass);
+        await s.CreateAccountAsync("luisa", Pass);
         await s.CreateAccountAsync("capo", Pass);
         await RegisterAsync(s, "mario", "PC", Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
         Assert.Single(wg.Peers);
         var b = Browser(s);
 
-        // utente comune: rifiutato
-        var userCookie = await LoginCookieAsync(s, b, "mario");
+        // un altro utente comune: rifiutato anche con il token anti-falsificazione giusto (dalla 1.4 il proprietario può)
+        var userCookie = await LoginCookieAsync(s, b, "luisa");
         var page = await (await Get(b, "/vpn", userCookie)).Content.ReadAsStringAsync();
-        var form = new Dictionary<string, string> { ["id"] = "1", ["csrf"] = "x" };
-        var denied = new HttpRequestMessage(HttpMethod.Post, "/vpn/revoca") { Content = new FormUrlEncodedContent(form) };
+        var denied = new HttpRequestMessage(HttpMethod.Post, "/vpn/revoca")
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["id"] = "1", ["csrf"] = CsrfOf(page) }),
+        };
         denied.Headers.Add("Cookie", userCookie);
         Assert.Equal(HttpStatusCode.Forbidden, (await b.SendAsync(denied)).StatusCode);
         Assert.Single(wg.Peers);
+        var form = new Dictionary<string, string> { ["id"] = "1", ["csrf"] = "x" };
 
         // amministratore: senza token anti-falsificazione no, con sì
         var adminCookie = await LoginCookieAsync(s, b, "capo");

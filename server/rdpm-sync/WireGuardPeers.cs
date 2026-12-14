@@ -28,6 +28,14 @@ public interface IWireGuardPeers
     /// <summary>Ultimo handshake per chiave pubblica (solo peer che ne hanno avuto uno). Vuoto se il server non può leggerlo.</summary>
     Task<IReadOnlyDictionary<string, DateTimeOffset>> HandshakesAsync(CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyDictionary<string, DateTimeOffset>>(new Dictionary<string, DateTimeOffset>());
+
+    /// <summary>
+    /// Come <see cref="HandshakesAsync"/>, ma null se la lettura non è riuscita (wg assente, errore o tempo scaduto): così
+    /// «illeggibile» non si confonde con «nessun handshake». Serve alla scadenza dei PC, che con gli handshake illeggibili
+    /// non toglie niente. Le implementazioni che non lo ridefiniscono (le copie finte delle prove) leggono sempre.
+    /// </summary>
+    async Task<IReadOnlyDictionary<string, DateTimeOffset>?> TryReadHandshakesAsync(CancellationToken ct = default) =>
+        await HandshakesAsync(ct);
 }
 
 /// <summary>Lettura e scrittura del blocco gestito dal server dentro wg0.conf (il resto del file non si tocca).</summary>
@@ -180,8 +188,15 @@ public sealed class WgCliPeers(string confPath, string iface = "wg0", string wgP
             await WgAsync(["set", iface, "peer", p.PublicKey, "allowed-ips", p.Address], ct);
     }
 
-    /// <summary>Legge <c>wg show &lt;if&gt; latest-handshakes</c>: righe «chiave pubblica TAB secondi unix» (0 = mai).</summary>
-    public async Task<IReadOnlyDictionary<string, DateTimeOffset>> HandshakesAsync(CancellationToken ct = default)
+    /// <summary>Gli handshake per la pagina e l'elenco: se wg non risponde, vuoto (si usa l'ultimo contatto salvato).</summary>
+    public async Task<IReadOnlyDictionary<string, DateTimeOffset>> HandshakesAsync(CancellationToken ct = default) =>
+        await TryReadHandshakesAsync(ct) ?? new Dictionary<string, DateTimeOffset>();
+
+    /// <summary>
+    /// Legge <c>wg show &lt;if&gt; latest-handshakes</c>: righe «chiave pubblica TAB secondi unix» (0 = mai).
+    /// Null se wg manca, esce con un errore o non risponde entro il tempo massimo.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, DateTimeOffset>?> TryReadHandshakesAsync(CancellationToken ct = default)
     {
         var result = new Dictionary<string, DateTimeOffset>();
         try
@@ -191,7 +206,7 @@ public sealed class WgCliPeers(string confPath, string iface = "wg0", string wgP
                 psi.ArgumentList.Add(a);
             using var p = Process.Start(psi);
             if (p is null)
-                return result;
+                return null;
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(_handshakeTimeout);
             string output;
@@ -205,12 +220,12 @@ public sealed class WgCliPeers(string confPath, string iface = "wg0", string wgP
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                // wg non risponde: si va avanti senza handshake (la pagina usa l'ultimo contatto registrato).
+                // wg non risponde: illeggibile (la pagina usa l'ultimo contatto salvato, la scadenza salta il giro).
                 try { p.Kill(entireProcessTree: true); } catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-                return result;
+                return null;
             }
             if (p.ExitCode != 0)
-                return result;
+                return null;
             foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
                 var parts = line.Trim().Split('\t', ' ');
@@ -220,7 +235,8 @@ public sealed class WgCliPeers(string confPath, string iface = "wg0", string wgP
         }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            // wg non disponibile: la pagina userà l'ultimo contatto registrato.
+            // wg non disponibile: illeggibile.
+            return null;
         }
         return result;
     }

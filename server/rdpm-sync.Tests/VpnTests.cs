@@ -17,11 +17,24 @@ public sealed class FakeWireGuard : IWireGuardPeers
     public string[] Reserved { get; set; } = [];
     public Dictionary<string, DateTimeOffset> Handshakes { get; } = [];
     public List<WgManualPeer> Manual { get; } = [];
+    /// <summary>Simula «wg show … latest-handshakes» che non risponde (wg assente, errore o tempo scaduto).</summary>
+    public bool HandshakesUnreadable { get; set; }
+    private int _handshakeReads;
+    /// <summary>Quante volte il server ha provato a leggere gli handshake per la scadenza dei PC.</summary>
+    public int HandshakeReads => Volatile.Read(ref _handshakeReads);
 
     public IReadOnlyList<WgManualPeer> ManualPeers() => Manual;
 
     public Task<IReadOnlyDictionary<string, DateTimeOffset>> HandshakesAsync(CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyDictionary<string, DateTimeOffset>>(Handshakes);
+        Task.FromResult<IReadOnlyDictionary<string, DateTimeOffset>>(
+            HandshakesUnreadable ? new Dictionary<string, DateTimeOffset>() : new Dictionary<string, DateTimeOffset>(Handshakes));
+
+    public Task<IReadOnlyDictionary<string, DateTimeOffset>?> TryReadHandshakesAsync(CancellationToken ct = default)
+    {
+        Interlocked.Increment(ref _handshakeReads);
+        return Task.FromResult<IReadOnlyDictionary<string, DateTimeOffset>?>(
+            HandshakesUnreadable ? null : new Dictionary<string, DateTimeOffset>(Handshakes));
+    }
 
     public IReadOnlyCollection<string> ReservedAddresses() =>
         Denied ? throw new UnauthorizedAccessException("permesso negato") : Reserved;

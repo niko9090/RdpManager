@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 
@@ -6,12 +7,16 @@ namespace RdpmSync;
 /// <summary>
 /// Plancia web della VPN (HTML servito dal server). Si entra solo con un account esistente: il modulo di accesso deriva
 /// il segreto dalla password come farebbe l'app e usa gli stessi limiti di tentativi del login API; l'accesso vale come
-/// cookie HttpOnly. Senza accesso ogni pagina rimanda a /vpn/accesso. La revoca è riservata agli utenti in RDPM_SYNC_WEB_ADMINS.
+/// cookie HttpOnly. Senza accesso ogni pagina rimanda a /vpn/accesso. Ogni utente modifica ed elimina i PC del proprio
+/// account; gli utenti in RDPM_SYNC_WEB_ADMINS ogni PC, e in più cambiano l'account dei PC, i giorni della scadenza e
+/// reimpostano le password.
 /// </summary>
 public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, TimeProvider time, ILogger log,
     Func<HttpContext, string> clientIp)
 {
     private const string Cookie = "rdpm_web";
+    private const string Back = "<p><a href=\"/vpn\">Indietro</a></p>";
+    private const string InvalidRequest = "<p class=err>Richiesta non valida: ricarica la pagina e riprova.</p>" + Back;
     private static readonly TimeSpan ConnectedWindow = VpnEndpoints.ConnectedWindow;
 
     private readonly HashSet<string> _admins = options.WebAdmins
@@ -82,18 +87,70 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
             return Page(ctx, "VPN", await Dashboard(info, token, ctx.Request.Query["esito"].ToString()));
         });
 
-        app.MapPost("/vpn/revoca", async (HttpContext ctx) =>
+        // Eliminazione di un PC: il proprietario o un amministratore. «/vpn/revoca» è la rotta di prima e fa la stessa cosa.
+        foreach (var path in new[] { "/vpn/pc/elimina", "/vpn/revoca" })
+            app.MapPost(path, async (HttpContext ctx) =>
+            {
+                var (info, token) = Session(ctx);
+                if (info is null)
+                    return Results.Redirect("/vpn/accesso");
+                if (!await FormOk(ctx, token))
+                    return Page(ctx, "VPN", InvalidRequest, 400);
+                var form = await ctx.Request.ReadFormAsync();
+                var result = TryId(form["id"], out var id)
+                    ? await vpn.DeleteDeviceAsync(id, info, IsAdmin(info))
+                    : new VpnEditResult(VpnEditOutcome.NotFound);
+                return result.Outcome == VpnEditOutcome.Deleted
+                    ? Results.Redirect("/vpn?esito=eliminato")
+                    : await ProblemAsync(ctx, info, token, result);
+            });
+
+        // Modifica di un PC: nome, indirizzo, IP fisso; l'account solo gli amministratori.
+        app.MapPost("/vpn/pc/modifica", async (HttpContext ctx) =>
+        {
+            var (info, token) = Session(ctx);
+            if (info is null)
+                return Results.Redirect("/vpn/accesso");
+            if (!await FormOk(ctx, token))
+                return Page(ctx, "VPN", InvalidRequest, 400);
+            var form = await ctx.Request.ReadFormAsync();
+            var result = TryId(form["id"], out var id)
+                ? await vpn.EditDeviceAsync(id, info, IsAdmin(info), form["nome"].ToString(), form["indirizzo"].ToString(),
+                    form["ipfisso"].ToString().Length > 0, form["account"].ToString())
+                : new VpnEditResult(VpnEditOutcome.NotFound);
+            return result.Outcome switch
+            {
+                VpnEditOutcome.Saved => Results.Redirect("/vpn?esito=modificato"),
+                VpnEditOutcome.SavedNewAddress => Results.Redirect("/vpn?esito=indirizzo"),
+                _ => await ProblemAsync(ctx, info, token, result),
+            };
+        });
+
+        // Giorni senza contatto dopo cui un PC si toglie (solo amministratori): valgono più di RDPM_SYNC_VPN_EXPIRY_DAYS.
+        app.MapPost("/vpn/impostazioni", async (HttpContext ctx) =>
         {
             var (info, token) = Session(ctx);
             if (info is null)
                 return Results.Redirect("/vpn/accesso");
             if (!IsAdmin(info))
-                return Page(ctx, "VPN", "<p class=err>Solo gli amministratori possono revocare un dispositivo.</p><p><a href=\"/vpn\">Indietro</a></p>", 403);
+                return Page(ctx, "VPN", "<p class=err>Solo gli amministratori possono cambiare le impostazioni.</p>" + Back, 403);
             if (!await FormOk(ctx, token))
-                return Page(ctx, "VPN", "<p class=err>Richiesta non valida: ricarica la pagina e riprova.</p><p><a href=\"/vpn\">Indietro</a></p>", 400);
-            var form = await ctx.Request.ReadFormAsync();
-            bool done = long.TryParse(form["id"], out var id) && await vpn.RevokeAsync(id, info.Username);
-            return Results.Redirect(done ? "/vpn?esito=revocato" : "/vpn?esito=nontrovato");
+                return Page(ctx, "VPN", InvalidRequest, 400);
+            var text = (await ctx.Request.ReadFormAsync())["giorni"].ToString().Trim();
+            int? days = null;
+            if (text.Length > 0)
+            {
+                if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var d) || d > VpnEndpoints.MaxExpiryDays)
+                    return Page(ctx, "VPN", await Dashboard(info, token, "",
+                        $"Giorni non validi: scrivi un numero da 0 a {VpnEndpoints.MaxExpiryDays} (0 = mai), oppure lascia vuoto per il valore del server."), 400);
+                days = d;
+            }
+            vpn.SetExpiryDays(days);
+            if (days is { } set)
+                log.LogInformation("VPN: scadenza dei PC impostata a {Days} giorni da {Admin}", set, info.Username);
+            else
+                log.LogInformation("VPN: scadenza dei PC tornata al valore del server ({Days} giorni) da {Admin}", options.VpnExpiryDays, info.Username);
+            return Results.Redirect("/vpn?esito=impostazioni");
         });
 
         app.MapPost("/vpn/account/reimposta", async (HttpContext ctx) =>
@@ -101,27 +158,29 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
             var (info, token) = Session(ctx);
             if (info is null)
                 return Results.Redirect("/vpn/accesso");
-            const string back = "<p><a href=\"/vpn\">Indietro</a></p>";
             if (!IsAdmin(info))
-                return Page(ctx, "VPN", "<p class=err>Solo gli amministratori possono reimpostare una password.</p>" + back, 403);
+                return Page(ctx, "VPN", "<p class=err>Solo gli amministratori possono reimpostare una password.</p>" + Back, 403);
             if (!await FormOk(ctx, token))
-                return Page(ctx, "VPN", "<p class=err>Richiesta non valida: ricarica la pagina e riprova.</p>" + back, 400);
+                return Page(ctx, "VPN", InvalidRequest, 400);
             var user = (await ctx.Request.ReadFormAsync())["utente"].ToString().Trim();
             if (ClientKeys.NormalizeUser(user) == ClientKeys.NormalizeUser(info.Username))
-                return Page(ctx, "VPN", "<p class=err>Non puoi reimpostare la password del tuo account da qui: usa «Cambia password» in RdpManager o in marshmelloVPN.</p>" + back, 400);
+                return Page(ctx, "VPN", "<p class=err>Non puoi reimpostare la password del tuo account da qui: usa «Cambia password» in RdpManager o in marshmelloVPN.</p>" + Back, 400);
             var account = Store.ValidUsername(user) ? store.FindAccount(user) : null;
             if (account is null)
-                return Page(ctx, "VPN", "<p class=err>Account non trovato.</p>" + back, 404);
+                return Page(ctx, "VPN", "<p class=err>Account non trovato.</p>" + Back, 404);
 
             var temp = TemporaryPassword.New();
             var secret = ClientKeys.AuthSecret(account.Username, temp, options.WebKdfIterations);
             if (!store.ResetPassword(account.Id, secret, options.ServerHashIterations, out _))
-                return Page(ctx, "VPN", "<p class=err>Account non trovato.</p>" + back, 404);
+                return Page(ctx, "VPN", "<p class=err>Account non trovato.</p>" + Back, 404);
             log.LogInformation("Password reimpostata: utente {User} da {Admin} ({Ip})", account.Username, info.Username, clientIp(ctx));
             return Page(ctx, "VPN", "<p>Password provvisoria di <b>" + H(account.Username) + "</b>:</p><p class=temp>" + H(temp) + "</p>" +
-                "<p>Comunicala a voce: al primo accesso il programma chiede di sceglierne una nuova. Non la vedrai più.</p>" + back);
+                "<p>Comunicala a voce: al primo accesso il programma chiede di sceglierne una nuova. Non la vedrai più.</p>" + Back);
         });
     }
+
+    private static bool TryId(string? text, out long id) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out id);
 
     private static async Task<bool> FormOk(HttpContext ctx, string token)
     {
@@ -131,7 +190,30 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
         return form["csrf"].ToString() == Csrf(token);
     }
 
-    private async Task<string> Dashboard(TokenInfo info, string token, string esito)
+    /// <summary>Un errore di modifica o eliminazione: si torna alla plancia con il messaggio in cima.</summary>
+    private async Task<IResult> ProblemAsync(HttpContext ctx, TokenInfo info, string token, VpnEditResult r)
+    {
+        var (status, message) = r.Outcome switch
+        {
+            VpnEditOutcome.NotFound => (404, "PC non trovato."),
+            VpnEditOutcome.Forbidden => (403, "Puoi modificare o eliminare solo i PC del tuo account."),
+            VpnEditOutcome.InvalidName => (400, "Nome non valido: da 1 a 64 caratteri fra lettere, cifre, spazio e . _ -"),
+            VpnEditOutcome.NameTaken => (409, ClientKeys.NormalizeUser(r.Account) == ClientKeys.NormalizeUser(info.Username)
+                ? "C'è già un PC con questo nome nel tuo account."
+                : $"C'è già un PC con questo nome nell'account {r.Account}."),
+            VpnEditOutcome.InvalidAddress => (400, "Indirizzo non valido: scrivi 10.66.0.N con N da 2 a 254."),
+            VpnEditOutcome.AddressTaken => (409, $"L'indirizzo {r.Address} è già usato da un altro PC."),
+            VpnEditOutcome.AddressReserved => (409, $"L'indirizzo {r.Address} è già usato da un peer messo a mano in wg0.conf."),
+            VpnEditOutcome.AccountNotFound => (404, "Account non trovato."),
+            VpnEditOutcome.AccountForbidden => (403, "Solo gli amministratori possono cambiare l'account di un PC."),
+            VpnEditOutcome.WireGuardDown => (503, "WireGuard non risponde: non è cambiato niente. Riprova fra poco."),
+            VpnEditOutcome.Disabled => (503, "La marshmelloVPN automatica non è attiva su questo server."),
+            _ => (500, "Errore inatteso."),
+        };
+        return Page(ctx, "VPN", await Dashboard(info, token, "", message), status);
+    }
+
+    private async Task<string> Dashboard(TokenInfo info, string token, string esito, string? error = null)
     {
         var admin = IsAdmin(info);
         var sb = new StringBuilder();
@@ -139,10 +221,20 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
         sb.Append("<div class=top><span>Utente: <b>").Append(H(info.Username)).Append("</b></span>")
           .Append("<form method=post action=\"/vpn/esci\"><input type=hidden name=csrf value=\"").Append(csrf)
           .Append("\"><button class=lnk>Esci</button></form></div>");
-        if (esito == "revocato")
-            sb.Append("<p class=ok>Dispositivo revocato.</p>");
-        else if (esito == "nontrovato")
-            sb.Append("<p class=err>Dispositivo non trovato.</p>");
+        if (error is not null)
+            sb.Append("<p class=err>").Append(H(error)).Append("</p>");
+        else
+            sb.Append(esito switch
+            {
+                "eliminato" or "revocato" =>
+                    "<p class=ok>PC eliminato. Se il PC è ancora acceso e collegato all'account, si registrerà di nuovo da solo.</p>",
+                "nontrovato" => "<p class=err>PC non trovato.</p>",
+                "modificato" => "<p class=ok>Modifiche salvate.</p>",
+                "indirizzo" => "<p class=ok>Modifiche salvate. Il PC prende l'indirizzo nuovo alla prossima riconferma (entro 15 minuti) " +
+                               "o al riavvio della VPN.</p>",
+                "impostazioni" => "<p class=ok>Impostazione salvata.</p>",
+                _ => "",
+            });
 
         var ov = await vpn.OverviewAsync();
         sb.Append("<h2>Server marshmelloVPN</h2><dl>")
@@ -152,55 +244,101 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
             sb.Append("<dt>DNS</dt><dd>").Append(H(ov.Dns)).Append("</dd>");
         sb.Append("<dt>Registrazione automatica</dt><dd>").Append(ov.Enabled ? "attiva" : "non attiva").Append("</dd></dl>");
 
-        sb.Append("<h2>Dispositivi (").Append(ov.Devices.Count).Append(")</h2>");
+        var days = vpn.ExpiryDays;
+        sb.Append("<h2>Dispositivi (").Append(ov.Devices.Count).Append(")</h2>")
+          .Append("<p class=muted>").Append(days == 0
+              ? "Nessun PC viene tolto dalla rete per inattività."
+              : $"I PC senza contatto da {days} giorni si tolgono dalla rete da soli, tranne quelli con IP fisso.").Append("</p>");
         if (ov.Devices.Count == 0)
             sb.Append("<p>Nessun dispositivo registrato.</p>");
+        var accounts = admin ? store.ListAccounts() : [];
         var now = time.GetUtcNow();
         foreach (var d in ov.Devices)
         {
             bool connected = d.LastContact is { } lc && now - lc <= ConnectedWindow;
+            bool managed = d.Id != 0; // i peer messi a mano in wg0.conf non hanno una riga nel database
             sb.Append("<div class=card><div class=row><b>").Append(H(d.Name)).Append("</b><span class=\"")
               .Append(connected ? "on" : "off").Append("\">").Append(connected ? "Connesso" : "Non connesso").Append("</span></div>")
-              .Append("<div>IP marshmelloVPN:").Append(H(d.Address)).Append("</div>");
+              .Append("<div>IP marshmelloVPN: ").Append(H(d.Address));
+            if (d.FixedIp)
+                sb.Append(" <span class=tag>IP fisso</span>");
+            sb.Append("</div>");
             if (admin)
-                sb.Append("<div>Account: ").Append(d.Id == 0 ? "(peer messo a mano nel server)" : H(d.Owner)).Append("</div>");
+                sb.Append("<div>Account: ").Append(managed ? H(d.Owner) : "(peer messo a mano nel server)").Append("</div>");
             sb.Append("<div>Ultimo contatto: ").Append(d.LastContact is { } l ? H(Format(l)) + (d.FromHandshake ? " (handshake)" : " (registrazione)") : "mai")
               .Append("</div>");
-            if (admin && d.Id != 0) // i peer messi a mano non hanno una registrazione da revocare
-                sb.Append("<form method=post action=\"/vpn/revoca\" onsubmit=\"return confirm('Revocare questo dispositivo?')\">")
-                  .Append("<input type=hidden name=csrf value=\"").Append(csrf).Append("\"><input type=hidden name=id value=\"").Append(d.Id)
-                  .Append("\"><button class=del>Revoca</button></form>");
+            if (!managed)
+                sb.Append("<div class=muted>Peer messo a mano in wg0.conf: si modifica solo lì.</div>");
+            else if (d.ExpiresUtc is { } expires)
+                sb.Append("<div class=muted>Si toglie dalla rete il ").Append(H(Format(expires))).Append(" se non si collega prima.</div>");
+            if (managed && (admin || d.AccountId == info.AccountId))
+                AppendEditForms(sb, d, csrf, accounts);
             sb.Append("</div>");
         }
+
         if (!admin)
-            sb.Append("<p class=muted>La revoca dei dispositivi è riservata agli amministratori.</p>");
-        else
         {
-            var accounts = store.ListAccounts();
-            sb.Append("<h2>Account (").Append(accounts.Count).Append(")</h2><table><tr><th>Utente<th>Creato<th>Documento<th></tr>");
-            foreach (var a in accounts)
-            {
-                sb.Append("<tr><td>").Append(H(a.Username)).Append("<td>").Append(H(Format(a.Created))).Append("<td>")
-                  .Append(a.HasDocument ? "sì" : "no").Append("<td>");
-                if (ClientKeys.NormalizeUser(a.Username) != ClientKeys.NormalizeUser(info.Username))
-                    sb.Append("<form method=post action=\"/vpn/account/reimposta\" onsubmit=\"return confirm('Reimpostare la password di ")
-                      .Append(H(a.Username)).Append("?')\"><input type=hidden name=csrf value=\"").Append(csrf)
-                      .Append("\"><input type=hidden name=utente value=\"").Append(H(a.Username)).Append("\"><button class=del>Reimposta password</button></form>");
-                sb.Append("</tr>");
-            }
-            sb.Append("</table>");
+            sb.Append("<p class=muted>Puoi modificare ed eliminare i PC del tuo account.</p>");
+            return sb.ToString();
         }
+
+        var fromWeb = vpn.ExpiryDaysFromWeb;
+        sb.Append("<h2>Impostazioni</h2><form method=post action=\"/vpn/impostazioni\"><input type=hidden name=csrf value=\"").Append(csrf)
+          .Append("\"><label>Togli i PC senza contatto da N giorni (0 = mai)<input name=giorni type=number min=0 max=")
+          .Append(VpnEndpoints.MaxExpiryDays).Append(" value=\"").Append(days).Append("\"></label><p class=muted>")
+          .Append(fromWeb is null
+              ? $"Ora vale il valore del server (RDPM_SYNC_VPN_EXPIRY_DAYS): {options.VpnExpiryDays}. Un numero salvato qui vale di più."
+              : $"Impostato dalla plancia. Lascia vuoto e salva per tornare al valore del server ({options.VpnExpiryDays}).")
+          .Append("</p><button>Salva</button></form>");
+
+        sb.Append("<h2>Account (").Append(accounts.Count).Append(")</h2><table><tr><th>Utente<th>Creato<th>Documento<th></tr>");
+        foreach (var a in accounts)
+        {
+            sb.Append("<tr><td>").Append(H(a.Username)).Append("<td>").Append(H(Format(a.Created))).Append("<td>")
+              .Append(a.HasDocument ? "sì" : "no").Append("<td>");
+            if (ClientKeys.NormalizeUser(a.Username) != ClientKeys.NormalizeUser(info.Username))
+                sb.Append("<form method=post action=\"/vpn/account/reimposta\" onsubmit=\"return confirm('Reimpostare la password di ")
+                  .Append(H(a.Username)).Append("?')\"><input type=hidden name=csrf value=\"").Append(csrf)
+                  .Append("\"><input type=hidden name=utente value=\"").Append(H(a.Username)).Append("\"><button class=del>Reimposta password</button></form>");
+            sb.Append("</tr>");
+        }
+        sb.Append("</table>");
         return sb.ToString();
     }
 
-    private static string Format(DateTimeOffset t)
+    /// <summary>«Modifica» (chiusa in un &lt;details&gt;) ed «Elimina» per un PC che chi guarda può toccare.</summary>
+    private static void AppendEditForms(StringBuilder sb, VpnDeviceView d, string csrf,
+        IReadOnlyList<(string Username, DateTimeOffset Created, bool Disabled, bool HasDocument)> accounts)
+    {
+        sb.Append("<details><summary>Modifica</summary><form method=post action=\"/vpn/pc/modifica\" class=edit>")
+          .Append("<input type=hidden name=csrf value=\"").Append(csrf).Append("\"><input type=hidden name=id value=\"").Append(d.Id).Append("\">")
+          .Append("<label>Nome<input name=nome value=\"").Append(H(d.Name)).Append("\" maxlength=64 required></label>")
+          .Append("<label>Indirizzo (10.66.0.N, N da 2 a 254)<input name=indirizzo value=\"").Append(H(d.Address)).Append("\" required></label>")
+          .Append("<label class=check><input type=checkbox name=ipfisso value=1").Append(d.FixedIp ? " checked" : "")
+          .Append(">IP fisso: non togliere mai questo PC</label>");
+        if (accounts.Count > 0) // solo per gli amministratori
+        {
+            sb.Append("<label>Account proprietario<select name=account>");
+            foreach (var a in accounts)
+                sb.Append(a.Username == d.Owner ? "<option selected>" : "<option>").Append(H(a.Username)).Append("</option>");
+            sb.Append("</select></label>");
+        }
+        sb.Append("<button>Salva</button></form></details>")
+          .Append("<form method=post action=\"/vpn/pc/elimina\" onsubmit=\"return confirm('Eliminare questo PC? ")
+          .Append("Se il PC è ancora acceso e collegato all\\'account, si registrerà di nuovo da solo.')\">")
+          .Append("<input type=hidden name=csrf value=\"").Append(csrf).Append("\"><input type=hidden name=id value=\"").Append(d.Id)
+          .Append("\"><button class=del>Elimina</button></form>");
+    }
+
+    /// <summary>Data e ora come in Italia (UTC se il server non conosce il fuso orario).</summary>
+    internal static string Format(DateTimeOffset t)
     {
         TimeZoneInfo? tz = null;
         try { tz = TimeZoneInfo.FindSystemTimeZoneById("Europe/Rome"); }
         catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException) { }
         return tz is null
-            ? t.UtcDateTime.ToString("dd/MM/yyyy HH:mm") + " UTC"
-            : TimeZoneInfo.ConvertTime(t, tz).ToString("dd/MM/yyyy HH:mm");
+            ? t.UtcDateTime.ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture) + " UTC"
+            : TimeZoneInfo.ConvertTime(t, tz).ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture);
     }
 
     private static string LoginForm(string? error) =>
@@ -227,7 +365,10 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
         "body{font-family:system-ui,sans-serif;margin:0;background:#f4f5f7;color:#1c1e21}main{max-width:640px;margin:0 auto;padding:16px}" +
         "h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:1.5rem}.card,form label,dl{background:#fff;border-radius:8px;padding:12px;margin:8px 0;display:block;box-shadow:0 1px 2px #0002}" +
         ".row{display:flex;justify-content:space-between;gap:8px}.on{color:#0a7d33;font-weight:600}.off{color:#a33}dt{color:#667;font-size:.85rem}dd{margin:0 0 8px}" +
-        "input{display:block;width:100%;box-sizing:border-box;padding:10px;margin-top:4px;font-size:1rem}button{padding:10px 16px;font-size:1rem;border:0;border-radius:6px;background:#1a73e8;color:#fff}" +
+        "input,select{display:block;width:100%;box-sizing:border-box;padding:10px;margin-top:4px;font-size:1rem}button{padding:10px 16px;font-size:1rem;border:0;border-radius:6px;background:#1a73e8;color:#fff}" +
         ".del{background:#c62828;margin-top:8px}.lnk{background:none;color:#1a73e8;padding:0}.top{display:flex;justify-content:space-between;align-items:center}" +
-        "table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px;text-align:left}.temp{font-size:1.8rem;font-family:monospace;letter-spacing:.05em;background:#fff;padding:12px;border-radius:8px}.err{color:#a00}.ok{color:#0a7d33}.muted{color:#667;font-size:.9rem}";
+        "table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px;text-align:left}.temp{font-size:1.8rem;font-family:monospace;letter-spacing:.05em;background:#fff;padding:12px;border-radius:8px}.err{color:#a00}.ok{color:#0a7d33}.muted{color:#667;font-size:.9rem}" +
+        ".tag{background:#e8f0fe;color:#1a56b8;border-radius:4px;padding:1px 6px;font-size:.85rem;margin-left:4px}" +
+        "details{margin-top:8px}summary{cursor:pointer;color:#1a73e8}.edit label{box-shadow:none;padding:6px 0;margin:4px 0}" +
+        ".check{display:flex;align-items:center;gap:8px}.check input{width:auto;margin:0}";
 }
