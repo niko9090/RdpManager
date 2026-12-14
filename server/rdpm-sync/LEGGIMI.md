@@ -195,7 +195,7 @@ In RdpManager l'indirizzo del server va scritto (nessun valore predefinito); con
 | `RDPM_VPN_INTERFACE`, `RDPM_VPN_WG` | `wg0`, `wg` | interfaccia e comando `wg` |
 | `RDPM_VPN_MAX_DEVICES` | `20` | PC per account |
 | `RDPM_SYNC_VPN_EXPIRY_DAYS` | `30` | giorni senza contatto dopo cui un PC senza IP fisso si toglie dalla VPN (da 0 a 3650; 0 = mai). Il valore salvato dalla plancia vale di più. `docker-compose.yml` lo passa al contenitore |
-| `RDPM_SYNC_WEB_ADMINS` | vuoto | utenti (separati da virgola) che nella plancia web `/vpn` sono amministratori: modificano ed eliminano ogni PC, ne cambiano l'account, impostano i giorni della scadenza e reimpostano le password |
+| `RDPM_SYNC_WEB_ADMINS` | vuoto | utenti (separati da virgola) che nella plancia web `/vpn` sono amministratori: modificano ed eliminano ogni PC, ne cambiano l'account, impostano i giorni della scadenza e reimpostano le password. `docker-compose.yml` la passa al contenitore: scrivila nel `.env` (es. `RDPM_SYNC_WEB_ADMINS=utente@example.com`); vuota = nella plancia nessuno è amministratore. Metti solo account che esistono già: con la registrazione aperta un nome libero potrebbe prenderlo chiunque |
 | `RDPM_SYNC_FILE_DAYS` | `7` | giorni dopo cui un file non ritirato, o un caricamento a pezzi non toccato, viene cancellato |
 | `RDPM_SYNC_MAX_PENDING_FILES` | `50` | file in attesa al massimo per account, compresi i caricamenti non finiti |
 | `RDPM_SYNC_FILES_DIR` | `transfers` accanto al database | cartella dei file in transito |
