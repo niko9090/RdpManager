@@ -9,7 +9,8 @@ namespace RdpmSync;
 /// il segreto dalla password come farebbe l'app e usa gli stessi limiti di tentativi del login API; l'accesso vale come
 /// cookie HttpOnly. Senza accesso ogni pagina rimanda a /vpn/accesso. Ogni utente modifica ed elimina i PC del proprio
 /// account; gli utenti in RDPM_SYNC_WEB_ADMINS ogni PC, e in più cambiano l'account dei PC, i giorni della scadenza e
-/// reimpostano le password.
+/// reimpostano le password. Dalla 1.5 le app aprono la stessa sessione senza password: POST /v1/web/link dà un codice
+/// monouso (vedi <see cref="WebLinks"/>) e GET /vpn/entra lo scambia con il cookie.
 /// </summary>
 public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, TimeProvider time, ILogger log,
     Func<HttpContext, string> clientIp)
@@ -33,8 +34,76 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
 
     private static string Csrf(string token) => Store.HashToken("csrf|" + token);
 
-    public void Map(WebApplication app, Func<HttpContext, string, string, (Account? Account, IResult? Error)> checkCredentials)
+    private const string LinkExpired = "Il collegamento è scaduto: accedi con utente e password, oppure riaprilo dall'app";
+
+    /// <summary>Codici per aprire la plancia dall'app: solo in memoria, quindi un riavvio li annulla tutti.</summary>
+    private readonly WebLinks _links = new(time);
+
+    /// <summary>La sessione web, uguale per l'accesso con la password e per il collegamento dall'app.</summary>
+    private void StartSession(HttpContext ctx, long accountId)
     {
+        var (token, expires) = store.IssueToken(accountId, options.WebSessionLifetime, "web");
+        ctx.Response.Cookies.Append(Cookie, token, new CookieOptions
+        {
+            HttpOnly = true,
+            SameSite = SameSiteMode.Strict,
+            Secure = ctx.Request.IsHttps || ctx.Request.Headers["X-Forwarded-Proto"].ToString() == "https",
+            Expires = expires,
+            Path = "/",
+        });
+    }
+
+    /// <summary>Il nome del PC che chiede il collegamento, solo per il registro: corto e senza caratteri di controllo.</summary>
+    private static string DeviceOf(HttpContext ctx)
+    {
+        var name = ctx.Request.Headers[VpnEndpoints.DeviceHeader].ToString().Trim();
+        name = new string(name.Take(64).Select(ch => char.IsControl(ch) ? '?' : ch).ToArray());
+        return name.Length > 0 ? name : "(senza nome)";
+    }
+
+    /// <param name="failuresByIp">Il limitatore dei tentativi di accesso per IP: ci contano anche i codici sbagliati.</param>
+    public void Map(WebApplication app, Func<HttpContext, string, string, (Account? Account, IResult? Error)> checkCredentials,
+        Func<HttpContext, TokenInfo?> authenticate, Func<HttpContext, IResult> unauthorized, FailureLimiter failuresByIp)
+    {
+        // Dall'app: un codice monouso per aprire la plancia con l'accesso già fatto. Il percorso è relativo perché
+        // dietro Caddy il server non sa il proprio nome pubblico: l'app ci mette davanti l'indirizzo che usa già.
+        app.MapPost("/v1/web/link", (HttpContext ctx) =>
+        {
+            if (authenticate(ctx) is not { } t)
+                return unauthorized(ctx);
+            var code = _links.Create(t.AccountId, t.Username, DeviceOf(ctx));
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Json(new { path = "/vpn/entra?c=" + code, expiresInSeconds = (int)WebLinks.Lifetime.TotalSeconds });
+        });
+
+        // Il browser apre il collegamento. Niente 302 verso /vpn: il cookie è SameSite=Strict e la pagina arriva da fuori
+        // (dall'app); una paginetta che va a /vpn da sola fa partire la navigazione dallo stesso sito, e il cookie viaggia.
+        app.MapGet("/vpn/entra", (HttpContext ctx) =>
+        {
+            ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+            var ip = clientIp(ctx);
+            if (failuresByIp.Blocked(ip) is not null)
+            {
+                log.LogWarning("Plancia web dall'app bloccata per troppi tentativi da {Ip}", ip);
+                return Page(ctx, "Accesso", LoginForm("Troppi tentativi sbagliati: riprova più tardi."), 429);
+            }
+            var owner = _links.Use(ctx.Request.Query["c"].ToString());
+            // L'account dev'essere ancora quello: eliminato (o rifatto con lo stesso nome) il codice non vale più.
+            var account = owner is null ? null : store.FindAccount(owner.Username);
+            if (owner is null || account is null || account.Id != owner.AccountId || account.Disabled)
+            {
+                failuresByIp.Fail(ip);
+                log.LogWarning("Collegamento alla plancia web sbagliato, scaduto o già usato da {Ip}", ip);
+                return Page(ctx, "Accesso", LoginForm(LinkExpired), 400);
+            }
+
+            StartSession(ctx, account.Id);
+            log.LogInformation("Plancia web aperta dall'app: utente {User}, dispositivo {Device}, da {Ip}",
+                account.Username, owner.Device, ip);
+            return Page(ctx, "Accesso", "<p>Apro la plancia…</p><p><a href=\"/vpn\">Apri la plancia</a></p>",
+                head: "<meta http-equiv=\"refresh\" content=\"0;url=/vpn\">");
+        });
+
         app.MapGet("/vpn/accesso", (HttpContext ctx) =>
             Session(ctx).Info is not null ? Results.Redirect("/vpn") : Page(ctx, "Accesso", LoginForm(null)));
 
@@ -58,15 +127,7 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
                     blocked ? 429 : 401);
             }
 
-            var (token, expires) = store.IssueToken(account.Id, options.WebSessionLifetime, "web");
-            ctx.Response.Cookies.Append(Cookie, token, new CookieOptions
-            {
-                HttpOnly = true,
-                SameSite = SameSiteMode.Strict,
-                Secure = ctx.Request.IsHttps || ctx.Request.Headers["X-Forwarded-Proto"].ToString() == "https",
-                Expires = expires,
-                Path = "/",
-            });
+            StartSession(ctx, account.Id);
             return Results.Redirect("/vpn");
         });
 
@@ -349,14 +410,15 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
 
     private static string H(string s) => WebUtility.HtmlEncode(s);
 
-    private static IResult Page(HttpContext ctx, string title, string body, int status = 200)
+    /// <param name="head">Elementi in più nell'intestazione della pagina (la paginetta di /vpn/entra ci mette il refresh).</param>
+    private static IResult Page(HttpContext ctx, string title, string body, int status = 200, string head = "")
     {
         ctx.Response.Headers.CacheControl = "no-store";
         ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
         ctx.Response.Headers["X-Frame-Options"] = "DENY";
         ctx.Response.Headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'";
         var html = "<!doctype html><html lang=it><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">" +
-            "<meta name=robots content=noindex><title>" + H(title == "VPN" ? "marshmelloVPN" : "marshmelloVPN · " + title) + " · RdpManager</title><style>" + Css + "</style></head><body><main><h1>" +
+            "<meta name=robots content=noindex>" + head + "<title>" + H(title == "VPN" ? "marshmelloVPN" : "marshmelloVPN · " + title) + " · RdpManager</title><style>" + Css + "</style></head><body><main><h1>" +
             H(title == "VPN" ? "Plancia marshmelloVPN" : "Plancia marshmelloVPN · " + title) + "</h1>" + body + "</main></body></html>";
         return Results.Content(html, "text/html; charset=utf-8", Encoding.UTF8, status);
     }

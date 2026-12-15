@@ -13,7 +13,7 @@ public sealed record CredentialsRequest(string? Username, string? Password, stri
 /// <summary>Costruisce l'applicazione web (minimal API). Contratto: docs/sync-server-api.md.</summary>
 public static class SyncApp
 {
-    public const string Version = "1.4.0";
+    public const string Version = "1.5.0";
     private const int MinSecretLength = 16, MaxSecretLength = 256;
 
     public static WebApplication Build(SyncOptions options, TimeProvider? time = null, string? url = null,
@@ -203,7 +203,7 @@ public static class SyncApp
                 mustChangePassword = account.MustChangePassword, generation = account.Generation });
         });
 
-        new VpnWeb(options, store, vpn, time, log, Ip).Map(app, CheckCredentials);
+        new VpnWeb(options, store, vpn, time, log, Ip).Map(app, CheckCredentials, Authenticate, Unauthorized, byIp);
 
         TokenInfo? Authenticate(HttpContext ctx)
         {
