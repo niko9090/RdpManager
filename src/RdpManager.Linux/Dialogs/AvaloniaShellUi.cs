@@ -38,12 +38,13 @@ public sealed class AvaloniaShellUi : IShellUi
 
     public Task ShowVpnDashboardAsync(VpnDashboardViewModel dashboard) => new VpnDashboardWindow(dashboard).ShowDialogTracked(RequireOwner());
 
-    public Task<IncomingFileDecision> AskIncomingFileAsync(IncomingFile file) => Dispatcher.UIThread.InvokeAsync(async () =>
-    {
-        var window = new IncomingFileWindow(file, start => PickFolderAsync("Dove salvare il file", start));
-        var result = await window.ShowDialogTracked<int>(RequireOwner());
-        return window.ToDecision(result);
-    });
+    public bool NotifyFileReceived(string title, string savedPath) =>
+        Services.DesktopNotifier.Show(title, VpnFileModel.ReceivedText(savedPath), () =>
+        {
+            var folder = Path.GetDirectoryName(savedPath);
+            if (folder is not null)
+                new Services.XdgShellService().OpenFolder(folder);
+        });
 
     public async Task<string?> PickFolderAsync(string title, string? startFolder)
     {

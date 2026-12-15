@@ -132,7 +132,7 @@ internal sealed class VpnDashboardWindow : ToolWindow
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         buttons.Children.Add(new Button { Content = "Pausa", MinWidth = 80, Command = item.PauseCommand }.Bind(IsVisibleProperty, nameof(item.ShowPause)));
         buttons.Children.Add(new Button { Content = "Riprendi", MinWidth = 80, Command = item.ResumeCommand }.Bind(IsVisibleProperty, nameof(item.CanResume)));
-        buttons.Children.Add(new Button { Content = "Annulla", MinWidth = 80, Command = item.CancelCommand });
+        buttons.Children.Add(new Button { Content = item.CancelText, MinWidth = 80, Command = item.CancelCommand });
         Grid.SetColumn(buttons, 1);
         g.Children.Add(text);
         g.Children.Add(buttons);

@@ -134,8 +134,8 @@ public sealed partial class MainWindowViewModel
     private VpnDashboardViewModel? _openDashboard;
 
     /// <summary>
-    /// I trasferimenti a pezzi dei file fra i PC (inviati dalla Plancia, ricevuti dopo «Accetta»): continuano a Plancia chiusa e
-    /// riprendono dopo un riavvio; l'avanzamento è nella Plancia, in «Trasferimenti».
+    /// I trasferimenti a pezzi dei file fra i PC (inviati dalla Plancia, o in arrivo, che si ricevono da soli): continuano a
+    /// Plancia chiusa e riprendono dopo un riavvio; l'avanzamento è nella Plancia, in «Trasferimenti».
     /// </summary>
     internal VpnTransferManager Transfers
     {
@@ -150,11 +150,23 @@ public sealed partial class MainWindowViewModel
                 if (_openDashboard is { } open && Ui is { } ui)
                     ui.Post(() => open.ShowTransferNotice(text));
             };
+            created.Received += (t, path) =>
+            {
+                // L'unico avviso: la notifica del desktop (il clic apre la cartella); senza notifiche, la barra di stato.
+                var title = VpnFileModel.ReceivedTitle(t.Name, t.Peer);
+                if (!Ui.NotifyFileReceived(title, path))
+                    Notice(title + ". " + VpnFileModel.SavedText(path));
+                if (_openDashboard is { } open && Ui is { } ui)
+                    ui.Post(() => open.ShowTransferNotice(title));
+            };
             return _transfers = created;
         }
     }
 
-    /// <summary>File in arrivo dagli altri PC dell'account: un giro ogni 30 s; l'avviso offre «Accetta» e «Rifiuta».</summary>
+    /// <summary>
+    /// File in arrivo dagli altri PC dell'account: un giro ogni 30 s, e ogni file nuovo si riceve da solo, senza domande,
+    /// nella cartella delle impostazioni o in quella dei download. Chi non lo vuole lo rifiuta da «Trasferimenti».
+    /// </summary>
     internal async Task CheckIncomingFilesAsync()
     {
         if (_shutdown.IsCancellationRequested)
@@ -162,16 +174,13 @@ public sealed partial class MainWindowViewModel
         _incomingFiles ??= new IncomingFilesCoordinator(
             () => SyncService.SignedIn,
             ct => SyncService.GetIncomingFilesAsync(ct),
-            (file, _) => Ui.AskIncomingFileAsync(file),
-            (file, folder, ct) => SyncService.AcceptIncomingFileAsync(file, folder, ct),
-            (file, ct) => SyncService.RejectIncomingFileAsync(file, ct),
-            Notice,
-            receive: (file, folder) =>
+            () => VpnFileModel.ReceiveFolder(Document.Settings.ReceivedFilesFolder),
+            (file, folder) =>
             {
                 Transfers.Receive(file, folder);
-                Notice(VpnTransferText.ReceiveStarted(file));
                 return Task.CompletedTask;
             },
+            Notice,
             known: id => Transfers.Knows(id));
         try
         {

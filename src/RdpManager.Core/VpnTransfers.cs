@@ -27,6 +27,7 @@ public interface IVpnFileServer
     Task SendWholeAsync(string to, string name, Stream content, Action<long>? progress, CancellationToken ct);
     Task<string?> ReadRangeAsync(string fileId, long offset, Memory<byte> buffer, Action<long>? progress, CancellationToken ct);
     Task DoneAsync(string fileId, CancellationToken ct);
+    Task RejectAsync(string fileId, CancellationToken ct);
     Task<string> AcceptWholeAsync(IncomingFile file, string folder, Action<long>? progress, CancellationToken ct);
 }
 
@@ -80,6 +81,13 @@ public sealed class VpnFileServer(IVpnFileCaller caller) : IVpnFileServer
 
     public Task<string> AcceptWholeAsync(IncomingFile file, string folder, Action<long>? progress, CancellationToken ct) =>
         caller.CallVpnFilesAsync((c, t) => c.AcceptAsync(t, file, folder, ct, progress), ct);
+
+    public Task RejectAsync(string fileId, CancellationToken ct) =>
+        caller.CallVpnFilesAsync(async (c, t) =>
+        {
+            await c.RejectAsync(t, new IncomingFile(fileId, "", "", 0, DateTimeOffset.MinValue), ct);
+            return true;
+        }, ct);
 }
 
 public enum VpnTransferDirection { Send, Receive }
@@ -290,8 +298,14 @@ public sealed class VpnTransferManager : IDisposable
     /// <summary>Stato o avanzamento cambiati (l'avanzamento al massimo ogni <see cref="ProgressInterval"/>).</summary>
     public event Action<VpnTransfer>? Changed;
 
-    /// <summary>Una riga per l'utente: inviato, salvato, ricominciato da capo, errori.</summary>
+    /// <summary>Una riga per l'utente: inviato, ricominciato da capo, errori.</summary>
     public event Action<VpnTransfer, string>? Notice;
+
+    /// <summary>
+    /// Un file in arrivo è salvato (il percorso è il secondo argomento): al posto di <see cref="Notice"/>, perché l'avviso è
+    /// un fumetto o una notifica del desktop che apre la cartella.
+    /// </summary>
+    public event Action<VpnTransfer, string>? Received;
 
     /// <summary>Il trasferimento è finito (bene o male) o annullato: esce dall'elenco.</summary>
     public event Action<VpnTransfer>? Removed;
@@ -424,8 +438,8 @@ public sealed class VpnTransferManager : IDisposable
     }
 
     /// <summary>
-    /// Annulla: si ferma, e chi invia cancella il caricamento sul server (<c>DELETE</c>); chi riceve cancella il file
-    /// parziale (il file resta sul server, in arrivo).
+    /// Annulla: si ferma, e chi invia cancella il caricamento sul server (<c>DELETE</c>). Chi riceve rifiuta il file
+    /// («Rifiuta»): cancella il file parziale e lo rifiuta sul server, che non lo propone più.
     /// </summary>
     public async Task CancelAsync(VpnTransfer t)
     {
@@ -447,7 +461,10 @@ public sealed class VpnTransferManager : IDisposable
         if (t.Direction == VpnTransferDirection.Send)
             await CancelOnServerAsync(t).ConfigureAwait(false);
         else
+        {
             DeletePart(t.Record);
+            await RejectOnServerAsync(t).ConfigureAwait(false);
+        }
         Remove(t);
     }
 
@@ -792,6 +809,29 @@ public sealed class VpnTransferManager : IDisposable
         }
     }
 
+    /// <summary>«Rifiuta» di un file in arrivo: il server lo toglie e non lo propone più.</summary>
+    private async Task RejectOnServerAsync(VpnTransfer t)
+    {
+        var r = t.Record;
+        if (r.FileId is not { } id || r.SavedPath is not null)
+            return; // già salvato: non c'è più niente da rifiutare
+        try
+        {
+            await _server.RejectAsync(id, CancellationToken.None).ConfigureAwait(false);
+            _log("File: «" + r.Name + "» da " + r.PeerLabel + " rifiutato.");
+        }
+        catch (SyncServerException ex) when (ex.Status == HttpStatusCode.NotFound)
+        {
+            _log("File: «" + r.Name + "» non era più sul server: niente da rifiutare.");
+        }
+        catch (Exception ex) when (Expected(ex) || ex is OperationCanceledException)
+        {
+            var message = VpnTransferText.RejectNotSent(r.Name);
+            _log("File: " + message + " (" + ex.Message + ")");
+            Notice?.Invoke(t, message);
+        }
+    }
+
     private static bool Unchanged(VpnTransferRecord r)
     {
         if (r.Path is null)
@@ -809,7 +849,7 @@ public sealed class VpnTransferManager : IDisposable
         if (r.SavedPath is { } already)
         {
             await DoneAsync(t, fileId, ct).ConfigureAwait(false);
-            Finish(t, VpnFileModel.SavedText(already));
+            FinishReceived(t, already);
             return;
         }
         if (r.Legacy)
@@ -876,7 +916,7 @@ public sealed class VpnTransferManager : IDisposable
             r.PartPath = null;
             Save(r);
             await DoneAsync(t, fileId, ct).ConfigureAwait(false);
-            Finish(t, VpnFileModel.SavedText(r.SavedPath));
+            FinishReceived(t, r.SavedPath);
             return;
         }
     }
@@ -943,7 +983,7 @@ public sealed class VpnTransferManager : IDisposable
             t.AddInFlight(n);
             Progress(t);
         }, ct).ConfigureAwait(false);
-        Finish(t, VpnFileModel.SavedText(saved));
+        FinishReceived(t, saved);
     }
 
     /// <summary><c>done</c> al server: il file è salvato, quindi un errore non lo toglie (il server lo scade da sé).</summary>
@@ -1116,6 +1156,14 @@ public sealed class VpnTransferManager : IDisposable
         Remove(t);
     }
 
+    /// <summary>Un file in arrivo è salvato: un solo avviso, <see cref="Received"/>.</summary>
+    private void FinishReceived(VpnTransfer t, string path)
+    {
+        _log("File: «" + t.Name + "» da " + t.Peer + " salvato in " + path);
+        Received?.Invoke(t, path);
+        Remove(t);
+    }
+
     private void Fail(VpnTransfer t, string message)
     {
         _log("File: «" + t.Name + "»: " + message);
@@ -1259,8 +1307,11 @@ public static class VpnTransferText
     public static string Corrupt(string name, string from) =>
         $"File arrivato rovinato: «{name}» da {from} non corrisponde all'originale anche dopo averlo riscaricato.";
 
-    public static string ReceiveStarted(IncomingFile f) =>
-        $"Ricezione di «{f.FileName}» da {f.From} cominciata: l'avanzamento è nella Plancia, in «Trasferimenti».";
+    /// <summary>Il pulsante che ferma una riga: «Annulla» per chi invia, «Rifiuta» per chi riceve.</summary>
+    public static string CancelText(VpnTransfer t) => t.Direction == VpnTransferDirection.Send ? "Annulla" : "Rifiuta";
+
+    public static string RejectNotSent(string name) =>
+        $"Il server non risponde: «{name}» non è stato rifiutato e al prossimo avvio arriva di nuovo.";
 
     public static string SendStarted(string to, string name) => $"Invio di «{name}» a {to} cominciato.";
 

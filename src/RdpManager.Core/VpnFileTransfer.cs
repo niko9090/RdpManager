@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace RdpManager.Core;
 
-/// <summary>Un file in arrivo da un altro PC dello stesso account, in attesa di «Accetta» o «Rifiuta».</summary>
+/// <summary>Un file in arrivo da un altro PC dello stesso account: si riceve da solo, senza domande.</summary>
 public sealed record IncomingFile(string Id, string From, string FileName, long Size, DateTimeOffset CreatedUtc);
 
 /// <summary>
@@ -228,14 +228,16 @@ public static class VpnFileModel
         };
     }
 
-    public static string Title => "File in arrivo";
-
-    public static string PromptText(IncomingFile f) =>
-        $"{f.From} vuole inviarti il file «{f.FileName}» ({FormatSize(f.Size)}).";
-
-    public static string SentText(string to, string fileName) => $"«{fileName}» inviato a {to}. Il PC deve accettarlo.";
+    public static string SentText(string to, string fileName) => $"«{fileName}» inviato a {to}.";
 
     public static string SavedText(string path) => $"File salvato in {path}";
+
+    /// <summary>Il titolo dell'avviso a file arrivato (fumetto su Windows, notifica del desktop su Linux).</summary>
+    public static string ReceivedTitle(string fileName, string from) => $"Ricevuto «{fileName}» da {from}";
+
+    /// <summary>Il testo dell'avviso a file arrivato: dove è salvato, e che il clic apre la cartella.</summary>
+    public static string ReceivedText(string path) =>
+        $"Salvato in {Path.GetDirectoryName(path) ?? path}. Fai clic qui per aprire la cartella.";
 
     public static string SendError(Exception ex) => ex switch
     {
@@ -257,46 +259,140 @@ public static class VpnFileModel
         _ => "Download non riuscito: " + ex.Message,
     };
 
-    /// <summary>Cartella proposta per il salvataggio: Scaricati dell'utente (se non esiste, il profilo).</summary>
-    public static string DefaultFolder()
+    /// <summary>
+    /// Dove vanno i file in arrivo: la cartella scelta nelle impostazioni (<see cref="AppSettings.ReceivedFilesFolder"/>,
+    /// creata se manca), altrimenti quella dei download dell'utente (<see cref="DownloadsFolder"/>). Se la cartella scelta
+    /// non si può usare (un disco che non c'è più) si usa quella dei download, e lo si scrive nel registro.
+    /// </summary>
+    public static string ReceiveFolder(string? chosen)
+    {
+        if (!string.IsNullOrWhiteSpace(chosen))
+        {
+            try
+            {
+                Directory.CreateDirectory(chosen.Trim());
+                return chosen.Trim();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                AppLog.Default?.Info($"File: la cartella dei file ricevuti «{chosen}» non si può usare ({ex.Message}): uso quella dei download.");
+            }
+        }
+        return DownloadsFolder();
+    }
+
+    /// <summary>
+    /// La cartella dei download dell'utente. Su Windows quella di sistema (anche se spostata su un altro disco), altrimenti
+    /// «Downloads» nel profilo. Su Linux <c>XDG_DOWNLOAD_DIR</c> (variabile o <c>user-dirs.dirs</c>, per esempio
+    /// ~/Scaricati), altrimenti ~/Download o ~/Downloads se c'è, altrimenti ~/Downloads.
+    /// </summary>
+    public static string DownloadsFolder()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var downloads = Path.Combine(home, "Downloads");
-        return Directory.Exists(downloads) || home.Length == 0 ? downloads : home;
+        if (OperatingSystem.IsWindows())
+            return WindowsDownloads() ?? Path.Combine(home, "Downloads");
+        return LinuxDownloads(Environment.GetEnvironmentVariable, home);
+    }
+
+    /// <summary>La regola di Linux, con ambiente e cartella home dati (per le prove).</summary>
+    internal static string LinuxDownloads(Func<string, string?> env, string home)
+    {
+        if (XdgPath(env("XDG_DOWNLOAD_DIR"), home) is { } fromEnv)
+            return fromEnv;
+        var config = env("XDG_CONFIG_HOME") is { Length: > 0 } c && Path.IsPathRooted(c) ? c : Path.Combine(home, ".config");
+        try
+        {
+            var dirs = Path.Combine(config, "user-dirs.dirs");
+            if (File.Exists(dirs))
+                foreach (var line in File.ReadLines(dirs))
+                {
+                    var trimmed = line.Trim();
+                    if (trimmed.StartsWith("XDG_DOWNLOAD_DIR=", StringComparison.Ordinal)
+                        && XdgPath(trimmed["XDG_DOWNLOAD_DIR=".Length..].Trim().Trim('"'), home) is { } fromFile)
+                        return fromFile;
+                }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // si va avanti con le cartelle solite
+        }
+        foreach (var name in (string[])["Download", "Downloads"])
+        {
+            var candidate = Path.Combine(home, name);
+            if (Directory.Exists(candidate))
+                return candidate;
+        }
+        return Path.Combine(home, "Downloads");
+    }
+
+    /// <summary>Un percorso di <c>user-dirs.dirs</c>: assoluto o «$HOME/…»; «$HOME» da solo vuol dire nessuna cartella.</summary>
+    private static string? XdgPath(string? value, string home)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var path = value.Trim();
+        if (path == "$HOME" || path == "$HOME/")
+            return null;
+        if (path.StartsWith("$HOME/", StringComparison.Ordinal))
+            return Path.Combine(home, path["$HOME/".Length..]);
+        return path.StartsWith('/') ? path : null;
+    }
+
+    private static readonly Guid DownloadsId = new("374DE290-123F-4565-9164-39C4925E467B");
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(in Guid id, uint flags, IntPtr token, out IntPtr path);
+
+    /// <summary>La cartella dei download di Windows (FOLDERID_Downloads); null se non si legge.</summary>
+    private static string? WindowsDownloads()
+    {
+        try
+        {
+            if (SHGetKnownFolderPath(DownloadsId, 0, IntPtr.Zero, out var raw) != 0)
+                return null;
+            try
+            {
+                return System.Runtime.InteropServices.Marshal.PtrToStringUni(raw) is { Length: > 0 } path ? path : null;
+            }
+            finally
+            {
+                System.Runtime.InteropServices.Marshal.FreeCoTaskMem(raw);
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
     }
 }
 
-public enum IncomingFileChoice { Later, Accept, Reject }
-
-/// <summary>Risposta dell'utente all'avviso: <see cref="Folder"/> vale solo per «Accetta».</summary>
-public sealed record IncomingFileDecision(IncomingFileChoice Choice, string? Folder = null);
-
 /// <summary>
-/// Controlla i file in arrivo e li presenta uno alla volta (nessuna interfaccia: la finestra dell'avviso è un delegato).
-/// Un file a cui l'utente ha chiuso l'avviso senza scegliere («Più tardi») non viene richiesto di nuovo in questa
-/// sessione; resta sul server fino a scadenza.
-/// Con <paramref name="showText"/> i messaggi di testo (<see cref="VpnTextMessage.IsTextMessage"/>) non chiedono niente:
-/// si scaricano in una cartella temporanea sotto %TEMP%, si leggono, si cancellano e se ne mostra il testo, sempre uno
-/// alla volta come gli avvisi. Senza (Linux) restano file normali.
-/// Con <paramref name="receive"/> un file accettato non si scarica qui: comincia un trasferimento
-/// (<see cref="VpnTransferManager.Receive"/>, a pezzi, con pausa e ripresa), e <paramref name="known"/> salta i file già
-/// nell'elenco dei trasferimenti (per esempio ripresi dopo un riavvio). I messaggi di testo restano su <paramref name="accept"/>.
+/// Controlla i file in arrivo e li riceve da solo, senza domande: ogni file nuovo diventa un trasferimento
+/// (<paramref name="receive"/>, di solito <see cref="VpnTransferManager.Receive"/>: a pezzi, o con la rotta vecchia se il
+/// server non ha quelle a pezzi) nella cartella data da <paramref name="folder"/>. L'avviso a file arrivato lo dà chi
+/// riceve (<see cref="VpnTransferManager.Received"/>); chi non lo vuole lo rifiuta dall'elenco «Trasferimenti».
+/// <paramref name="known"/> salta i file già nell'elenco dei trasferimenti (per esempio ripresi dopo un riavvio). Un file
+/// visto in questa sessione non si riprende più (se la ricezione è fallita, si riprova al prossimo avvio).
+/// Con <paramref name="showText"/> i messaggi di testo (<see cref="VpnTextMessage.IsTextMessage"/>) non diventano file: si
+/// scaricano con <paramref name="accept"/> in una cartella temporanea sotto %TEMP%, si leggono, si cancellano e se ne
+/// mostra il testo, uno alla volta; con <paramref name="textLater"/> vero (programma bloccato col PIN) aspettano.
+/// Senza (Linux) sono file normali.
 /// </summary>
 public sealed class IncomingFilesCoordinator(
     Func<bool> signedIn,
     Func<CancellationToken, Task<IReadOnlyList<IncomingFile>>> load,
-    Func<IncomingFile, CancellationToken, Task<IncomingFileDecision>> ask,
-    Func<IncomingFile, string, CancellationToken, Task<string>> accept,
-    Func<IncomingFile, CancellationToken, Task> reject,
+    Func<string> folder,
+    Func<IncomingFile, string, Task> receive,
     Action<string> notify,
+    Func<IncomingFile, string, CancellationToken, Task<string>>? accept = null,
     Func<IncomingFile, string, CancellationToken, Task>? showText = null,
-    Func<IncomingFile, string, Task>? receive = null,
-    Func<string, bool>? known = null)
+    Func<string, bool>? known = null,
+    Func<bool>? textLater = null)
 {
     private readonly HashSet<string> _handled = [];
     private int _running;
 
-    /// <summary>Un solo controllo alla volta: se l'avviso è ancora aperto, il giro successivo non fa nulla.</summary>
+    /// <summary>Un solo controllo alla volta: se il giro di prima non è finito (un testo ancora aperto), questo non fa nulla.</summary>
     public async Task CheckAsync(CancellationToken ct = default)
     {
         if (!signedIn() || Interlocked.Exchange(ref _running, 1) == 1)
@@ -315,34 +411,25 @@ public sealed class IncomingFilesCoordinator(
             }
             foreach (var file in files)
             {
-                if (ct.IsCancellationRequested || !_handled.Add(file.Id) || known?.Invoke(file.Id) == true)
+                if (ct.IsCancellationRequested || known?.Invoke(file.Id) == true)
                     continue;
-                if (showText is not null && VpnTextMessage.IsTextMessage(file))
+                bool text = showText is not null && accept is not null && VpnTextMessage.IsTextMessage(file);
+                if (text && textLater?.Invoke() == true)
+                    continue; // resta sul server: si mostra quando si può
+                if (!_handled.Add(file.Id))
+                    continue;
+                if (text)
                 {
-                    await ReceiveTextAsync(file, showText, ct);
+                    await ReceiveTextAsync(file, accept!, showText!, ct);
                     continue;
                 }
-                var decision = await ask(file, ct);
                 try
                 {
-                    switch (decision.Choice)
-                    {
-                        case IncomingFileChoice.Accept when receive is not null:
-                            await receive(file, decision.Folder ?? VpnFileModel.DefaultFolder());
-                            break;
-                        case IncomingFileChoice.Accept:
-                            var saved = await accept(file, decision.Folder ?? VpnFileModel.DefaultFolder(), ct);
-                            notify(VpnFileModel.SavedText(saved));
-                            break;
-                        case IncomingFileChoice.Reject:
-                            await reject(file, ct);
-                            break;
-                    }
+                    await receive(file, folder());
                 }
-                catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
-                                               or HttpRequestException or IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {
-                    // Accettazione non riuscita: si potrà riprovare al prossimo avvio (il file è ancora sul server).
+                    // Non è partito (lo stato del trasferimento non si salva): si riprova al prossimo avvio, il file è sul server.
                     notify(VpnFileModel.ReceiveError(ex));
                 }
             }
@@ -357,7 +444,8 @@ public sealed class IncomingFilesCoordinator(
     /// Messaggio di testo: scaricato in una cartella temporanea nuova, letto come UTF-8, cancellato, poi mostrato. Se il
     /// server non risponde si riprova al giro dopo (il messaggio è ancora sul server); altri errori si segnalano una volta.
     /// </summary>
-    private async Task ReceiveTextAsync(IncomingFile file, Func<IncomingFile, string, CancellationToken, Task> showText, CancellationToken ct)
+    private async Task ReceiveTextAsync(IncomingFile file, Func<IncomingFile, string, CancellationToken, Task<string>> accept,
+        Func<IncomingFile, string, CancellationToken, Task> showText, CancellationToken ct)
     {
         string text;
         var folder = VpnTextMessage.NewTempFolder();

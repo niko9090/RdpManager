@@ -38,6 +38,9 @@ public interface IDialogService
     Task<IReadOnlyList<string>> PickFilesToOpenAsync(string title, string filterName, IReadOnlyList<string> patterns, bool multiple) =>
         Task.FromResult<IReadOnlyList<string>>([]);
 
+    /// <summary>Sceglie una cartella; null se annullato.</summary>
+    Task<string?> PickFolderAsync(string title, string? startFolder) => Task.FromResult<string?>(null);
+
     /// <summary>Sceglie dove salvare un file; null se annullato.</summary>
     Task<string?> PickFileToSaveAsync(string title, string suggestedName, string extension, string filterName) =>
         Task.FromResult<string?>(null);

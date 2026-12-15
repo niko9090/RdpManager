@@ -55,6 +55,7 @@ public sealed class VpnTransfersViewModelTests : IDisposable
         public Task<string?> ReadRangeAsync(string fileId, long offset, Memory<byte> buffer, Action<long>? progress, CancellationToken ct) =>
             Task.FromResult<string?>(null);
         public Task DoneAsync(string fileId, CancellationToken ct) => Task.CompletedTask;
+        public Task RejectAsync(string fileId, CancellationToken ct) => Task.CompletedTask;
         public Task<string> AcceptWholeAsync(IncomingFile file, string folder, Action<long>? progress, CancellationToken ct) =>
             Task.FromResult("");
     }

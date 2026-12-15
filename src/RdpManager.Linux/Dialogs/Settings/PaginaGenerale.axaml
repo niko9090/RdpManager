@@ -58,6 +58,12 @@
           <ComboBox Width="90" ItemsSource="{Binding Files.PartChoices}" SelectedIndex="{Binding Files.PartsIndex}" />
         </WrapPanel>
         <TextBlock Classes="note" Text="{Binding Files.Note}" />
+        <WrapPanel Orientation="Horizontal" ItemSpacing="0">
+          <TextBlock Classes="caption" Text="Cartella dei file in arrivo" />
+          <TextBox Width="300" Text="{Binding Files.ReceivedFolder}" Watermark="{Binding Files.DownloadsFolder}" />
+          <Button Content="Sfoglia…" Command="{Binding Files.BrowseCommand}" Margin="6,0,0,0" />
+        </WrapPanel>
+        <TextBlock Classes="note" Text="{Binding Files.ReceivedNote}" />
       </StackPanel>
     </StackPanel>
   </StackPanel>

@@ -20,6 +20,11 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- Il server finto dei file in arrivo, uguale per le prove di Windows e di Linux. -->
+  <ItemGroup>
+    <Compile Include="..\Condivisi\*.cs" Link="Condivisi\%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <!-- Corsia propria (vedi Directory.Build.props): i progetti referenziati si compilano in obj/linuxtests e bin/linuxtests. -->
   <ItemDefinitionGroup>
     <ProjectReference>

@@ -27,6 +27,9 @@ public sealed class VpnTransferItem : ViewModelBase
 
     internal VpnTransfer Transfer => _t;
 
+    /// <summary>Il pulsante che la ferma: «Annulla» per un invio, «Rifiuta» per un file in arrivo.</summary>
+    public string CancelText => VpnTransferText.CancelText(_t);
+
     /// <summary>«nome» a PC-AZIENDA, o «nome» da PC-AZIENDA.</summary>
     public string Title => $"«{_t.Name}» {VpnTransferText.PeerText(_t)}";
 

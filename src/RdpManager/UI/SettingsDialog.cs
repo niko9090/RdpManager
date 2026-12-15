@@ -27,6 +27,7 @@ public sealed class SettingsDialog : TouchForm
     private readonly Label _pinState = new() { AutoSize = true, Margin = new Padding(3, 7, 10, 3) };
     private readonly NumericUpDown _lockAfter = new() { Minimum = 0, Maximum = 24 * 60, Width = 70 };
     private readonly NumericUpDown _fileParts = new() { Minimum = 1, Maximum = VpnTransferManager.MaxParallel, Width = 70 };
+    private readonly TextBox _receivedFolder = new() { Width = 300 };
     private PinHash? _pin;
     private readonly ComboBox _role = new() { Width = 260, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly AppRole _initialRole;
@@ -172,8 +173,24 @@ public sealed class SettingsDialog : TouchForm
         general.Controls.Add(Group("Avvio", _reopen,
             Note("Le sessioni aperte alla chiusura si riaprono da sole.")));
         _fileParts.Value = Math.Clamp(settings.FileTransferParts, 1, VpnTransferManager.MaxParallel);
+        _receivedFolder.Text = settings.ReceivedFilesFolder ?? "";
+        _receivedFolder.PlaceholderText = VpnFileModel.DownloadsFolder();
+        var browseReceived = new Button { Text = "Sfoglia…", AutoSize = true };
+        browseReceived.Click += (_, _) =>
+        {
+            using var dlg = new FolderBrowserDialog
+            {
+                Description = "Dove salvare i file che arrivano dagli altri PC",
+                UseDescriptionForTitle = true,
+                SelectedPath = _receivedFolder.Text.Trim().Length > 0 ? _receivedFolder.Text.Trim() : _receivedFolder.PlaceholderText,
+            };
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+                _receivedFolder.Text = dlg.SelectedPath;
+        };
         general.Controls.Add(Group("File fra i PC", Flow(Caption("Pezzi alla volta"), _fileParts),
-            Note("Quanti pezzi di un file si mandano o si scaricano insieme (da 1 a 8). Di più va più veloce sulle reti buone; 1 o 2 se la rete è lenta o condivisa.")));
+            Note("Quanti pezzi di un file si mandano o si scaricano insieme (da 1 a 8). Di più va più veloce sulle reti buone; 1 o 2 se la rete è lenta o condivisa."),
+            Flow(Caption("Cartella dei file in arrivo"), _receivedFolder, browseReceived),
+            Note("I file che arrivano dagli altri PC si salvano qui da soli, senza domande; alla fine compare solo un avviso. Vuota = la cartella dei download. Se c'è già un file con lo stesso nome, quello nuovo diventa «nome (1)».")));
         _updAuto.Checked = settings.UpdateMode == UpdateMode.AutomaticWithConfirmation;
         _updNotify.Checked = settings.UpdateMode == UpdateMode.NotifyOnly;
         _updOff.Checked = settings.UpdateMode == UpdateMode.Off;
@@ -396,6 +413,7 @@ public sealed class SettingsDialog : TouchForm
     internal ComboBox BarStyleBox => _barStyle;
     internal NumericUpDown BarWidthBox => _barWidth;
     internal NumericUpDown FilePartsBox => _fileParts;
+    internal TextBox ReceivedFolderBox => _receivedFolder;
     internal NumericUpDown BarDelayBox => _barDelay;
     internal CheckedListBox BarSectionsBox => _barSections;
     internal void MoveSectionForTests(int delta) => MoveSection(delta);
@@ -496,6 +514,7 @@ public sealed class SettingsDialog : TouchForm
         _settings.LockPin = _pin;
         _settings.LockAfterMinutes = (int)_lockAfter.Value;
         _settings.FileTransferParts = (int)_fileParts.Value;
+        _settings.ReceivedFilesFolder = string.IsNullOrWhiteSpace(_receivedFolder.Text) ? null : _receivedFolder.Text.Trim();
         _settings.FullScreenBar = new FullScreenBarSettings
         {
             Position = (BarPosition)Math.Max(0, _barPosition.SelectedIndex),

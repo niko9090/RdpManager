@@ -4,7 +4,7 @@ using RdpManager.Core;
 
 namespace RdpManager.Tests;
 
-/// <summary>Scambio di file fra i PC: client contro un server finto, testi e coordinatore dell'avviso.</summary>
+/// <summary>Scambio di file fra i PC: client contro un server finto, testi, cartella di arrivo e coordinatore (senza domande).</summary>
 public class VpnFileTransferTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "rdpm-files-" + Guid.NewGuid().ToString("N"));
@@ -215,13 +215,112 @@ public class VpnFileTransferTests : IDisposable
     public void Dimensione_in_italiano(long bytes, string expected) => Assert.Equal(expected, VpnFileModel.FormatSize(bytes));
 
     [Fact]
-    public void Testo_dell_avviso_ha_mittente_nome_e_dimensione()
+    public void Avviso_di_file_ricevuto_ha_nome_pc_e_cartella()
     {
-        var text = VpnFileModel.PromptText(File1 with { Size = 2048 });
+        var path = Path.Combine(_dir, "relazione.pdf");
 
-        Assert.Contains("Casa", text);
-        Assert.Contains("«relazione.pdf»", text);
-        Assert.Contains("2 KB", text);
+        Assert.Equal("Ricevuto «relazione.pdf» da Casa", VpnFileModel.ReceivedTitle("relazione.pdf", "Casa"));
+        Assert.Contains(_dir, VpnFileModel.ReceivedText(path));
+        Assert.Contains("clic", VpnFileModel.ReceivedText(path));
+        Assert.Equal("«foto.jpg» inviato a PC-AZIENDA.", VpnFileModel.SentText("PC-AZIENDA", "foto.jpg")); // niente più «deve accettarlo»
+    }
+
+    // ---------- cartella di arrivo ----------
+
+    [Fact]
+    public void Cartella_scelta_nelle_impostazioni_si_usa_e_si_crea()
+    {
+        var chosen = Path.Combine(_dir, "Ricevuti");
+
+        Assert.Equal(chosen, VpnFileModel.ReceiveFolder(chosen));
+        Assert.True(Directory.Exists(chosen));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Senza_cartella_scelta_si_usa_quella_dei_download(string? chosen) =>
+        Assert.Equal(VpnFileModel.DownloadsFolder(), VpnFileModel.ReceiveFolder(chosen));
+
+    [Fact]
+    public void Cartella_scelta_che_non_si_puo_usare_diventa_quella_dei_download()
+    {
+        var blocker = Path.Combine(_dir, "un-file");
+        File.WriteAllText(blocker, "x"); // un file al posto della cartella: non si può creare
+
+        Assert.Equal(VpnFileModel.DownloadsFolder(), VpnFileModel.ReceiveFolder(Path.Combine(blocker, "sotto")));
+    }
+
+    [Fact]
+    public void Su_windows_i_download_sono_una_cartella_vera_del_profilo_o_spostata()
+    {
+        var downloads = VpnFileModel.DownloadsFolder();
+
+        Assert.True(Path.IsPathFullyQualified(downloads));
+        Assert.NotEqual(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), downloads);
+    }
+
+    private string LinuxHome(params string[] folders)
+    {
+        var home = Path.Combine(_dir, "home");
+        Directory.CreateDirectory(home);
+        foreach (var f in folders)
+            Directory.CreateDirectory(Path.Combine(home, f));
+        return home;
+    }
+
+    [Fact]
+    public void Linux_xdg_download_dir_dall_ambiente_vince()
+    {
+        var home = LinuxHome("Downloads");
+        var env = new Dictionary<string, string?> { ["XDG_DOWNLOAD_DIR"] = "/dati/arrivi" };
+
+        Assert.Equal("/dati/arrivi", VpnFileModel.LinuxDownloads(n => env.GetValueOrDefault(n), home));
+    }
+
+    [Fact]
+    public void Linux_xdg_download_dir_da_user_dirs_dirs_anche_in_italiano()
+    {
+        var home = LinuxHome("Downloads");
+        Directory.CreateDirectory(Path.Combine(home, ".config"));
+        File.WriteAllText(Path.Combine(home, ".config", "user-dirs.dirs"),
+            "# scritto da xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Scrivania\"\nXDG_DOWNLOAD_DIR=\"$HOME/Scaricati\"\n");
+
+        Assert.Equal(Path.Combine(home, "Scaricati"), VpnFileModel.LinuxDownloads(_ => null, home));
+    }
+
+    [Fact]
+    public void Linux_user_dirs_dirs_nella_config_di_xdg_config_home()
+    {
+        var home = LinuxHome();
+        var config = Path.Combine(_dir, "altra-config");
+        Directory.CreateDirectory(config);
+        File.WriteAllText(Path.Combine(config, "user-dirs.dirs"), "XDG_DOWNLOAD_DIR=\"/srv/arrivi\"\n");
+        var env = new Dictionary<string, string?> { ["XDG_CONFIG_HOME"] = config };
+
+        Assert.Equal("/srv/arrivi", VpnFileModel.LinuxDownloads(n => env.GetValueOrDefault(n), home));
+    }
+
+    [Theory]
+    [InlineData(new[] { "Download" }, "Download")]
+    [InlineData(new[] { "Downloads" }, "Downloads")]
+    [InlineData(new[] { "Download", "Downloads" }, "Download")]
+    [InlineData(new string[0], "Downloads")]
+    public void Linux_senza_xdg_download_o_downloads_se_c_e(string[] existing, string expected)
+    {
+        var home = LinuxHome(existing);
+
+        Assert.Equal(Path.Combine(home, expected), VpnFileModel.LinuxDownloads(_ => null, home));
+    }
+
+    [Fact]
+    public void Linux_xdg_uguale_a_home_vuol_dire_nessuna_cartella()
+    {
+        var home = LinuxHome("Downloads");
+        var env = new Dictionary<string, string?> { ["XDG_DOWNLOAD_DIR"] = "$HOME" };
+
+        Assert.Equal(Path.Combine(home, "Downloads"), VpnFileModel.LinuxDownloads(n => env.GetValueOrDefault(n), home));
     }
 
     // ---------- coordinatore ----------
@@ -231,73 +330,73 @@ public class VpnFileTransferTests : IDisposable
         public bool SignedIn = true;
         public List<IncomingFile> Server = [];
         public Exception? LoadError;
-        public Func<IncomingFile, IncomingFileDecision> Decide = _ => new IncomingFileDecision(IncomingFileChoice.Later);
-        public List<string> Asked = [], Accepted = [], Rejected = [], Notices = [];
-        public Exception? AcceptError;
+        public string Folder = "/arrivi";
+        public List<string> Received = [], Notices = [];
+        public Exception? ReceiveError;
+        public HashSet<string> Known = [];
 
         public IncomingFilesCoordinator Build() => new(
             () => SignedIn,
             _ => LoadError is null ? Task.FromResult<IReadOnlyList<IncomingFile>>(Server.ToList()) : Task.FromException<IReadOnlyList<IncomingFile>>(LoadError),
-            (f, _) => { Asked.Add(f.Id); return Task.FromResult(Decide(f)); },
-            (f, folder, _) =>
+            () => Folder,
+            (f, folder) =>
             {
-                if (AcceptError is not null)
-                    return Task.FromException<string>(AcceptError);
-                Accepted.Add(f.Id + "@" + folder);
-                return Task.FromResult(Path.Combine(folder, f.FileName));
+                if (ReceiveError is not null)
+                    return Task.FromException(ReceiveError);
+                Received.Add(f.Id + "@" + folder);
+                return Task.CompletedTask;
             },
-            (f, _) => { Rejected.Add(f.Id); return Task.CompletedTask; },
-            Notices.Add);
+            Notices.Add,
+            known: Known.Contains);
     }
 
     [Fact]
-    public async Task Coordinatore_chiede_una_volta_sola_per_file()
+    public void Il_coordinatore_non_ha_piu_un_delegato_per_chiedere()
+    {
+        // Nessuna domanda possibile: fra i parametri non c'è niente che restituisca una scelta dell'utente.
+        var parameters = typeof(IncomingFilesCoordinator).GetConstructors().Single().GetParameters();
+
+        Assert.DoesNotContain(parameters, p => p.Name is "ask" or "reject");
+        Assert.Null(typeof(IncomingFilesCoordinator).Assembly.GetType("RdpManager.Core.IncomingFileDecision"));
+    }
+
+    [Fact]
+    public async Task Coordinatore_riceve_da_solo_nella_cartella_data()
+    {
+        var rig = new Rig { Server = [File1, File1 with { Id = "c3", FileName = "foto.jpg" }], Folder = "/tmp/x" };
+
+        await rig.Build().CheckAsync();
+
+        Assert.Equal(["a1b2@/tmp/x", "c3@/tmp/x"], rig.Received);
+        Assert.Empty(rig.Notices); // l'avviso è a file arrivato, non alla partenza
+    }
+
+    [Fact]
+    public async Task Coordinatore_la_cartella_si_legge_quando_arriva_il_file()
     {
         var rig = new Rig { Server = [File1] };
+        var c = rig.Build();
+        rig.Folder = "/cambiata"; // impostazioni cambiate dopo l'avvio
+
+        await c.CheckAsync();
+
+        Assert.Equal(["a1b2@/cambiata"], rig.Received);
+    }
+
+    [Fact]
+    public async Task Coordinatore_un_file_una_volta_sola_e_salta_quelli_gia_nei_trasferimenti()
+    {
+        var rig = new Rig { Server = [File1, File1 with { Id = "ripreso" }], Known = ["ripreso"] };
         var c = rig.Build();
 
         await c.CheckAsync();
         await c.CheckAsync();
 
-        Assert.Equal(["a1b2"], rig.Asked); // «più tardi»: non richiesto di nuovo nella sessione
-        Assert.Empty(rig.Accepted);
-        Assert.Empty(rig.Rejected);
+        Assert.Equal(["a1b2@/arrivi"], rig.Received);
     }
 
     [Fact]
-    public async Task Coordinatore_accetta_nella_cartella_scelta_e_avvisa()
-    {
-        var rig = new Rig { Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/tmp/x") };
-
-        await rig.Build().CheckAsync();
-
-        Assert.Equal(["a1b2@/tmp/x"], rig.Accepted);
-        Assert.Contains("relazione.pdf", Assert.Single(rig.Notices));
-    }
-
-    [Fact]
-    public async Task Coordinatore_accetta_senza_cartella_usa_scaricati()
-    {
-        var rig = new Rig { Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept) };
-
-        await rig.Build().CheckAsync();
-
-        Assert.Equal(["a1b2@" + VpnFileModel.DefaultFolder()], rig.Accepted);
-    }
-
-    [Fact]
-    public async Task Coordinatore_rifiuta()
-    {
-        var rig = new Rig { Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Reject) };
-
-        await rig.Build().CheckAsync();
-
-        Assert.Equal(["a1b2"], rig.Rejected);
-        Assert.Empty(rig.Accepted);
-    }
-
-    [Fact]
-    public async Task Coordinatore_senza_accesso_o_con_server_giu_non_chiede_niente()
+    public async Task Coordinatore_senza_accesso_o_con_server_giu_non_fa_niente()
     {
         var rig = new Rig { Server = [File1], SignedIn = false };
         await rig.Build().CheckAsync();
@@ -306,18 +405,14 @@ public class VpnFileTransferTests : IDisposable
         rig.LoadError = new SyncUnreachableException("giù");
         await rig.Build().CheckAsync();
 
-        Assert.Empty(rig.Asked);
+        Assert.Empty(rig.Received);
         Assert.Empty(rig.Notices);
     }
 
     [Fact]
-    public async Task Coordinatore_segnala_il_salvataggio_fallito()
+    public async Task Coordinatore_segnala_la_ricezione_che_non_parte()
     {
-        var rig = new Rig
-        {
-            Server = [File1], Decide = _ => new IncomingFileDecision(IncomingFileChoice.Accept, "/x"),
-            AcceptError = new IOException("disco pieno"),
-        };
+        var rig = new Rig { Server = [File1], ReceiveError = new IOException("disco pieno") };
 
         await rig.Build().CheckAsync();
 
@@ -325,21 +420,17 @@ public class VpnFileTransferTests : IDisposable
     }
 
     [Fact]
-    public async Task Coordinatore_non_si_sovrappone_mentre_l_avviso_e_aperto()
+    public async Task Coordinatore_non_si_sovrappone()
     {
-        var gate = new TaskCompletionSource<IncomingFileDecision>();
-        int asks = 0;
-        var c = new IncomingFilesCoordinator(() => true,
-            _ => Task.FromResult<IReadOnlyList<IncomingFile>>([File1, File1 with { Id = "c3" }]),
-            (_, _) => { asks++; return gate.Task; },
-            (_, _, _) => Task.FromResult(""), (_, _) => Task.CompletedTask, _ => { });
+        var gate = new TaskCompletionSource<IReadOnlyList<IncomingFile>>();
+        int loads = 0;
+        var c = new IncomingFilesCoordinator(() => true, _ => { loads++; return gate.Task; }, () => "/arrivi",
+            (_, _) => Task.CompletedTask, _ => { });
 
         var first = c.CheckAsync();
-        await c.CheckAsync(); // secondo giro mentre il primo aspetta la risposta: esce subito
-        Assert.Equal(1, asks);
-        gate.SetResult(new IncomingFileDecision(IncomingFileChoice.Later));
+        await c.CheckAsync(); // secondo giro mentre il primo aspetta il server: esce subito
+        Assert.Equal(1, loads);
+        gate.SetResult([File1]);
         await first.WaitAsync(TimeSpan.FromSeconds(5));
-
-        Assert.Equal(2, asks); // dopo la risposta passa al file successivo
     }
 }

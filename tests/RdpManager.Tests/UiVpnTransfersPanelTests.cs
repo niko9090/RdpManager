@@ -132,7 +132,7 @@ public sealed class UiVpnTransfersPanelTests : IDisposable
             send.PerformClick();
             PumpUntil(() => server.Files.Count == 1 && manager.Transfers.Count == 0);
 
-            Assert.Contains(All(form).OfType<Label>(), l => l.Text == "«foto.jpg» inviato a PC-AZIENDA. Il PC deve accettarlo."
+            Assert.Contains(All(form).OfType<Label>(), l => l.Text == "«foto.jpg» inviato a PC-AZIENDA."
                                                            || l.Text == "Invio di «foto.jpg» a PC-AZIENDA cominciato.");
             Assert.Equal("foto.jpg", server.Files.Values.Single().Name);
             PumpUntil(() => !form.TransfersPanel!.Visible);

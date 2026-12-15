@@ -59,6 +59,7 @@ internal sealed class FakeFilesServer : HttpMessageHandler
     public List<long> SavedParts { get; } = [];
     public List<string> Ranges { get; } = [];
     public List<string> Done { get; } = [];
+    public List<string> Rejected { get; } = [];
     public List<string> Deleted { get; } = [];
     public List<string> Completes { get; } = [];
     public int MaxPutsAtOnce, MaxRangesAtOnce;
@@ -144,6 +145,17 @@ internal sealed class FakeFilesServer : HttpMessageHandler
                 if (!Files.ContainsKey(doneId))
                     return NotFound();
                 PickUp(doneId);
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+        }
+        if (parts is ["v1", "vpn", "files", var rid, "reject"] && method == HttpMethod.Post)
+        {
+            lock (_lock)
+            {
+                Rejected.Add(rid);
+                if (!Files.ContainsKey(rid))
+                    return NotFound();
+                PickUp(rid);
                 return new HttpResponseMessage(HttpStatusCode.NoContent);
             }
         }
@@ -453,6 +465,8 @@ public sealed class VpnTransfersTests : IDisposable
     private readonly VpnFileTransferClient _client;
     private readonly List<TimeSpan> _delays = [];
     private readonly List<string> _notices = [];
+    /// <summary>I file in arrivo salvati (<see cref="VpnTransferManager.Received"/>): nome e percorso.</summary>
+    private readonly List<(string Name, string Path)> _received = [];
     private readonly List<VpnTransferManager> _managers = [];
     private int _parallel = 4;
 
@@ -493,6 +507,11 @@ public sealed class VpnTransfersTests : IDisposable
         {
             lock (_notices)
                 _notices.Add(line);
+        };
+        m.Received += (t, path) =>
+        {
+            lock (_received)
+                _received.Add((t.Name, path));
         };
         _managers.Add(m);
         return m;
@@ -545,7 +564,7 @@ public sealed class VpnTransfersTests : IDisposable
         Assert.Equal(await File.ReadAllBytesAsync(path), stored.Data);
         Assert.Equal(("PC-AZIENDA", "relazione.bin"), (stored.To, stored.Name));
         Assert.Equal(Enumerable.Range(0, 10).Select(i => (long)i), _server.Puts.Order());
-        Assert.Contains("«relazione.bin» inviato a PC-AZIENDA. Il PC deve accettarlo.", _notices);
+        Assert.Contains("«relazione.bin» inviato a PC-AZIENDA.", _notices);
         Assert.Empty(m.Transfers);
         Assert.Empty(Directory.GetFiles(State));                  // finito: niente stato da riprendere
     }
@@ -680,7 +699,7 @@ public sealed class VpnTransfersTests : IDisposable
         Assert.False(t.CanPause);
         Assert.Equal(await File.ReadAllBytesAsync(path), _server.Files.Values.Single().Data);
         Assert.Contains("POST v1/vpn/files", _server.Calls);
-        Assert.Contains("«relazione.bin» inviato a PC-AZIENDA. Il PC deve accettarlo.", _notices);
+        Assert.Contains("«relazione.bin» inviato a PC-AZIENDA.", _notices);
     }
 
     [Fact]
@@ -861,7 +880,7 @@ public sealed class VpnTransfersTests : IDisposable
 
         Assert.Equal([0, 1, 2], _server.Puts);                  // dopo il 409 nessun altro pezzo, e nessuno rimandato
         Assert.Single(_server.Completes);                       // complete risponde di nuovo 201
-        Assert.Contains("«relazione.bin» inviato a PC-AZIENDA. Il PC deve accettarlo.", _notices);
+        Assert.Contains("«relazione.bin» inviato a PC-AZIENDA.", _notices);
         Assert.Empty(_delays);
         Assert.Empty(Directory.GetFiles(State));
     }
@@ -947,7 +966,7 @@ public sealed class VpnTransfersTests : IDisposable
         Assert.Empty(_server.Deleted);
         Assert.Equal(pickedUp
             ? "Il server non ha più «relazione.bin»: era già completo, quindi probabilmente PC-AZIENDA l'ha già ricevuto."
-            : "«relazione.bin» inviato a PC-AZIENDA. Il PC deve accettarlo.", Assert.Single(_notices));
+            : "«relazione.bin» inviato a PC-AZIENDA.", Assert.Single(_notices));
         Assert.Empty(Directory.GetFiles(State));
     }
 
@@ -1036,7 +1055,8 @@ public sealed class VpnTransfersTests : IDisposable
         Assert.Equal(4, _server.MaxRangesAtOnce);
         Assert.Equal(1, m.HashesComputed);                      // con X-File-Sha256 l'impronta si controlla
         Assert.Equal([file.Id], _server.Done);
-        Assert.Contains("File salvato in " + saved, _notices);
+        Assert.Equal([("foto.jpg", saved)], _received);         // un solo avviso, quello a file salvato
+        Assert.Empty(_notices);
         Assert.Empty(Directory.GetFiles(Arrivals, "*.part"));
         Assert.False(m.Knows(file.Id));
     }
@@ -1140,6 +1160,8 @@ public sealed class VpnTransfersTests : IDisposable
         Assert.Contains($"POST v1/vpn/files/{file.Id}/accept", _server.Calls);
         Assert.Equal(data, await File.ReadAllBytesAsync(Path.Combine(Arrivals, "foto.jpg")));
         Assert.Empty(Directory.GetFiles(Arrivals, "*.part"));
+        Assert.Equal([("foto.jpg", Path.Combine(Arrivals, "foto.jpg"))], _received); // anche qui un solo avviso
+        Assert.Empty(_notices);
     }
 
     [Fact]
@@ -1152,7 +1174,7 @@ public sealed class VpnTransfersTests : IDisposable
     }
 
     [Fact]
-    public async Task Ricezione_Annulla_SiCancellaIlFileParziale()
+    public async Task Ricezione_Rifiuta_SiCancellaIlFileParziale_ESiRifiutaSulServer()
     {
         _parallel = 1;
         var (file, _) = Offered(60);
@@ -1167,12 +1189,56 @@ public sealed class VpnTransfersTests : IDisposable
         var t = m.Receive(file, Arrivals);
         await Until(() => _server.Ranges.Contains("20-29"));
 
+        Assert.Equal("Rifiuta", VpnTransferText.CancelText(t));   // per chi riceve il pulsante è «Rifiuta»
         await m.CancelAsync(t);
 
         Assert.Empty(Directory.GetFiles(Arrivals));
         Assert.Empty(m.Transfers);
         Assert.Empty(_server.Done);
-        Assert.True(_server.Files.ContainsKey(file.Id));          // resta in arrivo sul server
+        Assert.Equal([file.Id], _server.Rejected);                // rifiutato: il server non lo propone più
+        Assert.False(_server.Files.ContainsKey(file.Id));
+        Assert.Empty(_received);
+    }
+
+    [Fact]
+    public async Task Ricezione_RifiutoCheNonArrivaAlServer_SiDice()
+    {
+        _parallel = 1;
+        var (file, _) = Offered(60);
+        var hold = new TaskCompletionSource();
+        _server.BeforeRange = async (from, ct) =>
+        {
+            if (from >= 20)
+                await hold.Task.WaitAsync(ct);
+            return null;
+        };
+        using var client = new VpnFileTransferClient("https://server.example.com:8443", "Ufficio", new RejectFailsHandler(_server));
+        var m = Manager(client);
+        var t = m.Receive(file, Arrivals);
+        await Until(() => _server.Ranges.Contains("20-29"));
+
+        await m.CancelAsync(t);
+
+        Assert.Empty(m.Transfers);
+        Assert.Contains(_notices, n => n.Contains("non è stato rifiutato") && n.Contains("foto.jpg"));
+    }
+
+    /// <summary>Come il server finto, ma il rifiuto non arriva (server giù proprio in quel momento).</summary>
+    private sealed class RejectFailsHandler(FakeFilesServer inner) : DelegatingHandler(inner)
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            request.RequestUri!.AbsolutePath.EndsWith("/reject", StringComparison.Ordinal)
+                ? throw new HttpRequestException("connessione rifiutata")
+                : base.SendAsync(request, ct);
+    }
+
+    [Fact]
+    public void Invio_IlPulsanteResta_Annulla()
+    {
+        var m = Manager();
+        var t = m.Send("PC-AZIENDA", "PC-AZIENDA", NewFile(30));
+
+        Assert.Equal("Annulla", VpnTransferText.CancelText(t));
     }
 
     [Fact]
@@ -1301,7 +1367,7 @@ public sealed class VpnTransfersTests : IDisposable
     }
 
     [Fact]
-    public async Task FileInArrivo_Accettato_DiventaUnTrasferimento_EQuelliGiaInCorsoNonSiChiedono()
+    public async Task FileInArrivo_SiRiceveDaSolo_EQuelliGiaInCorsoNonRipartono()
     {
         var (file, data) = Offered(25);
         var (other, _) = Offered(12, "altro.bin");
@@ -1314,32 +1380,22 @@ public sealed class VpnTransfersTests : IDisposable
             return null;
         };
         m.Receive(other, Arrivals);                              // già in corso (per esempio ripreso dopo un riavvio)
-        var asked = new List<string>();
-        var accepted = new List<string>();
+        var started = new List<string>();
         var c = new IncomingFilesCoordinator(() => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>([file, other]),
-            (f, _) =>
+            () => Arrivals,
+            (f, folder) =>
             {
-                asked.Add(f.Id);
-                return Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Accept, Arrivals));
-            },
-            (f, _, _) =>
-            {
-                accepted.Add(f.Id);
-                return Task.FromResult("");
-            },
-            (_, _) => Task.CompletedTask, _ => { },
-            receive: (f, folder) =>
-            {
+                started.Add(f.Id);
                 m.Receive(f, folder);
                 return Task.CompletedTask;
             },
+            _ => { },
             known: m.Knows);
 
         await c.CheckAsync();
 
-        Assert.Equal([file.Id], asked);
-        Assert.Empty(accepted);                                   // non più la rotta vecchia tutta d'un fiato
+        Assert.Equal([file.Id], started);                         // niente domande; quello già in corso non riparte
         Assert.True(m.Knows(file.Id));
         hold.SetResult();
         foreach (var t in m.Transfers)

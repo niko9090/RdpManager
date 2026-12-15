@@ -5,6 +5,14 @@
 **Un solo nuovo accesso quando l'accesso scade durante un file**
 - Se l'accesso all'account scade mentre i pezzi di un file vanno o vengono, RdpManager rifà l'accesso una volta sola: i pezzi lo aspettano tutti e riprovano col nuovo. Prima ogni pezzo rifaceva il suo, fino a 8 accessi insieme.
 
+**I file in arrivo si salvano da soli, senza domande**
+- Un file mandato da un altro PC si scarica da solo appena è pronto sul server: anche con la Plancia chiusa, con RdpManager nascosto nell'area di notifica e con il programma bloccato dal PIN. Niente più finestra «File in arrivo» con «Accetta» e «Rifiuta», niente scelta della cartella e niente conferme. I messaggi di testo aspettano lo sblocco del PIN.
+- Il file va nella cartella scelta in Impostazioni › Generale › «Cartella dei file in arrivo». Se è vuota va nella cartella Download dell'utente; su Linux quella di XDG_DOWNLOAD_DIR, altrimenti ~/Download o ~/Downloads. Se c'è già un file con lo stesso nome, quello nuovo diventa «nome (1)»: non si sovrascrive niente.
+- A file salvato compare solo un avviso «Ricevuto «nome» da PC»: il fumetto dell'area di notifica su Windows, una notifica del desktop su Linux. Cliccandolo si apre la cartella. Su Linux senza notify-send l'avviso va nella barra di stato.
+- Un file che non vuoi si può ancora rifiutare dall'elenco «Trasferimenti» della Plancia: per i file in arrivo il pulsante si chiama «Rifiuta», cancella la parte già scaricata e il server non lo propone più.
+- Chi manda il file vede «nome inviato a PC», senza più «Il PC deve accettarlo».
+- Vale con i pezzi (rdpm-sync 1.4.0) e con un server più vecchio.
+
 ## 1.25.0 (15/12/2026)
 
 **La riconferma della VPN arriva anche quando il tunnel non porta niente**
@@ -24,7 +32,7 @@
 - Su Linux l'AppImage si aggiorna da sola nello stesso modo e il programma si riapre quando non ci sono sessioni. I pacchetti .deb e .rpm chiedono la password di amministratore, quindi mostrano solo una riga nella barra di stato e si installano da *Aiuto, Controlla aggiornamenti*. Anche lì le sessioni aperte non si chiudono più.
 
 **File fra i PC senza limite di grandezza, a pezzi, con pausa e ripresa**
-- I file che mandi dalla Plancia con «Invia file…» e quelli in arrivo che accetti non hanno più limiti di grandezza: passano a pezzi da 8 MB, 4 alla volta, ognuno controllato col suo SHA-256. Quanti pezzi alla volta (da 1 a 8) si sceglie in Impostazioni › Generale › «File fra i PC».
+- I file che mandi dalla Plancia con «Invia file…» e quelli che arrivano dagli altri PC non hanno più limiti di grandezza: passano a pezzi da 8 MB, 4 alla volta, ognuno controllato col suo SHA-256. Quanti pezzi alla volta (da 1 a 8) si sceglie in Impostazioni › Generale › «File fra i PC».
 - Nella Plancia, sotto l'elenco dei PC, «Trasferimenti» mostra ogni file che va o viene: nome, a chi o da chi, barra, velocità e tempo che manca, con «Pausa», «Riprendi» e «Annulla». I trasferimenti continuano anche a Plancia chiusa; a trasferimento finito la riga sparisce con il messaggio di sempre.
 - Con «Riprendi», e da soli dopo un riavvio dell'app o del PC, si mandano o si scaricano solo i pezzi che mancano. Quelli messi in pausa restano in pausa. Se la rete cade o il server si riavvia, il pezzo si riprova da solo, con attese che crescono fino a un minuto, finché non metti in pausa o annulli.
 - Il file in arrivo si scrive in «nome.part» nella cartella scelta e prende il nome vero solo se l'impronta coincide con quella del server. Se non coincide si riscarica tutto una volta; se ancora non torna, RdpManager dice «File arrivato rovinato» e il file resta sul server.

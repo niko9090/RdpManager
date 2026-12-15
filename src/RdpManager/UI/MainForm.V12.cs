@@ -483,7 +483,11 @@ public sealed partial class MainForm
             _tray = new NotifyIcon { Icon = Icon, Text = "RdpManager", ContextMenuStrip = _trayMenu, Visible = true };
             _tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
             _tray.BalloonTipClicked += (_, _) => OnBalloonClicked();
-            _tray.BalloonTipClosed += (_, _) => _balloonOpensWindow = false;
+            _tray.BalloonTipClosed += (_, _) =>
+            {
+                _balloonOpensWindow = false;
+                _balloonFolder = null;
+            };
         }
         else if (!_doc.Settings.ShowTrayIcon && _tray is not null)
         {
@@ -651,6 +655,7 @@ public sealed partial class MainForm
         {
             _trayHintShown = true;
             _balloonOpensWindow = false;
+            _balloonFolder = null;
             _tray!.ShowBalloonTip(4000, ClosePolicy.TrayHintTitle, ClosePolicy.TrayHintText, ToolTipIcon.Info);
         }
         return true;

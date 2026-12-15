@@ -156,6 +156,7 @@ internal sealed class VpnTransfersPanel : Panel
             ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             Pause.Click += (_, _) => manager.Pause(_t);
             Resume.Click += (_, _) => manager.Resume(_t);
+            Cancel.Text = VpnTransferText.CancelText(t); // «Rifiuta» per un file in arrivo
             Cancel.Click += async (_, _) =>
             {
                 Cancel.Enabled = Pause.Enabled = Resume.Enabled = false;

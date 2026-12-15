@@ -129,17 +129,21 @@ public class VpnTextMessageTests : IDisposable
     {
         public List<IncomingFile> Server = [];
         public Dictionary<string, string> Contents = [];
-        public List<string> Asked = [], Folders = [], Notices = [];
+        /// <summary>I file ricevuti come file normali (senza domande).</summary>
+        public List<string> Files = [], Folders = [], Notices = [];
         public List<(string From, string Text)> Shown = [];
         public Queue<Exception> AcceptErrors = new();
         public Func<Task> ShowGate = () => Task.CompletedTask;
         public bool WithText = true;
+        public bool Locked;
 
         public IncomingFilesCoordinator Build() => new(
             () => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>(Server.ToList()),
-            (f, _) => { Asked.Add(f.Id); return Task.FromResult(new IncomingFileDecision(IncomingFileChoice.Later)); },
-            async (f, folder, ct) =>
+            () => "/arrivi",
+            (f, _) => { Files.Add(f.Id); return Task.CompletedTask; },
+            Notices.Add,
+            accept: async (f, folder, ct) =>
             {
                 Folders.Add(folder);
                 if (AcceptErrors.TryDequeue(out var error))
@@ -149,9 +153,8 @@ public class VpnTextMessageTests : IDisposable
                 await File.WriteAllTextAsync(path, Contents.GetValueOrDefault(f.Id, ""), Encoding.UTF8, ct);
                 return path;
             },
-            (_, _) => Task.CompletedTask,
-            Notices.Add,
-            WithText ? async (f, text, _) => { Shown.Add((f.From, text)); await ShowGate(); } : null);
+            showText: WithText ? async (f, text, _) => { Shown.Add((f.From, text)); await ShowGate(); } : null,
+            textLater: () => Locked);
     }
 
     [Fact]
@@ -161,7 +164,7 @@ public class VpnTextMessageTests : IDisposable
 
         await rig.Build().CheckAsync();
 
-        Assert.Empty(rig.Asked);
+        Assert.Empty(rig.Files);
         Assert.Equal([("Casa", "riga uno\nriga due")], rig.Shown);
         var folder = Assert.Single(rig.Folders);
         Assert.StartsWith(Path.GetTempPath(), folder, StringComparison.OrdinalIgnoreCase);
@@ -188,7 +191,7 @@ public class VpnTextMessageTests : IDisposable
 
         await rig.Build().CheckAsync();
 
-        Assert.Equal(["big", "txt"], rig.Asked);
+        Assert.Equal(["big", "txt"], rig.Files);
         Assert.Empty(rig.Shown);
         Assert.Empty(rig.Folders);
     }
@@ -200,8 +203,23 @@ public class VpnTextMessageTests : IDisposable
 
         await rig.Build().CheckAsync();
 
-        Assert.Equal(["t1"], rig.Asked);
+        Assert.Equal(["t1"], rig.Files);
         Assert.Empty(rig.Folders);
+    }
+
+    [Fact]
+    public async Task Testo_col_programma_bloccato_aspetta_lo_sblocco()
+    {
+        var rig = new Rig { Server = [Text("t1")], Contents = { ["t1"] = "ciao" }, Locked = true };
+        var c = rig.Build();
+
+        await c.CheckAsync();
+        Assert.Empty(rig.Shown);   // col PIN il testo non compare sopra la schermata di blocco
+        Assert.Empty(rig.Folders); // e resta sul server
+
+        rig.Locked = false;
+        await c.CheckAsync();
+        Assert.Equal([("Casa", "ciao")], rig.Shown);
     }
 
     [Fact]

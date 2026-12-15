@@ -136,15 +136,14 @@ public class VpnFileTransferViewModelTests
     }
 
     [Fact]
-    public async Task Avviso_in_arrivo_nell_interfaccia_nulla_registra_la_richiesta_e_risponde()
+    public void Notifica_di_file_ricevuto_nell_interfaccia_nulla_si_registra()
     {
-        var ui = new NullShellUi { IncomingFileAnswer = new IncomingFileDecision(IncomingFileChoice.Accept, "/tmp/in") };
-        var file = new IncomingFile("id1", "casa", "a.txt", 10, Now);
+        var ui = new NullShellUi();
 
-        var decision = await ui.AskIncomingFileAsync(file);
+        Assert.True(ui.NotifyFileReceived("Ricevuto «a.txt» da casa", "/tmp/in/a.txt"));
+        ui.NotificationsAvailable = false;
+        Assert.False(ui.NotifyFileReceived("Ricevuto «b.txt» da casa", "/tmp/in/b.txt"));
 
-        Assert.Equal(IncomingFileChoice.Accept, decision.Choice);
-        Assert.Equal("/tmp/in", decision.Folder);
-        Assert.Same(file, Assert.Single(ui.IncomingFilePrompts));
+        Assert.Equal([("Ricevuto «a.txt» da casa", "/tmp/in/a.txt"), ("Ricevuto «b.txt» da casa", "/tmp/in/b.txt")], ui.FileReceivedNotices);
     }
 }

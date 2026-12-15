@@ -18,8 +18,12 @@ public interface IShellUi
 
     Task ShowWorkspacesAsync(WorkspacesViewModel workspaces);
 
-    /// <summary>Avviso «File in arrivo» con mittente, nome e dimensione: «Accetta» (con la cartella scelta) o «Rifiuta»; chiuderlo vale «più tardi».</summary>
-    Task<IncomingFileDecision> AskIncomingFileAsync(IncomingFile file);
+    /// <summary>
+    /// L'unico avviso di un file arrivato da un altro PC (che si riceve da solo, senza domande): una notifica del desktop
+    /// con <paramref name="title"/>; cliccandola si apre la cartella di <paramref name="savedPath"/>. Falso se il desktop non
+    /// ha le notifiche: chi chiama lo dice nella barra di stato.
+    /// </summary>
+    bool NotifyFileReceived(string title, string savedPath);
 
     /// <summary>Selettore di cartella; null se annullato.</summary>
     Task<string?> PickFolderAsync(string title, string? startFolder);
@@ -142,14 +146,19 @@ public class NullShellUi : IShellUi
     public virtual Task ShowVpnDashboardAsync(VpnDashboardViewModel dashboard) => Task.CompletedTask;
     public virtual Task ShowWorkspacesAsync(WorkspacesViewModel workspaces) => Task.CompletedTask;
 
-    public IncomingFileDecision IncomingFileAnswer { get; set; } = new(IncomingFileChoice.Later);
-    public List<IncomingFile> IncomingFilePrompts { get; } = [];
     public string? FolderAnswer { get; set; }
 
-    public virtual Task<IncomingFileDecision> AskIncomingFileAsync(IncomingFile file)
+    /// <summary>Le notifiche «Ricevuto…» date (titolo e percorso del file).</summary>
+    public List<(string Title, string Path)> FileReceivedNotices { get; } = [];
+
+    /// <summary>Per le prove: falso = un desktop senza notifiche.</summary>
+    public bool NotificationsAvailable { get; set; } = true;
+
+    public virtual bool NotifyFileReceived(string title, string savedPath)
     {
-        IncomingFilePrompts.Add(file);
-        return Task.FromResult(IncomingFileAnswer);
+        lock (FileReceivedNotices)
+            FileReceivedNotices.Add((title, savedPath));
+        return NotificationsAvailable;
     }
 
     public virtual Task<string?> PickFolderAsync(string title, string? startFolder) => Task.FromResult(FolderAnswer);

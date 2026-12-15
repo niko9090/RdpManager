@@ -130,6 +130,7 @@ public sealed partial class MainForm
         {
             LastBalloonTitle = UpdateTexts.Offer(ready.Release.Version);
             _balloonOpensWindow = true;
+            _balloonFolder = null;
             _tray.ShowBalloonTip(6000, LastBalloonTitle, "Apri RdpManager per installarlo: l'avviso è in alto nella finestra.", ToolTipIcon.Info);
         }
     }
@@ -139,6 +140,12 @@ public sealed partial class MainForm
 
     private void OnBalloonClicked()
     {
+        if (_balloonFolder is { } received)
+        {
+            _balloonFolder = null; // fumetto «Ricevuto…»: si apre la cartella del file
+            OpenReceivedFile(received);
+            return;
+        }
         if (!_balloonOpensWindow)
             return;
         _balloonOpensWindow = false;

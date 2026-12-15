@@ -185,6 +185,15 @@ public sealed class AppSettings
     /// </summary>
     public int FileTransferParts { get; set; } = VpnTransferManager.DefaultParallel;
 
+    // --- Dopo la 1.25 ---
+
+    /// <summary>
+    /// La cartella dove vanno da soli, senza domande, i file che arrivano dagli altri PC (null = quella dei download,
+    /// <see cref="VpnFileModel.DownloadsFolder"/>). Vale per questo PC e non si esporta: un percorso di un PC non ha senso
+    /// su un altro.
+    /// </summary>
+    public string? ReceivedFilesFolder { get; set; }
+
     /// <summary>La mappa dei gesti a più dita (predefiniti se non è mai stata cambiata).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public TouchGestureMap GestureMap
@@ -215,6 +224,7 @@ public sealed class AppSettings
         copy.TouchMode = TouchMode.Auto; // dipende dallo schermo di questo PC
         copy.TouchGestures = null;
         copy.LastLaunchedVersion = null; // vale per questo PC
+        copy.ReceivedFilesFolder = null; // un percorso di questo PC
         copy.FullScreenBar = Bar.Clone();
         return copy;
     }
@@ -299,6 +309,7 @@ public sealed class AppSettings
         LockAfterMinutes = Math.Clamp(LockAfterMinutes, 0, 24 * 60);
         SidebarWidth = Math.Clamp(SidebarWidth, WindowSidebar.MinWidth, WindowSidebar.MaxWidth);
         FileTransferParts = Math.Clamp(FileTransferParts, 1, VpnTransferManager.MaxParallel);
+        ReceivedFilesFolder = string.IsNullOrWhiteSpace(ReceivedFilesFolder) ? null : ReceivedFilesFolder.Trim();
         TouchMode = TouchPolicy.Normalize(TouchMode);
         if (TouchGestures is { Count: 0 })
             TouchGestures = null;
