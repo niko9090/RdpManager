@@ -322,6 +322,8 @@ public sealed class AvaloniaShellUi : IShellUi
 
     public bool IsInUse => Invoke(() => Owner?.IsActive == true || DialogTracker.Count > 0);
 
+    public void Post(Action action) => Dispatcher.UIThread.Post(action);
+
     public Task<SessionTabViewModel?> ShowOverviewAsync(IReadOnlyList<SessionTabViewModel> tabs, SessionTabViewModel? selected) =>
         OverviewWindow.ShowAsync(RequireOwner(), tabs, selected);
 }

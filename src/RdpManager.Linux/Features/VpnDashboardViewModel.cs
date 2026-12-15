@@ -49,11 +49,17 @@ public sealed class VpnDashboardViewModel : ViewModelBase
 
     /// <param name="send">Invia il file (nome del PC, percorso): senza, «Invia file…» non c'è.</param>
     /// <param name="pickFile">Sceglie il file da inviare al PC indicato; null se annullato.</param>
+    /// <param name="transfers">
+    /// «Trasferimenti»: con questo «Invia file…» comincia un invio a pezzi (con pausa e ripresa) al posto di <paramref name="send"/>.
+    /// </param>
     public VpnDashboardViewModel(Func<bool> signedIn, Func<CancellationToken, Task<IReadOnlyList<VpnDashboardDevice>>> load,
         Func<DateTimeOffset>? now = null, Func<string, string, CancellationToken, Task>? send = null,
         Func<string, Task<string?>>? pickFile = null, Func<IReadOnlyDictionary<string, string>>? names = null,
-        Func<VpnDashboardRow, string, bool>? rename = null, Func<string, string, Task<string?>>? askName = null)
+        Func<VpnDashboardRow, string, bool>? rename = null, Func<string, string, Task<string?>>? askName = null,
+        VpnTransfersViewModel? transfers = null)
     {
+        Transfers = transfers;
+        send ??= transfers is null ? null : (_, _, _) => Task.CompletedTask;
         _names = names ?? (() => new Dictionary<string, string>());
         _rename = rename;
         _askName = rename is null ? null : askName;
@@ -70,6 +76,11 @@ public sealed class VpnDashboardViewModel : ViewModelBase
     }
 
     public RelayCommand SendFileCommand { get; }
+
+    /// <summary>«Trasferimenti» (null = la Plancia non li mostra).</summary>
+    public VpnTransfersViewModel? Transfers { get; }
+
+    public bool HasTransfersFeature => Transfers is not null;
     public RelayCommand RenameCommand { get; }
     public RelayCommand ResetNameCommand { get; }
 
@@ -147,6 +158,21 @@ public sealed class VpnDashboardViewModel : ViewModelBase
         if (string.IsNullOrEmpty(path))
             return;
         var fileName = Path.GetFileName(path);
+        if (Transfers is { } transfers)
+        {
+            SendErrorText = null;
+            try
+            {
+                transfers.Send(to, pc.Name, path);
+                SendInfoText = VpnTransferText.SendStarted(pc.Name, fileName);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                SendInfoText = "";
+                SendErrorText = VpnFileModel.SendError(ex);
+            }
+            return;
+        }
         _sending = true;
         SendErrorText = null;
         SendInfoText = $"Invio di «{fileName}» a {to}…";
@@ -230,7 +256,18 @@ public sealed class VpnDashboardViewModel : ViewModelBase
     }
 
     /// <summary>Ferma una lettura in corso (alla chiusura della finestra).</summary>
-    public void Cancel() => _cts.Cancel();
+    public void Cancel()
+    {
+        _cts.Cancel();
+        Transfers?.Dispose();
+    }
+
+    /// <summary>Un messaggio dei trasferimenti (inviato, salvato, errore) mentre la Plancia è aperta.</summary>
+    public void ShowTransferNotice(string text)
+    {
+        SendErrorText = null;
+        SendInfoText = text;
+    }
 
     public async Task RefreshAsync()
     {

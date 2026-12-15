@@ -8,6 +8,8 @@ namespace RdpManager.UI;
 /// Si aggiorna da sola ogni 30 secondi finché è aperta. Da ogni PC si apre il desktop remoto, si inviano file e lo si
 /// rinomina: i PC del proprio account cambiano nome sul server (lo vedono tutti i PC dell'account), per quelli degli altri
 /// si sceglie il nome da mostrare, che è il nome della connessione nella cartella marshmelloVPN, sincronizzato con gli altri PC.
+/// Con il gestore dei trasferimenti, sotto l'elenco c'è «Trasferimenti» (<see cref="VpnTransfersPanel"/>): i file inviati e
+/// ricevuti, a pezzi, con pausa, ripresa e annulla.
 /// </summary>
 internal sealed class VpnDashboardForm : TouchForm
 {
@@ -18,6 +20,7 @@ internal sealed class VpnDashboardForm : TouchForm
     private readonly Func<string, string, CancellationToken, Task>? _sendFile;
     private readonly Func<IReadOnlyDictionary<string, string>> _names;
     private readonly Func<VpnDashboardRow, string, bool>? _rename;
+    private readonly VpnTransferManager? _transfers;
 
     private readonly ListView _list = new()
     {
@@ -83,12 +86,14 @@ internal sealed class VpnDashboardForm : TouchForm
 
     public VpnDashboardForm(Func<bool> signedIn, Func<CancellationToken, Task<IReadOnlyList<VpnDashboardDevice>>> load,
         Action<string, string> open, Func<DateTimeOffset>? now = null, Func<string, string, CancellationToken, Task>? sendFile = null,
-        Func<IReadOnlyDictionary<string, string>>? names = null, Func<VpnDashboardRow, string, bool>? rename = null)
+        Func<IReadOnlyDictionary<string, string>>? names = null, Func<VpnDashboardRow, string, bool>? rename = null,
+        VpnTransferManager? transfers = null)
     {
         _signedIn = signedIn;
         _load = load;
         _open = open;
-        _sendFile = sendFile;
+        _transfers = transfers;
+        _sendFile = sendFile ?? (transfers is null ? null : (_, _, _) => Task.CompletedTask);
         _names = names ?? (() => new Dictionary<string, string>());
         _rename = rename;
         _now = now ?? (() => DateTimeOffset.UtcNow);
@@ -101,8 +106,8 @@ internal sealed class VpnDashboardForm : TouchForm
             _list.Columns.Add(text, width);
         _list.SmallImageList = StatusImages();
 
-        _sendFileButton.Visible = sendFile is not null;
-        _miSend.Visible = sendFile is not null;
+        _sendFileButton.Visible = _sendFile is not null;
+        _miSend.Visible = _sendFile is not null;
         _list.ContextMenuStrip = new ContextMenuStrip();
         _list.ContextMenuStrip.Items.AddRange([_miOpen, _miRename, _miReset, _miSend, new ToolStripSeparator(), _miCopy]);
         _list.ContextMenuStrip.Opening += (_, e) => e.Cancel = SelectedRow is null;
@@ -142,6 +147,8 @@ internal sealed class VpnDashboardForm : TouchForm
         Controls.Add(_list);
         Controls.Add(_message);
         Controls.Add(top);
+        if (transfers is not null)
+            Controls.Add(TransfersPanel = new VpnTransfersPanel(transfers, _now));
         Controls.Add(local);
         Controls.Add(buttons);
         CancelButton = _close;
@@ -256,23 +263,66 @@ internal sealed class VpnDashboardForm : TouchForm
 
     private bool _sending;
 
-    /// <summary>«Invia file…»: sceglie il file, lo manda al PC selezionato e dice com'è andata sotto l'elenco.</summary>
+    /// <summary>«Trasferimenti» (null senza gestore).</summary>
+    internal VpnTransfersPanel? TransfersPanel { get; }
+
+    /// <summary>Un messaggio dei trasferimenti (inviato, salvato, errore) sotto l'elenco, mentre la Plancia è aperta.</summary>
+    internal void ShowTransferNotice(string text, bool error = false)
+    {
+        if (IsDisposed)
+            return;
+        _message.ForeColor = error ? Color.Firebrick : SystemColors.ControlText;
+        _message.Text = text;
+        _message.Visible = true;
+    }
+
+    /// <summary>Per le prove: «Invia file…» col file già scelto.</summary>
+    internal Func<string, string?>? PickFileForTests { get; set; }
+
+    /// <summary>
+    /// «Invia file…»: sceglie il file e lo manda al PC selezionato. Con i trasferimenti comincia l'invio a pezzi e
+    /// l'avanzamento è in «Trasferimenti»; senza, aspetta la fine e dice com'è andata sotto l'elenco.
+    /// </summary>
     private async Task SendFileAsync()
     {
         if (_sendFile is null || _sending || SelectedRow is not { } row)
             return;
-        using var dlg = new OpenFileDialog { Title = $"Invia a {row.Name}", CheckFileExists = true };
-        if (dlg.ShowDialog(this) != DialogResult.OK)
+        string path;
+        if (PickFileForTests is { } pick)
+        {
+            if (pick(row.Name) is not { } chosen)
+                return;
+            path = chosen;
+        }
+        else
+        {
+            using var dlg = new OpenFileDialog { Title = $"Invia a {row.Name}", CheckFileExists = true };
+            if (dlg.ShowDialog(this) != DialogResult.OK)
+                return;
+            path = dlg.FileName;
+        }
+        if (_transfers is not null)
+        {
+            try
+            {
+                _transfers.Send(row.Device, row.Name, path);
+                ShowTransferNotice(VpnTransferText.SendStarted(row.Name, Path.GetFileName(path)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ShowTransferNotice(VpnFileModel.SendError(ex), error: true);
+            }
             return;
+        }
         _sending = true;
         UpdateButtons();
         _message.ForeColor = SystemColors.ControlText;
-        _message.Text = $"Invio di «{Path.GetFileName(dlg.FileName)}» a {row.Name}…";
+        _message.Text = $"Invio di «{Path.GetFileName(path)}» a {row.Name}…";
         try
         {
-            await _sendFile(row.Device, dlg.FileName, _cts.Token);
+            await _sendFile(row.Device, path, _cts.Token);
             if (!IsDisposed)
-                _message.Text = VpnFileModel.SentText(row.Name, Path.GetFileName(dlg.FileName));
+                _message.Text = VpnFileModel.SentText(row.Name, Path.GetFileName(path));
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {

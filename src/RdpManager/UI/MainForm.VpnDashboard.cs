@@ -33,8 +33,7 @@ public sealed partial class MainForm
                     SaveConnections();
                 return devices;
             }, OpenVpnDashboardPc,
-            sendFile: (to, path, ct) => _sync.SendVpnFileAsync(to, path, ct),
-            names: () => VpnFolder.CustomNames(_doc), rename: RenameVpnPc)
+            names: () => VpnFolder.CustomNames(_doc), rename: RenameVpnPc, transfers: _transfers)
         {
             LocalVpn = LocalVpnInfo,
             IsOwn = row => _sync.IsOwnVpnDevice(row.Owner),

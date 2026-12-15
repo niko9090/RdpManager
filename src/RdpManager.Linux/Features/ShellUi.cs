@@ -64,6 +64,13 @@ public interface IShellUi
     /// <summary>Esegue <paramref name="action"/> sul thread dell'interfaccia e restituisce il risultato.</summary>
     T Invoke<T>(Func<T> action);
 
+    /// <summary>Esegue sul thread dell'interfaccia senza aspettare (predefinito: subito, come <see cref="Invoke{T}"/>).</summary>
+    void Post(Action action) => Invoke(() =>
+    {
+        action();
+        return 0;
+    });
+
     /// <summary>Panoramica delle sessioni: restituisce la scheda scelta, o null.</summary>
     Task<SessionTabViewModel?> ShowOverviewAsync(IReadOnlyList<SessionTabViewModel> tabs, SessionTabViewModel? selected);
 

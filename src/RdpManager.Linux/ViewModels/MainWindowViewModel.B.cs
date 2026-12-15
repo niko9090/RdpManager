@@ -124,11 +124,35 @@ public sealed partial class MainWindowViewModel
         _syncPoll = new Timer(_ => _ = RunSyncAsync(manual: false), null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
         _filesWatch = new Timer(_ => _ = CheckIncomingFilesAsync(), null, TimeSpan.FromSeconds(VpnDashboardModel.RefreshSeconds),
             TimeSpan.FromSeconds(VpnDashboardModel.RefreshSeconds));
+        Transfers.Load(); // i trasferimenti lasciati a metà ripartono da soli, tranne quelli messi in pausa
         _ = CheckUpdatesAtStartupAsync();
     }
 
     private Timer? _filesWatch;
     private IncomingFilesCoordinator? _incomingFiles;
+    private VpnTransferManager? _transfers;
+    private VpnDashboardViewModel? _openDashboard;
+
+    /// <summary>
+    /// I trasferimenti a pezzi dei file fra i PC (inviati dalla Plancia, ricevuti dopo «Accetta»): continuano a Plancia chiusa e
+    /// riprendono dopo un riavvio; l'avanzamento è nella Plancia, in «Trasferimenti».
+    /// </summary>
+    internal VpnTransferManager Transfers
+    {
+        get
+        {
+            if (_transfers is { } existing)
+                return existing;
+            var created = new VpnTransferManager(new VpnFileServer(SyncService), parallel: () => Document.Settings.FileTransferParts);
+            created.Notice += (_, text) =>
+            {
+                Notice(text);
+                if (_openDashboard is { } open && Ui is { } ui)
+                    ui.Post(() => open.ShowTransferNotice(text));
+            };
+            return _transfers = created;
+        }
+    }
 
     /// <summary>File in arrivo dagli altri PC dell'account: un giro ogni 30 s; l'avviso offre «Accetta» e «Rifiuta».</summary>
     internal async Task CheckIncomingFilesAsync()
@@ -141,7 +165,14 @@ public sealed partial class MainWindowViewModel
             (file, _) => Ui.AskIncomingFileAsync(file),
             (file, folder, ct) => SyncService.AcceptIncomingFileAsync(file, folder, ct),
             (file, ct) => SyncService.RejectIncomingFileAsync(file, ct),
-            Notice);
+            Notice,
+            receive: (file, folder) =>
+            {
+                Transfers.Receive(file, folder);
+                Notice(VpnTransferText.ReceiveStarted(file));
+                return Task.CompletedTask;
+            },
+            known: id => Transfers.Knows(id));
         try
         {
             await _incomingFiles.CheckAsync(_shutdown.Token);
@@ -244,6 +275,7 @@ public sealed partial class MainWindowViewModel
         _vpnWatch?.Dispose();
         _filesWatch?.Dispose();
         _relaunchWatch?.Dispose();
+        _transfers?.Dispose(); // lo stato è salvato: al prossimo avvio si riprende
         _sync?.Dispose();
     }
 
@@ -790,12 +822,21 @@ public sealed partial class MainWindowViewModel
                     Save();
                 return devices;
             },
-            send: (to, path, ct) => SyncService.SendVpnFileAsync(to, path, ct),
             pickFile: to => Ui.PickFileAsync($"Invia a {to}", "Tutti i file", "*"),
             names: () => VpnFolder.CustomNames(Document),
             rename: (row, name) => RenameVpnPc(row, name),
-            askName: (device, current) => _dialogs.PromptAsync("Rinomina PC", $"Nome da mostrare per «{device}» (vuoto = nome originale):", current));
-        await Ui.ShowVpnDashboardAsync(dashboard);
+            askName: (device, current) => _dialogs.PromptAsync("Rinomina PC", $"Nome da mostrare per «{device}» (vuoto = nome originale):", current),
+            transfers: new VpnTransfersViewModel(Transfers, action => Ui.Post(action)));
+        _openDashboard = dashboard;
+        try
+        {
+            await Ui.ShowVpnDashboardAsync(dashboard);
+        }
+        finally
+        {
+            _openDashboard = null;
+            dashboard.Transfers?.Dispose();
+        }
         if (dashboard.Chosen is { } pc)
             OpenVpnDashboardPc(pc.Name, pc.Address);
     });
@@ -1127,8 +1168,12 @@ public sealed partial class MainWindowViewModel
         int tabs = Ui.Invoke(() => Tabs.Count);
         if (tabs > 0)
             _relaunchQuietSinceUtc = now;
+        // File che vanno o vengono: la chiusura li metterebbe in attesa fino al prossimo avvio.
+        bool busy = _transfers is { AnyActive: true };
+        if (busy)
+            _relaunchQuietSinceUtc = now;
         bool inUse = !IsLocked && Ui.IsInUse;
-        var wait = AutoInstallPolicy.Check(new AutoInstallState(true, false, false, tabs, false, now - _relaunchQuietSinceUtc,
+        var wait = AutoInstallPolicy.Check(new AutoInstallState(true, false, busy, tabs, false, now - _relaunchQuietSinceUtc,
             inUse, TimeSpan.Zero), RelaunchQuietTime);
         if (wait != AutoInstallWait.None)
             return false;

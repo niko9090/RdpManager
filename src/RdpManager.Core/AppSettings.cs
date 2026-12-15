@@ -177,6 +177,14 @@ public sealed class AppSettings
     /// </summary>
     public string? LastLaunchedVersion { get; set; }
 
+    // --- Dalla 1.25 ---
+
+    /// <summary>
+    /// Quanti pezzi di un file si mandano o si scaricano alla volta negli scambi fra i PC (da 1 a
+    /// <see cref="VpnTransferManager.MaxParallel"/>; assente nei file di prima: <see cref="VpnTransferManager.DefaultParallel"/>).
+    /// </summary>
+    public int FileTransferParts { get; set; } = VpnTransferManager.DefaultParallel;
+
     /// <summary>La mappa dei gesti a più dita (predefiniti se non è mai stata cambiata).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public TouchGestureMap GestureMap
@@ -233,6 +241,7 @@ public sealed class AppSettings
         ConnectionOrder = src.ConnectionOrder;
         LockAfterMinutes = src.LockAfterMinutes;
         SidebarWidth = src.SidebarWidth;
+        FileTransferParts = src.FileTransferParts;
         FullScreenBar = src.Bar.Clone();
         PreferredMonitor = monitor;
         OpenSessions = open;
@@ -289,6 +298,7 @@ public sealed class AppSettings
             LockPin = null;
         LockAfterMinutes = Math.Clamp(LockAfterMinutes, 0, 24 * 60);
         SidebarWidth = Math.Clamp(SidebarWidth, WindowSidebar.MinWidth, WindowSidebar.MaxWidth);
+        FileTransferParts = Math.Clamp(FileTransferParts, 1, VpnTransferManager.MaxParallel);
         TouchMode = TouchPolicy.Normalize(TouchMode);
         if (TouchGestures is { Count: 0 })
             TouchGestures = null;

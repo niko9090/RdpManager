@@ -3,7 +3,7 @@
              xmlns:vm="using:RdpManager.Linux.ViewModels.Settings"
              x:Class="RdpManager.Linux.Dialogs.Settings.PaginaGenerale"
              x:DataType="vm:GeneralePageViewModel">
-  <!-- Pagina «Generale» (come Windows): area di notifica, richiamo rapido, elenco delle connessioni, avvio. -->
+  <!-- Pagina «Generale» (come Windows): area di notifica, richiamo rapido, elenco delle connessioni, avvio, file fra i PC. -->
   <StackPanel>
     <StackPanel Classes="group">
       <TextBlock Classes="groupTitle" Text="Area di notifica" />
@@ -47,6 +47,17 @@
       <StackPanel Classes="groupBody">
         <CheckBox Content="Riapri all'avvio le sessioni lasciate aperte" IsChecked="{Binding Startup.ReopenSessionsOnStartup}" />
         <TextBlock Classes="note" Text="Le sessioni aperte alla chiusura si riaprono da sole." />
+      </StackPanel>
+    </StackPanel>
+
+    <StackPanel Classes="group">
+      <TextBlock Classes="groupTitle" Text="File fra i PC" />
+      <StackPanel Classes="groupBody">
+        <WrapPanel Orientation="Horizontal" ItemSpacing="0">
+          <TextBlock Classes="caption" Text="Pezzi alla volta" />
+          <ComboBox Width="90" ItemsSource="{Binding Files.PartChoices}" SelectedIndex="{Binding Files.PartsIndex}" />
+        </WrapPanel>
+        <TextBlock Classes="note" Text="{Binding Files.Note}" />
       </StackPanel>
     </StackPanel>
   </StackPanel>

@@ -9,9 +9,9 @@ public abstract class ComposedSettingsPageViewModel : SettingsPageViewModel
     public override void Apply() { }
 }
 
-/// <summary>«Generale»: area di notifica, richiamo rapido, elenco delle connessioni, avvio.</summary>
-public sealed class GeneralePageViewModel(VassoioPageViewModel tray, ElencoPageViewModel list, AvvioPageViewModel startup)
-    : ComposedSettingsPageViewModel
+/// <summary>«Generale»: area di notifica, richiamo rapido, elenco delle connessioni, avvio, file fra i PC.</summary>
+public sealed class GeneralePageViewModel(VassoioPageViewModel tray, ElencoPageViewModel list, AvvioPageViewModel startup,
+    FilePageViewModel files) : ComposedSettingsPageViewModel
 {
     public override string Title => "Generale";
 
@@ -22,6 +22,8 @@ public sealed class GeneralePageViewModel(VassoioPageViewModel tray, ElencoPageV
     public ElencoPageViewModel List { get; } = list;
 
     public AvvioPageViewModel Startup { get; } = startup;
+
+    public FilePageViewModel Files { get; } = files;
 }
 
 /// <summary>«Schermo intero»: monitor e barra delle sessioni.</summary>

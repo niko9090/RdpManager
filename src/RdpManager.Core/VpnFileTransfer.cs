@@ -12,22 +12,37 @@ public sealed record IncomingFile(string Id, string From, string FileName, long 
 /// Scambio di file fra i PC della VPN tramite rdpm-sync (<c>/v1/vpn/files</c>, stesso token della plancia). Nessuna
 /// interfaccia: la usano sia Windows sia Linux. <paramref name="deviceName"/> è il nome di questo PC nella VPN.
 /// </summary>
-public sealed class VpnFileTransferClient : IDisposable
+public sealed partial class VpnFileTransferClient : IDisposable
 {
     private readonly HttpClient _http;
     private readonly string _device;
-    private readonly TimeSpan _quick, _transfer;
+    private readonly TimeSpan _quick, _idle, _complete;
 
+    /// <param name="timeout">Tempo massimo delle chiamate brevi (elenchi, stato, rifiuto…).</param>
+    /// <param name="idleTimeout">
+    /// Per i byte dei file (un pezzo, o un file intero con le rotte vecchie): tempo massimo <b>senza</b> byte che passano,
+    /// predefinito 2 minuti. Riparte a ogni blocco, quindi un file lungo su una rete lenta non scade mai (un limite sul tempo
+    /// totale sarebbe un limite di grandezza); una connessione ferma sì.
+    /// </param>
+    /// <param name="completeTimeout">
+    /// Tempo massimo di <c>complete</c> e del <c>DELETE</c> di un caricamento (predefinito <see cref="CloseTimeout"/>): il
+    /// server legge tutto il file per l'impronta, minuti per decine di GB, e il <c>DELETE</c> aspetta un <c>complete</c> in
+    /// corso. Scaduto, lo si richiede: un <c>complete</c> ripetuto aspetta il primo.
+    /// </param>
     public VpnFileTransferClient(string baseUrl, string deviceName, HttpMessageHandler? handler = null,
-        TimeSpan? timeout = null, TimeSpan? transferTimeout = null)
+        TimeSpan? timeout = null, TimeSpan? idleTimeout = null, TimeSpan? completeTimeout = null)
     {
         _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
         _http.BaseAddress = new Uri(SyncHttp.NormalizeUrl(baseUrl));
         _http.Timeout = Timeout.InfiniteTimeSpan; // i limiti sono per chiamata (sotto)
         _device = deviceName;
         _quick = timeout ?? TimeSpan.FromSeconds(15);
-        _transfer = transferTimeout ?? TimeSpan.FromMinutes(15);
+        _idle = idleTimeout ?? TimeSpan.FromMinutes(2);
+        _complete = completeTimeout ?? CloseTimeout;
     }
+
+    /// <summary>Tempo massimo predefinito di <c>complete</c> e del <c>DELETE</c> di un caricamento (almeno 30 minuti).</summary>
+    public static readonly TimeSpan CloseTimeout = TimeSpan.FromMinutes(60);
 
     private HttpRequestMessage Request(HttpMethod method, string path, string token)
     {
@@ -64,17 +79,27 @@ public sealed class VpnFileTransferClient : IDisposable
         }
     }
 
-    /// <summary>Invia il file al PC <paramref name="to"/> (un altro PC del tuo account).</summary>
+    /// <summary>
+    /// Invia il file al PC <paramref name="to"/> (un altro PC del tuo account) con la rotta vecchia, in una sola richiesta:
+    /// serve con un server senza le rotte a pezzi (<see cref="StartUploadAsync"/>). <paramref name="progress"/> riceve i
+    /// byte mandati man mano.
+    /// </summary>
     /// <exception cref="SyncServerException">Rifiutato dal server (file troppo grande, PC non trovato, accesso scaduto…).</exception>
-    public async Task SendAsync(string token, string to, string fileName, Stream content, CancellationToken ct = default)
+    public async Task SendAsync(string token, string to, string fileName, Stream content, CancellationToken ct = default,
+        Action<long>? progress = null)
     {
         var path = $"v1/vpn/files?to={Uri.EscapeDataString(to)}&name={Uri.EscapeDataString(fileName)}";
+        using var limit = new IdleLimit(_idle, ct);
         using var req = Request(HttpMethod.Post, path, token);
-        req.Content = new StreamContent(content);
+        req.Content = new ProgressStreamContent(content, n =>
+        {
+            limit.Touch();
+            progress?.Invoke(n);
+        });
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         if (content.CanSeek)
             req.Content.Headers.ContentLength = content.Length;
-        await CallAsync(req, _transfer, _ => Task.FromResult(true), ct);
+        await CallIdleAsync(req, limit, _ => Task.FromResult(true), ct);
     }
 
     public async Task<IReadOnlyList<IncomingFile>> ListIncomingAsync(string token, CancellationToken ct = default)
@@ -84,21 +109,27 @@ public sealed class VpnFileTransferClient : IDisposable
     }
 
     /// <summary>
-    /// Scarica il file in <paramref name="folder"/> con un nome che non ne sovrascrive altri; il server lo cancella a
-    /// scaricamento finito. Restituisce il percorso salvato.
+    /// Scarica il file in <paramref name="folder"/> con un nome che non ne sovrascrive altri, in una sola richiesta (rotta
+    /// vecchia); il server lo cancella a scaricamento finito. Restituisce il percorso salvato.
     /// </summary>
-    public async Task<string> AcceptAsync(string token, IncomingFile file, string folder, CancellationToken ct = default)
+    public async Task<string> AcceptAsync(string token, IncomingFile file, string folder, CancellationToken ct = default,
+        Action<long>? progress = null)
     {
         Directory.CreateDirectory(folder);
         var temp = Path.Combine(folder, ".rdpm-" + Guid.NewGuid().ToString("N") + ".part");
         try
         {
+            using var limit = new IdleLimit(_idle, ct);
             using var req = Request(HttpMethod.Post, $"v1/vpn/files/{Uri.EscapeDataString(file.Id)}/accept", token);
-            await CallAsync(req, _transfer, async r =>
+            await CallIdleAsync(req, limit, async r =>
             {
-                await using var src = await r.Content.ReadAsStreamAsync(ct);
+                await using var src = await r.Content.ReadAsStreamAsync(limit.Token);
                 await using var dst = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                await src.CopyToAsync(dst, ct);
+                await CopyAsync(src, dst, n =>
+                {
+                    limit.Touch();
+                    progress?.Invoke(n);
+                }, limit.Token);
                 if (dst.Length != file.Size)
                     throw new IOException("Il file è arrivato incompleto: riprova ad accettarlo.");
                 return true;
@@ -117,7 +148,8 @@ public sealed class VpnFileTransferClient : IDisposable
         await CallAsync(req, _quick, _ => Task.FromResult(true), ct);
     }
 
-    private static string MoveToUniqueName(string temp, string folder, string name)
+    /// <summary>Sposta <paramref name="temp"/> in <paramref name="folder"/> col nome dato, o «nome (1)», «nome (2)»… se c'è già.</summary>
+    internal static string MoveToUniqueName(string temp, string folder, string name)
     {
         var stem = Path.GetFileNameWithoutExtension(name);
         var ext = Path.GetExtension(name);
@@ -246,6 +278,9 @@ public sealed record IncomingFileDecision(IncomingFileChoice Choice, string? Fol
 /// Con <paramref name="showText"/> i messaggi di testo (<see cref="VpnTextMessage.IsTextMessage"/>) non chiedono niente:
 /// si scaricano in una cartella temporanea sotto %TEMP%, si leggono, si cancellano e se ne mostra il testo, sempre uno
 /// alla volta come gli avvisi. Senza (Linux) restano file normali.
+/// Con <paramref name="receive"/> un file accettato non si scarica qui: comincia un trasferimento
+/// (<see cref="VpnTransferManager.Receive"/>, a pezzi, con pausa e ripresa), e <paramref name="known"/> salta i file già
+/// nell'elenco dei trasferimenti (per esempio ripresi dopo un riavvio). I messaggi di testo restano su <paramref name="accept"/>.
 /// </summary>
 public sealed class IncomingFilesCoordinator(
     Func<bool> signedIn,
@@ -254,7 +289,9 @@ public sealed class IncomingFilesCoordinator(
     Func<IncomingFile, string, CancellationToken, Task<string>> accept,
     Func<IncomingFile, CancellationToken, Task> reject,
     Action<string> notify,
-    Func<IncomingFile, string, CancellationToken, Task>? showText = null)
+    Func<IncomingFile, string, CancellationToken, Task>? showText = null,
+    Func<IncomingFile, string, Task>? receive = null,
+    Func<string, bool>? known = null)
 {
     private readonly HashSet<string> _handled = [];
     private int _running;
@@ -278,7 +315,7 @@ public sealed class IncomingFilesCoordinator(
             }
             foreach (var file in files)
             {
-                if (ct.IsCancellationRequested || !_handled.Add(file.Id))
+                if (ct.IsCancellationRequested || !_handled.Add(file.Id) || known?.Invoke(file.Id) == true)
                     continue;
                 if (showText is not null && VpnTextMessage.IsTextMessage(file))
                 {
@@ -290,6 +327,9 @@ public sealed class IncomingFilesCoordinator(
                 {
                     switch (decision.Choice)
                     {
+                        case IncomingFileChoice.Accept when receive is not null:
+                            await receive(file, decision.Folder ?? VpnFileModel.DefaultFolder());
+                            break;
                         case IncomingFileChoice.Accept:
                             var saved = await accept(file, decision.Folder ?? VpnFileModel.DefaultFolder(), ct);
                             notify(VpnFileModel.SavedText(saved));

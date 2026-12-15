@@ -18,6 +18,18 @@
 - Da *Aiuto › Controlla aggiornamenti* resta la striscia con «Aggiorna ora», «Alla chiusura» e «Più tardi». La versione portatile mostra ancora il link alla release.
 - Su Linux l'AppImage si aggiorna da sola nello stesso modo e il programma si riapre quando non ci sono sessioni. I pacchetti .deb e .rpm chiedono la password di amministratore, quindi mostrano solo una riga nella barra di stato e si installano da *Aiuto, Controlla aggiornamenti*. Anche lì le sessioni aperte non si chiudono più.
 
+**File fra i PC senza limite di grandezza, a pezzi, con pausa e ripresa**
+- I file che mandi dalla Plancia con «Invia file…» e quelli in arrivo che accetti non hanno più limiti di grandezza: passano a pezzi da 8 MB, 4 alla volta, ognuno controllato col suo SHA-256. Quanti pezzi alla volta (da 1 a 8) si sceglie in Impostazioni › Generale › «File fra i PC».
+- Nella Plancia, sotto l'elenco dei PC, «Trasferimenti» mostra ogni file che va o viene: nome, a chi o da chi, barra, velocità e tempo che manca, con «Pausa», «Riprendi» e «Annulla». I trasferimenti continuano anche a Plancia chiusa; a trasferimento finito la riga sparisce con il messaggio di sempre.
+- Con «Riprendi», e da soli dopo un riavvio dell'app o del PC, si mandano o si scaricano solo i pezzi che mancano. Quelli messi in pausa restano in pausa. Se la rete cade o il server si riavvia, il pezzo si riprova da solo, con attese che crescono fino a un minuto, finché non metti in pausa o annulli.
+- Il file in arrivo si scrive in «nome.part» nella cartella scelta e prende il nome vero solo se l'impronta coincide con quella del server. Se non coincide si riscarica tutto una volta; se ancora non torna, RdpManager dice «File arrivato rovinato» e il file resta sul server.
+- Se il file da mandare cambia sul disco mentre è in pausa, l'invio si annulla e RdpManager lo dice. Se il server non ha più un invio lasciato a metà (scaduto), si ricomincia da capo una volta sola, dicendolo.
+- Se il server non ha più un invio già completato, RdpManager non ricomincia da capo: dice che probabilmente il destinatario l'ha già ricevuto. Se annulli un invio che sul server è già pronto, RdpManager lo dice: a quel punto può rifiutarlo solo chi lo riceve.
+- Un file in arrivo dal server di prima della 1.4.0 non ha l'impronta: in quel caso non si controlla e non si calcola niente.
+- Mentre un file va o viene, l'aggiornamento automatico aspetta. Quelli in pausa non lo fermano.
+- Se sul server non c'è spazio, l'invio si ferma subito con un messaggio che dice quanto spazio è libero. Senza accesso all'account il trasferimento va in pausa e si riprende dalla Plancia dopo l'accesso.
+- Serve rdpm-sync 1.4.0. Con un server più vecchio i file passano come prima, in una sola richiesta e senza pausa, e resta il limite di grandezza del server. RdpManager però non interrompe più un file dopo 15 minuti: si ferma solo se per 2 minuti non passa niente.
+
 ## 1.24.0 (14/12/2026)
 
 **La VPN si riconferma da sola col server**

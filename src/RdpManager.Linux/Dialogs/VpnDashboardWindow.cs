@@ -17,7 +17,8 @@ namespace RdpManager.Linux.Dialogs;
 /// Menu «Plancia»: i PC della VPN con il riepilogo «N di M in linea», la ricerca, il nome scelto dall'utente (con il nome
 /// vero del PC sotto), IP, stato (cerchio verde o grigio) e ultimo contatto. Menu col tasto destro: apri, rinomina,
 /// nome originale, invia file, copia IP. Si aggiorna da sola ogni 30 secondi; «Apri desktop remoto» (o doppio clic)
-/// chiude la finestra e collega il PC scelto.
+/// chiude la finestra e collega il PC scelto. Sotto l'elenco, «Trasferimenti»: i file che vanno e vengono, con barra,
+/// velocità, tempo che manca e «Pausa», «Riprendi», «Annulla» (si vede solo se ce n'è almeno uno).
 /// </summary>
 internal sealed class VpnDashboardWindow : ToolWindow
 {
@@ -70,6 +71,12 @@ internal sealed class VpnDashboardWindow : ToolWindow
         var body = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
         body.Children.Add(header);
+        if (vm.Transfers is { } transfers)
+        {
+            var section = TransfersSection(transfers);
+            DockPanel.SetDock(section, Dock.Bottom);
+            body.Children.Add(section);
+        }
         body.Children.Add(list);
 
         var refresh = new Button { Content = "Aggiorna", MinWidth = 96, Command = vm.RefreshCommand };
@@ -83,16 +90,53 @@ internal sealed class VpnDashboardWindow : ToolWindow
         vm.CloseRequested += (_, _) => Close(true);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(VpnDashboardModel.RefreshSeconds) };
         timer.Tick += async (_, _) => await vm.RefreshAsync();
+        var tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        tick.Tick += (_, _) => vm.Transfers?.Tick();
         Opened += async (_, _) =>
         {
             timer.Start();
+            if (vm.Transfers is not null)
+                tick.Start();
             await vm.RefreshAsync();
         };
         Closed += (_, _) =>
         {
             timer.Stop();
+            tick.Stop();
             vm.Cancel();
         };
+    }
+
+    /// <summary>«Trasferimenti»: titolo e righe (al massimo tre visibili, poi si scorre).</summary>
+    private static Control TransfersSection(VpnTransfersViewModel transfers)
+    {
+        var title = new TextBlock { Text = transfers.Title, FontWeight = FontWeight.SemiBold, Margin = new Thickness(18, 10, 18, 4) };
+        var items = new ItemsControl { ItemsSource = transfers.Items };
+        items.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<VpnTransferItem>((item, _) => TransferRow(item));
+        var scroll = new ScrollViewer { Content = items, MaxHeight = 210, Margin = new Thickness(14, 0, 14, 4) };
+        var section = new StackPanel { DataContext = transfers, Children = { title, scroll } };
+        return section.Bind(IsVisibleProperty, nameof(transfers.HasItems));
+    }
+
+    private static Control TransferRow(VpnTransferItem? item)
+    {
+        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(4, 4) };
+        if (item is null)
+            return g;
+        var text = new StackPanel { Spacing = 2, Margin = new Thickness(0, 0, 8, 0) };
+        text.Children.Add(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis }.Bind(TextBlock.TextProperty, nameof(item.Title)));
+        text.Children.Add(new ProgressBar { Minimum = 0, Maximum = 100, Height = 12 }.Bind(RangeBase.ValueProperty, nameof(item.Percent)));
+        var status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap }.Bind(TextBlock.TextProperty, nameof(item.StatusText));
+        status.Classes.Add("muted");
+        text.Children.Add(status);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        buttons.Children.Add(new Button { Content = "Pausa", MinWidth = 80, Command = item.PauseCommand }.Bind(IsVisibleProperty, nameof(item.ShowPause)));
+        buttons.Children.Add(new Button { Content = "Riprendi", MinWidth = 80, Command = item.ResumeCommand }.Bind(IsVisibleProperty, nameof(item.CanResume)));
+        buttons.Children.Add(new Button { Content = "Annulla", MinWidth = 80, Command = item.CancelCommand });
+        Grid.SetColumn(buttons, 1);
+        g.Children.Add(text);
+        g.Children.Add(buttons);
+        return g;
     }
 
     private static Grid Header()

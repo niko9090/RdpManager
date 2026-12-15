@@ -115,7 +115,7 @@ public sealed record SyncOutcome(SyncStatus Status, string Message, bool LocalCh
 /// Sincronizzazione con l'account sul server rdpm-sync (docs/sync-server-api.md): accesso, cifratura del documento sul
 /// PC, lettura/scrittura con ETag (se un altro PC ha salvato nel frattempo: si rilegge, si unisce, si rimanda).
 /// </summary>
-public sealed class SyncService : IDisposable
+public sealed class SyncService : IDisposable, IVpnFileCaller
 {
     private const int MaxAttempts = 5;
 
@@ -411,6 +411,38 @@ public sealed class SyncService : IDisposable
             using var client = new VpnFileTransferClient(url, VpnDeviceName);
             return await client.AcceptAsync(token, file, folder, ct);
         }, ct, holdGate: false);
+
+    private VpnFileTransferClient? _filesClient;
+    private string? _filesKey;
+    private readonly List<VpnFileTransferClient> _oldFilesClients = [];
+
+    /// <summary>
+    /// Le chiamate dei trasferimenti a pezzi (<see cref="VpnFileServer"/>), col token dell'account (nuovo accesso dopo un 401,
+    /// senza fermare la sincronizzazione) e un client solo per indirizzo e nome del PC: i pezzi in parallelo riusano le
+    /// stesse connessioni.
+    /// </summary>
+    public async Task<T> CallVpnFilesAsync<T>(Func<VpnFileTransferClient, string, Task<T>> call, CancellationToken ct = default)
+    {
+        await EnsureVpnDeviceNameAsync(ct);
+        return await WithTokenAsync((url, token) => call(FilesClient(url), token), ct, holdGate: false);
+    }
+
+    private VpnFileTransferClient FilesClient(string url)
+    {
+        var device = VpnDeviceName;
+        var key = SyncHttp.NormalizeUrl(url) + "|" + device;
+        lock (_oldFilesClients)
+        {
+            if (_filesClient is null || _filesKey != key)
+            {
+                if (_filesClient is not null)
+                    _oldFilesClients.Add(_filesClient); // forse ancora in uso da un pezzo in viaggio: si chiude con il servizio
+                _filesClient = new VpnFileTransferClient(url, device);
+                _filesKey = key;
+            }
+            return _filesClient;
+        }
+    }
 
     public Task RejectIncomingFileAsync(IncomingFile file, CancellationToken ct = default) =>
         WithTokenAsync(async (url, token) =>
@@ -1147,6 +1179,12 @@ public sealed class SyncService : IDisposable
             return;
         _lifetime.Cancel();
         _http?.Dispose();
+        lock (_oldFilesClients)
+        {
+            _filesClient?.Dispose();
+            foreach (var old in _oldFilesClients)
+                old.Dispose();
+        }
         if (_key is not null)
             CryptographicOperations.ZeroMemory(_key);
     }

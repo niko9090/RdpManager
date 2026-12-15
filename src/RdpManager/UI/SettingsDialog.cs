@@ -26,6 +26,7 @@ public sealed class SettingsDialog : TouchForm
     private readonly CheckBox _manualOrder = new() { Text = "Ordine delle connessioni scelto trascinandole (altrimenti per nome)", AutoSize = true };
     private readonly Label _pinState = new() { AutoSize = true, Margin = new Padding(3, 7, 10, 3) };
     private readonly NumericUpDown _lockAfter = new() { Minimum = 0, Maximum = 24 * 60, Width = 70 };
+    private readonly NumericUpDown _fileParts = new() { Minimum = 1, Maximum = VpnTransferManager.MaxParallel, Width = 70 };
     private PinHash? _pin;
     private readonly ComboBox _role = new() { Width = 260, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly AppRole _initialRole;
@@ -170,6 +171,9 @@ public sealed class SettingsDialog : TouchForm
         _reopen.Checked = settings.ReopenSessionsOnStartup;
         general.Controls.Add(Group("Avvio", _reopen,
             Note("Le sessioni aperte alla chiusura si riaprono da sole.")));
+        _fileParts.Value = Math.Clamp(settings.FileTransferParts, 1, VpnTransferManager.MaxParallel);
+        general.Controls.Add(Group("File fra i PC", Flow(Caption("Pezzi alla volta"), _fileParts),
+            Note("Quanti pezzi di un file si mandano o si scaricano insieme (da 1 a 8). Di più va più veloce sulle reti buone; 1 o 2 se la rete è lenta o condivisa.")));
         _updAuto.Checked = settings.UpdateMode == UpdateMode.AutomaticWithConfirmation;
         _updNotify.Checked = settings.UpdateMode == UpdateMode.NotifyOnly;
         _updOff.Checked = settings.UpdateMode == UpdateMode.Off;
@@ -391,6 +395,7 @@ public sealed class SettingsDialog : TouchForm
     internal ComboBox BarModeBox => _barMode;
     internal ComboBox BarStyleBox => _barStyle;
     internal NumericUpDown BarWidthBox => _barWidth;
+    internal NumericUpDown FilePartsBox => _fileParts;
     internal NumericUpDown BarDelayBox => _barDelay;
     internal CheckedListBox BarSectionsBox => _barSections;
     internal void MoveSectionForTests(int delta) => MoveSection(delta);
@@ -490,6 +495,7 @@ public sealed class SettingsDialog : TouchForm
         _settings.ConnectionOrder = _manualOrder.Checked ? ConnectionOrder.Manual : ConnectionOrder.Alphabetical;
         _settings.LockPin = _pin;
         _settings.LockAfterMinutes = (int)_lockAfter.Value;
+        _settings.FileTransferParts = (int)_fileParts.Value;
         _settings.FullScreenBar = new FullScreenBarSettings
         {
             Position = (BarPosition)Math.Max(0, _barPosition.SelectedIndex),

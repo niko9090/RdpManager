@@ -26,12 +26,13 @@ public sealed class SettingsViewModel : ViewModelBase
         var display = look.Display;
         var shortcuts = new ScorciatoiePageViewModel(settings);
         var updates = new AggiornamentiPageViewModel(settings);
+        var files = new FilePageViewModel(settings);
         // Ogni modello di base una volta sola: è lui che scrive sulle impostazioni.
-        Sections = [look, touch, display, startup, list, tray, pin, shortcuts, updates];
+        Sections = [look, touch, display, startup, list, tray, pin, shortcuts, updates, files];
         // Le pagine mostrate sono quelle di Windows, nello stesso ordine.
         Pages =
         [
-            new GeneralePageViewModel(tray, list, startup),
+            new GeneralePageViewModel(tray, list, startup, files),
             look,
             new SchermoInteroPageViewModel(display),
             touch,

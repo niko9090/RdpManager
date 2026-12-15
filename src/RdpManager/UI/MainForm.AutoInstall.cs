@@ -128,7 +128,8 @@ public sealed partial class MainForm
         int sessions = AllViews.Count();
         bool otherWindow = OtherWindowOpen();
         bool busy = IsDisposed || _shutdownInProgress || _installerStarted || _updateFlowBusy || (_autoInstallBusy && !starting)
-                    || _updateBar.State is UpdateBarState.Confirm or UpdateBarState.Working;
+                    || _updateBar.State is UpdateBarState.Confirm or UpdateBarState.Working
+                    || _transfers is { AnyActive: true }; // file che vanno o vengono: la chiusura li metterebbe in attesa
         if (sessions > 0 || otherWindow || busy)
             _quietSinceUtc = now;
         if (!AutomaticUpdates || _updates.Ready is null)
