@@ -74,6 +74,35 @@ public sealed class VpnDashboardClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// «Amministrazione»: un codice monouso per aprire la plancia web con l'accesso già fatto (<c>POST v1/web/link</c>, dal
+    /// server 1.5.0). Il percorso è relativo al server e comincia sempre con «/»: altrimenti la risposta non vale.
+    /// </summary>
+    /// <param name="deviceName">Nome di questo PC, solo per il registro del server (<c>X-Device-Name</c>).</param>
+    /// <exception cref="SyncServerException">404 o 405 da un server più vecchio, 401 <c>unauthorized</c> o altro errore.</exception>
+    /// <exception cref="SyncUnreachableException">Il server non risponde.</exception>
+    public async Task<VpnWebLink> CreateWebLinkAsync(string token, string? deviceName, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "v1/web/link");
+        if (!string.IsNullOrWhiteSpace(deviceName))
+            req.Headers.TryAddWithoutValidation("X-Device-Name", deviceName.Trim());
+        var (status, body) = await SendAsync(req, token, ct);
+        try
+        {
+            var root = JsonDocument.Parse(body).RootElement;
+            var path = root.GetProperty("path").GetString() ?? "";
+            // Solo un percorso dello stesso server: «/…», senza spazi né caratteri di controllo.
+            if (!path.StartsWith('/') || path.StartsWith("//", StringComparison.Ordinal) || path.Any(ch => char.IsWhiteSpace(ch) || char.IsControl(ch) || ch == '\\'))
+                throw new SyncServerException(status, "invalid_response", "Risposta del server non valida.");
+            var seconds = root.TryGetProperty("expiresInSeconds", out var e) && e.TryGetInt32(out var s) ? s : 60;
+            return new VpnWebLink(path, seconds);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            throw new SyncServerException(status, "invalid_response", "Risposta del server non valida.");
+        }
+    }
+
     /// <summary>Manda la richiesta col token: restituisce stato e corpo di una risposta buona, altrimenti lancia l'errore.</summary>
     private async Task<(HttpStatusCode Status, string Body)> SendAsync(HttpRequestMessage req, string token, CancellationToken ct)
     {

@@ -128,6 +128,7 @@ public class VpnProvisioningEndToEndTests : IAsyncLifetime
             OpenRegistration = true,
             VpnServerPublicKey = ServerKey,
             VpnEndpoint = "vpn.example.com:51820",
+            VpnRelayStartupCheck = false, // niente byte di prova alla porta di WireGuard
         };
         _app = RdpmSync.SyncApp.Build(options, null, "http://127.0.0.1:0", _wg);
         _app.Start();

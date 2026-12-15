@@ -10,7 +10,7 @@
 services:
   rdpm-sync:
     build: .
-    image: rdpm-sync:1.4.0
+    image: rdpm-sync:1.5.0
     container_name: rdpm-sync
     restart: unless-stopped
     network_mode: "container:wireguard"

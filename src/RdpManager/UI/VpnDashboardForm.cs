@@ -9,7 +9,8 @@ namespace RdpManager.UI;
 /// rinomina: i PC del proprio account cambiano nome sul server (lo vedono tutti i PC dell'account), per quelli degli altri
 /// si sceglie il nome da mostrare, che è il nome della connessione nella cartella marshmelloVPN, sincronizzato con gli altri PC.
 /// Con il gestore dei trasferimenti, sotto l'elenco c'è «Trasferimenti» (<see cref="VpnTransfersPanel"/>): i file inviati e
-/// ricevuti, a pezzi, con pausa, ripresa e annulla.
+/// ricevuti, a pezzi, con pausa, ripresa e annulla. «Amministrazione» apre nel browser la plancia web del server con
+/// l'accesso già fatto (<see cref="VpnWebAdmin"/>); senza account è spento, e il suggerimento dice perché.
 /// </summary>
 internal sealed class VpnDashboardForm : TouchForm
 {
@@ -31,6 +32,10 @@ internal sealed class VpnDashboardForm : TouchForm
     private readonly TextBox _search = new() { Width = 260, PlaceholderText = "Cerca per nome, IP o proprietario" };
     private readonly Label _message = new() { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(820, 0), Padding = new Padding(0, 4, 0, 8) };
     private readonly Button _refresh = DialogStyle.Button("Aggiorna");
+    private readonly Button _admin = DialogStyle.Button(VpnWebAdmin.ButtonText);
+    private readonly ToolTip _tips = new();
+    private bool _openingAdmin;
+    private bool _adminHintShown;
     private readonly Button _renameButton = DialogStyle.Button("Rinomina…");
     private readonly Button _openRdp = DialogStyle.Button("Apri desktop remoto");
     private readonly Button _sendFileButton = DialogStyle.Button("Invia file…");
@@ -61,6 +66,12 @@ internal sealed class VpnDashboardForm : TouchForm
     /// nome locale anche per loro. Un'eccezione è un rifiuto, che il dialogo spiega.
     /// </summary>
     internal Func<VpnDashboardRow, string, CancellationToken, Task>? RenameOnServer { get; init; }
+
+    /// <summary>«Amministrazione»: apre la plancia web del server nel browser e dice com'è andata; null = niente pulsante.</summary>
+    internal Func<CancellationToken, Task<VpnWebAdminResult>>? OpenAdmin { get; init; }
+
+    /// <summary>Il suggerimento del pulsante «Amministrazione» (spiega perché è spento senza account).</summary>
+    internal string AdminHint => _tips.GetToolTip(_admin) ?? "";
 
     private readonly Label _localVpnText = new() { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 8, 8, 0) };
     private readonly Button _localVpnButton = DialogStyle.Button("Apri marshmelloVPN");
@@ -127,6 +138,7 @@ internal sealed class VpnDashboardForm : TouchForm
         _sendFileButton.Click += async (_, _) => await SendFileAsync();
         _miSend.Click += async (_, _) => await SendFileAsync();
         _refresh.Click += async (_, _) => await RefreshAsync();
+        _admin.Click += async (_, _) => await OpenAdminAsync();
         _close.Click += (_, _) => Close();
         _search.TextChanged += (_, _) => Fill();
 
@@ -137,8 +149,12 @@ internal sealed class VpnDashboardForm : TouchForm
         top.Controls.Add(_summary, 0, 0);
         top.Controls.Add(_search, 1, 0);
 
-        var buttons = DialogStyle.Buttons(_refresh, _renameButton, _sendFileButton, _openRdp, _close);
+        // Da destra a sinistra: «Amministrazione» accanto ad «Aggiorna», i comandi che riguardano tutti i PC.
+        var buttons = DialogStyle.Buttons(_refresh, _admin, _renameButton, _sendFileButton, _openRdp, _close);
         buttons.Dock = DockStyle.Bottom;
+        // Un pulsante spento non riceve il mouse (va al pannello) e il suo suggerimento non si vedrebbe: lo mostra il pannello.
+        buttons.MouseMove += (_, e) => ShowDisabledAdminHint(buttons, e.Location);
+        buttons.MouseLeave += (_, _) => HideDisabledAdminHint(buttons);
         // Sotto i pulsanti della Plancia: la VPN di questo PC (si mostra solo se MainForm collega LocalVpn).
         var local = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, WrapContents = false, Visible = false, Padding = new Padding(0, 4, 0, 0) };
         local.Controls.Add(_localVpnText);
@@ -164,6 +180,7 @@ internal sealed class VpnDashboardForm : TouchForm
         {
             _timer.Stop();
             _timer.Dispose();
+            _tips.Dispose();
             _cts.Cancel();
         };
     }
@@ -200,6 +217,63 @@ internal sealed class VpnDashboardForm : TouchForm
         _renameButton.Enabled = _miRename.Enabled = row is not null && (RenamesOnServer(row) || (_rename is not null && row.Key.Length > 0));
         _miReset.Enabled = _rename is not null && row is { IsRenamed: true };
         _miCopy.Enabled = row is { Address.Length: > 0 };
+        UpdateAdmin();
+    }
+
+    /// <summary>«Amministrazione»: c'è se MainForm la collega, si usa solo con l'account e non mentre si sta aprendo.</summary>
+    private void UpdateAdmin()
+    {
+        var signedIn = _signedIn();
+        _admin.Visible = OpenAdmin is not null;
+        _admin.Enabled = OpenAdmin is not null && signedIn && !_openingAdmin;
+        _tips.SetToolTip(_admin, VpnWebAdmin.Hint(signedIn));
+    }
+
+    private void ShowDisabledAdminHint(Control panel, Point at)
+    {
+        if (_admin.Visible && !_admin.Enabled && _admin.Bounds.Contains(at))
+        {
+            if (_adminHintShown)
+                return;
+            _tips.Show(AdminHint, panel, at.X, at.Y + 20, 5000);
+            _adminHintShown = true;
+        }
+        else
+        {
+            HideDisabledAdminHint(panel);
+        }
+    }
+
+    private void HideDisabledAdminHint(Control panel)
+    {
+        if (!_adminHintShown)
+            return;
+        _tips.Hide(panel);
+        _adminHintShown = false;
+    }
+
+    /// <summary>«Amministrazione»: la plancia web si apre nel browser; l'esito (anche un errore) va sotto l'elenco.</summary>
+    private async Task OpenAdminAsync()
+    {
+        if (OpenAdmin is null || _openingAdmin || !_signedIn())
+            return;
+        _openingAdmin = true;
+        UpdateAdmin();
+        try
+        {
+            var result = await OpenAdmin(_cts.Token);
+            if (!IsDisposed && result.Message.Length > 0)
+                ShowTransferNotice(result.Message, result.IsError);
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _openingAdmin = false;
+            if (!IsDisposed)
+                UpdateAdmin();
+        }
     }
 
     private void OpenSelected()

@@ -131,6 +131,8 @@ public sealed class TestServer : IAsyncDisposable
             MaxDocumentBytes = 64 * 1024,
             // Spazio libero finto per i file fra i PC: le prove non dipendono dal disco di chi le lancia.
             FreeSpaceProbe = _ => 1L << 50,
+            // Il controllo di WireGuard all'avvio manda un byte alla porta del relay: solo le prove che lo guardano lo accendono.
+            VpnRelayStartupCheck = false,
         };
         configure?.Invoke(Options);
         _app = SyncApp.Build(Options, Time, "http://127.0.0.1:0", wireGuard, lb => lb.AddProvider(new CaptureLoggerProvider(Logs)));

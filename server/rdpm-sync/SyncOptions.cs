@@ -64,6 +64,11 @@ public sealed class SyncOptions
     public TimeSpan VpnRelayPingInterval { get; set; } = TimeSpan.FromSeconds(20);
     /// <summary>Il relay chiude dopo questo tempo senza datagrammi in nessuna delle due direzioni. Variabile solo nelle prove.</summary>
     public TimeSpan VpnRelayIdleTimeout { get; set; } = TimeSpan.FromSeconds(120);
+    /// <summary>
+    /// All'avvio, con la VPN accesa, il relay controlla che su <see cref="VpnRelayTarget"/> qualcuno ascolti (un byte e
+    /// un ICMP «porta chiusa» se no). Spento solo nelle prove che non lo guardano.
+    /// </summary>
+    public bool VpnRelayStartupCheck { get; set; } = true;
 
     /// <summary>Nomi utente (separati da virgola) che nella pagina web /vpn possono revocare i dispositivi. Vuoto = nessuno.</summary>
     public string WebAdmins { get; set; } = "";

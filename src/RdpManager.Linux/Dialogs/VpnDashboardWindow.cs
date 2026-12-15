@@ -18,7 +18,9 @@ namespace RdpManager.Linux.Dialogs;
 /// vero del PC sotto), IP, stato (cerchio verde o grigio) e ultimo contatto. Menu col tasto destro: apri, rinomina,
 /// nome originale, invia file, copia IP. Si aggiorna da sola ogni 30 secondi; «Apri desktop remoto» (o doppio clic)
 /// chiude la finestra e collega il PC scelto. Sotto l'elenco, «Trasferimenti»: i file che vanno e vengono, con barra,
-/// velocità, tempo che manca e «Pausa», «Riprendi», «Annulla» (si vede solo se ce n'è almeno uno).
+/// velocità, tempo che manca e «Pausa», «Riprendi», «Annulla» (si vede solo se ce n'è almeno uno). «Amministrazione»,
+/// accanto ad «Aggiorna», apre nel browser la plancia web del server con l'accesso già fatto; senza account è spento e il
+/// suggerimento dice perché.
 /// </summary>
 internal sealed class VpnDashboardWindow : ToolWindow
 {
@@ -80,12 +82,15 @@ internal sealed class VpnDashboardWindow : ToolWindow
         body.Children.Add(list);
 
         var refresh = new Button { Content = "Aggiorna", MinWidth = 96, Command = vm.RefreshCommand };
+        var admin = new Button { Content = VpnWebAdmin.ButtonText, MinWidth = 96, Command = vm.OpenAdminCommand, IsVisible = vm.HasAdminFeature }
+            .Bind(ToolTip.TipProperty, nameof(vm.AdminHint));
+        ToolTip.SetShowOnDisabled(admin, true); // spento senza account: il suggerimento spiega perché
         var rename = new Button { Content = "Rinomina…", MinWidth = 96, Command = vm.RenameCommand };
         var open = new Button { Content = "Apri desktop remoto", MinWidth = 96, Command = vm.OpenCommand };
         open.Classes.Add("accent");
         var sendFile = new Button { Content = "Invia file…", MinWidth = 96, Command = vm.SendFileCommand, IsVisible = vm.CanSendFeature };
         Content = DialogKit.Frame(body,
-            DialogKit.Buttons(refresh, rename, sendFile, open, DialogKit.Button("Chiudi", (_, _) => Close(false), isCancel: true)), top);
+            DialogKit.Buttons(refresh, admin, rename, sendFile, open, DialogKit.Button("Chiudi", (_, _) => Close(false), isCancel: true)), top);
 
         vm.CloseRequested += (_, _) => Close(true);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(VpnDashboardModel.RefreshSeconds) };

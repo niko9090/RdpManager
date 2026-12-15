@@ -50,6 +50,7 @@ public class ConfigFileImportTests : IAsyncLifetime
             ServerHashIterations = 1000,
             RegistrationCode = "codice-di-prova",
             VpnServerPublicKey = ServerKey,
+            VpnRelayStartupCheck = false, // niente byte di prova alla porta 51820 di questo PC
             VpnEndpoint = "vpn.example.com:51820",
             VpnDns = "10.66.0.1",
         };

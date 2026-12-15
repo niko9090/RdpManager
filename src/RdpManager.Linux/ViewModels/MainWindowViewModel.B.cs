@@ -831,7 +831,8 @@ public sealed partial class MainWindowViewModel
             names: () => VpnFolder.CustomNames(Document),
             rename: (row, name) => RenameVpnPc(row, name),
             askName: (device, current) => _dialogs.PromptAsync("Rinomina PC", $"Nome da mostrare per «{device}» (vuoto = nome originale):", current),
-            transfers: new VpnTransfersViewModel(Transfers, action => Ui.Post(action)));
+            transfers: new VpnTransfersViewModel(Transfers, action => Ui.Post(action)),
+            openAdmin: ct => SyncService.OpenVpnWebAdminAsync(_shell, ct));
         _openDashboard = dashboard;
         try
         {

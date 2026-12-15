@@ -314,6 +314,22 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
     public bool IsOwnVpnDevice(string? owner) => VpnDashboardModel.IsOwner(owner, SignedIn ? State.Username : null);
 
     /// <summary>
+    /// «Amministrazione» della Plancia: chiede al server un codice monouso (rifà il login se il token è scaduto) e apre con
+    /// <paramref name="opener"/> la plancia web con l'accesso già fatto. Con un server più vecchio della 1.5.0 apre la pagina
+    /// di accesso; con la rete giù o un errore del server non apre niente. Il risultato ha il messaggio per l'utente.
+    /// </summary>
+    public Task<VpnWebAdminResult> OpenVpnWebAdminAsync(IUrlOpener opener, CancellationToken ct = default) =>
+        VpnWebAdmin.OpenAsync(SignedIn ? State.ServerUrl : null, linkCt => WithTokenAsync(async (url, token) =>
+        {
+            using var client = new VpnDashboardClient(url);
+            var link = await client.CreateWebLinkAsync(token, VpnDeviceName, linkCt);
+            return VpnWebAdmin.PageUrl(url, link.Path);
+        }, linkCt), opener, WebAdminLog, ct);
+
+    /// <summary>Dove va la riga del registro di «Amministrazione» (le prove la leggono): mai l'indirizzo con il codice.</summary>
+    internal Action<string> WebAdminLog { get; set; } = line => AppLog.Default?.Info(line);
+
+    /// <summary>
     /// Tiene aggiornata la cartella «marshmelloVPN» con i PC della plancia VPN (vedi <see cref="VpnFolder"/>). Senza account,
     /// senza VPN o con il server non raggiungibile non fa niente e non segnala errori. Vero se l'elenco è cambiato
     /// (l'interfaccia lo salva dentro <see cref="ISyncDocumentAccess.Apply"/>).

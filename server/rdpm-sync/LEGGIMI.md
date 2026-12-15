@@ -151,9 +151,24 @@ mandano gli stessi pacchetti WireGuard dentro un WebSocket, da soli:
   spenta risponde `503 vpn_disabled`;
 - `curl https://<tuo-dominio>:8443/health` risponde con `"relay": true` se il server ha il collegamento via HTTPS.
 
-Per vedere chi lo usa: `sudo /usr/local/bin/docker logs --tail 100 rdpm-sync | grep "VPN via HTTPS"` (una riga
-all'apertura e una alla chiusura, con indirizzo, durata, motivo e byte nei due sensi). Protocollo completo in
-`docs/sync-server-api.md`.
+Per vedere chi lo usa: `sudo /usr/local/bin/docker logs --tail 100 rdpm-sync | grep -E "VPN via HTTPS|Relay:"` (una riga
+all'apertura e una alla chiusura, con indirizzo, durata, motivo, byte inviati a WireGuard, byte ricevuti da WireGuard,
+rifiuti e byte verso il cliente). Protocollo completo in `docs/sync-server-api.md`.
+
+**Se WireGuard non risponde** (dalla 1.5): quando su `RDPM_VPN_RELAY_TARGET` non ascolta nessuno, per esempio perché
+rdpm-sync non sta nella rete del contenitore `wireguard`, il sistema risponde a ogni pacchetto con un ICMP «porta chiusa».
+rdpm-sync lo scrive nel registro:
+- all'avvio, con la VPN automatica accesa: manda un byte alla porta (WireGuard lo scarta) e, se arriva il rifiuto,
+  «Relay: all'avvio WireGuard non risponde su 127.0.0.1:51820 (porta chiusa): controlla RDPM_VPN_RELAY_TARGET e che
+  rdpm-sync stia nella rete del contenitore di WireGuard». Altrimenti una riga dice che la porta non risulta chiusa;
+- in ogni collegamento, al primo rifiuto, la stessa frase con «(collegamento di <indirizzo>)». Una volta per
+  collegamento, non per pacchetto;
+- nella riga di chiusura, per esempio «4440 byte inviati a WireGuard, 0 byte ricevuti da WireGuard, 30 rifiutati (porta
+  chiusa)». I byte «inviati» sono quelli che il sistema ha accettato: se non ne torna nessuno e ci sono rifiuti, i
+  pacchetti non sono arrivati a WireGuard.
+
+Il contenitore va creato con la rete di `wireguard` (`network_mode: "container:wireguard"` nel compose, o
+`--network container:wireguard` con `docker run` e `podman run`).
 
 ## Creare un account
 
@@ -224,6 +239,15 @@ che non risponde) torna alla plancia con un messaggio; se WireGuard non risponde
 a mano in `wg0.conf` restano in sola lettura. Rotte (tutte POST con il token anti-falsificazione `csrf` della pagina):
 `/vpn/pc/modifica` (`id`, `nome`, `indirizzo`, `ipfisso`, `account`), `/vpn/pc/elimina` (`id`; la vecchia `/vpn/revoca`
 fa lo stesso), `/vpn/impostazioni` (`giorni`).
+
+**Dalle app (dalla 1.5).** Il pulsante «Amministrazione» nella plancia delle app apre questa pagina nel browser con
+l'accesso già fatto, con lo stesso account dell'app: l'app chiede `POST /v1/web/link` con il suo token e apre
+`https://<server>/vpn/entra?c=<codice>`. Il codice vale 60 secondi e una volta sola; il server lo tiene solo in memoria e
+solo come SHA-256 (un riavvio lo annulla), al massimo 5 per account (il sesto butta il più vecchio). Uno sbagliato,
+scaduto o già usato porta alla pagina di accesso (400) e conta nei tentativi per indirizzo, come una password sbagliata.
+La sessione è la stessa di un accesso con la password: cosa si può fare lo decide `RDPM_SYNC_WEB_ADMINS`, come sempre.
+Nel registro c'è una riga «Plancia web aperta dall'app» con utente e PC, mai il codice. I dettagli sono in
+`docs/sync-server-api.md`.
 
 ## File fra i PC (a pezzi dalla 1.4)
 

@@ -1,16 +1,17 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using RdpManager.Core;
 
 namespace RdpManager.Linux.Services;
 
-/// <summary>Apre cartelle e indirizzi web con il programma predefinito del desktop (nelle prove è sostituito da un finto).</summary>
-public interface IShellService
+/// <summary>
+/// Apre cartelle e indirizzi web con il programma predefinito del desktop (nelle prove è sostituito da un finto).
+/// <see cref="IUrlOpener.OpenUrl"/> apre l'indirizzo nel browser; falso se non è stato possibile.
+/// </summary>
+public interface IShellService : IUrlOpener
 {
     /// <summary>Apre la cartella nel gestore di file (la crea se manca). Falso se non è stato possibile.</summary>
     bool OpenFolder(string path);
-
-    /// <summary>Apre l'indirizzo nel browser. Falso se non è stato possibile.</summary>
-    bool OpenUrl(string url);
 }
 
 /// <summary>Implementazione per Linux: <c>xdg-open</c>.</summary>
