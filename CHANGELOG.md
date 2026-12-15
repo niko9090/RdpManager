@@ -1,6 +1,6 @@
 # Novità di RdpManager
 
-## Non pubblicata
+## 1.25.0 (15/12/2026)
 
 **La riconferma della VPN arriva anche quando il tunnel non porta niente**
 - La riconferma del profilo VPN parte sempre un minuto dopo l'avvio e poi ogni 15 minuti, anche quando la VPN non porta traffico, per esempio perché il server aveva tolto il PC. Prima, se il controllo della VPN dava un errore a ogni giro, la riconferma non partiva.
@@ -29,6 +29,11 @@
 - Mentre un file va o viene, l'aggiornamento automatico aspetta. Quelli in pausa non lo fermano.
 - Se sul server non c'è spazio, l'invio si ferma subito con un messaggio che dice quanto spazio è libero. Senza accesso all'account il trasferimento va in pausa e si riprende dalla Plancia dopo l'accesso.
 - Serve rdpm-sync 1.4.0. Con un server più vecchio i file passano come prima, in una sola richiesta e senza pausa, e resta il limite di grandezza del server. RdpManager però non interrompe più un file dopo 15 minuti: si ferma solo se per 2 minuti non passa niente.
+
+**Server rdpm-sync 1.4.0**
+- I PC che non si collegano da tanto (30 giorni, si cambia dalla plancia; 0 = mai) perdono l'indirizzo VPN e spariscono dall'elenco. Quelli con «IP fisso», scelto dalla plancia, restano sempre.
+- Dalla plancia ogni PC si può modificare (nome, indirizzo, IP fisso) ed eliminare.
+- I file fra i PC non hanno più un limite di grandezza: conta solo lo spazio libero sul disco del server. Passano a pezzi, con pausa e ripresa.
 
 ## 1.24.0 (14/12/2026)
 
