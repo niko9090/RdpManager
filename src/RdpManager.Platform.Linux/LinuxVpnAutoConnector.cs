@@ -24,6 +24,11 @@ namespace RdpManager.Platform.Linux;
 /// </para>
 /// Non insiste: dopo <see cref="MaxFailures"/> tentativi falliti di fila smette (ogni tentativo con wg-quick chiede la
 /// password) finché la VPN non risulta di nuovo accesa o si chiama <see cref="Reset"/>.
+/// <para>
+/// Una risposta «senza relay» (404, 400, 426) toglie il relay dal giro per <see cref="VpnRelay.MissingRetryAfter"/>: 2
+/// minuti, o un'ora con «sempre via HTTPS» e l'UDP che risponde. Passati i 2 minuti, se il tunnel in UDP non risponde, si
+/// riprova subito via HTTPS; un tunnel in UDP che risponde non si interrompe.
+/// </para>
 /// </summary>
 public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> loadProfile, Func<bool>? toolsPresent = null,
     Func<DateTime>? utcNow = null, Func<LinuxLocalNetwork>? localNetwork = null, Action<string>? log = null)
@@ -57,7 +62,9 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
     private bool _udpRetryDone, _relayUnusable, _gaveUp, _offline;
     private bool _relaySwitchUsed, _udpRestoreUsed;   // wg-quick: le due richieste della password di un'accensione
     private string? _announced;                       // il modo dell'ultima riga «Tunnel acceso» di questa accensione
-    private DateTime? _relayMissingUntil;
+    private DateTime? _relayMissingSince;              // l'ultima risposta «senza relay»
+    private bool _relayMissingLogged;                 // la riga del registro c'è già (fino al relay che va o al cambio di rete)
+    private bool _udpAnswered;                        // il tunnel in UDP di adesso ha risposto (ha avuto un handshake)
     private LinuxLocalNetwork _startNetwork = LinuxLocalNetwork.None;
     private DateTime? _networkChangedSince;
     private DateTime? _lastNetworkRestart;
@@ -137,6 +144,7 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         _relayUnusable = false;
         _gaveUp = false;
         _offline = false;
+        _udpAnswered = false;
         _startNetwork = _network();
         _networkChangedSince = null;
     }
@@ -164,14 +172,19 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         // modo, oppure si è in pausa o (wg-quick) non c'è altro da provare.
         if (mode == LinuxVpnPath.Relay && _pauseUntil is null && !_gaveUp && vpn.RelayMissingStatus is { } status)
         {
-            if (!(_relayMissingUntil > now))
-                _log(VpnRelay.MissingOnServerLog(status));
-            _relayMissingUntil = now + VpnRelay.MissingRetryAfter;
+            RelayRefused(status, now);
             NextCheck = FastCheck;
             return await NextModeAsync(config, nm, now, ct).ConfigureAwait(false);
         }
 
         var responds = await vpn.RespondsAsync(config, _attemptStart ?? now - FreshHandshake, ct).ConfigureAwait(false);
+        if (responds == true && mode == LinuxVpnPath.Udp)
+            _udpAnswered = true;
+        if (responds == true && mode == LinuxVpnPath.Relay)
+        {
+            _relayMissingSince = null; // il relay va: un rifiuto di prima non conta più
+            _relayMissingLogged = false;
+        }
         if (responds != false)
         {
             _offline = false;
@@ -226,6 +239,18 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
             _offline = false;
             _attemptStart = now; // il modo in uso ha ancora i suoi 20 o 30 s (da adesso, se la rete è appena tornata)
             return "";
+        }
+        if (mode == LinuxVpnPath.Udp && _relayMissingSince is not null && !RelayOff(config, now)
+            && Modes(config, nm, now).Contains(LinuxVpnPath.Relay))
+        {
+            // Il relay era stato rifiutato e l'UDP non risponde: passato il tempo si riprova subito via HTTPS, anche in pausa.
+            _log("VPN: riprovo anche il collegamento via HTTPS ("
+                 + (config.AlwaysRelay && _udpAnswered ? "è passata un'ora"
+                     : config.AlwaysRelay ? "sono passati 2 minuti e WireGuard in UDP non risponde" : "sono passati 2 minuti") + ").");
+            _relayMissingSince = null;
+            _pauseUntil = null;
+            _tried.Clear();
+            return await SwitchAsync(config, LinuxVpnPath.Relay, nm, now, ct).ConfigureAwait(false);
         }
         if (_pauseUntil is { } pause)
         {
@@ -285,7 +310,7 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
     /// <summary>I modi possibili adesso, nell'ordine dei tentativi.</summary>
     private List<LinuxVpnPath> Modes(WireGuardConfig config, bool nm, DateTime now)
     {
-        var relay = !_relayUnusable && !(_relayMissingUntil > now)
+        var relay = !_relayUnusable && !RelayOff(config, now)
                     && (nm || !_relaySwitchUsed || vpn.CurrentPath == LinuxVpnPath.Relay);
         if (config.AlwaysRelay)
             return [relay ? LinuxVpnPath.Relay : LinuxVpnPath.Udp];
@@ -305,10 +330,8 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         }
         if (r.RelayMissing is { } status)
         {
-            // Server senza relay: lo dice il ponte prima di toccare il tunnel. Una riga, e per un'ora niente relay.
-            if (!(_relayMissingUntil > now))
-                _log(VpnRelay.MissingOnServerLog(status));
-            _relayMissingUntil = now + VpnRelay.MissingRetryAfter;
+            // Server senza relay: lo dice il ponte prima di toccare il tunnel. Una riga, e per un po' niente relay.
+            RelayRefused(status, now);
         }
         if (r.TunnelUntouched)
         {
@@ -318,6 +341,7 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
             _tried.Add(LinuxVpnPath.Relay);
             return await NextModeAsync(config, nm, now, ct, relayFailed: true).ConfigureAwait(false);
         }
+        _udpAnswered = false; // il tunnel è cambiato: si vedrà se risponde
         if (!nm)
         {
             // pkexec ha chiesto la password (anche se non è stata data): conta.
@@ -357,7 +381,8 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         _relayKnownAt = null;
         _udpRetryDone = false;
         _relayUnusable = false;
-        _relayMissingUntil = null; // una risposta «senza relay» può essere stata di un proxy della rete di prima
+        _relayMissingSince = null; // una risposta «senza relay» può essere stata di un proxy della rete di prima
+        _relayMissingLogged = false;
         _gaveUp = false;
         if (!nm)
         {
@@ -368,6 +393,22 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         _log("VPN: la rete è cambiata: riparto dal primo modo.");
         return await SwitchAsync(config, Modes(config, nm, now)[0], nm, now, ct).ConfigureAwait(false);
     }
+
+    /// <summary>Il relay ha risposto «senza relay»: fuori dal giro per un po' (<see cref="RelayOff"/>), con una riga sola nel registro.</summary>
+    private void RelayRefused(HttpStatusCode status, DateTime now)
+    {
+        if (!_relayMissingLogged)
+            _log(VpnRelay.MissingOnServerLog(status));
+        _relayMissingLogged = true;
+        _relayMissingSince = now;
+    }
+
+    /// <summary>
+    /// Vero finché il relay rifiutato resta fuori dal giro: 2 minuti, o un'ora con «sempre via HTTPS» se il tunnel in UDP
+    /// di adesso risponde (<see cref="VpnRelay.MissingRetryAfter"/>).
+    /// </summary>
+    private bool RelayOff(WireGuardConfig config, DateTime now) =>
+        _relayMissingSince is { } since && now - since < VpnRelay.MissingRetryAfter(config.AlwaysRelay, _udpAnswered);
 
     private static TimeSpan AttemptTimeout(LinuxVpnPath mode) =>
         mode == LinuxVpnPath.Relay ? VpnRelay.AttemptTimeout : VpnEndpointChoice.SwitchTimeout;

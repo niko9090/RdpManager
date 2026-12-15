@@ -47,8 +47,23 @@ public static class VpnRelay
     public static string MissingOnServerLog(HttpStatusCode status)
         => $"Il server non ha risposto al collegamento via HTTPS (HTTP {(int)status}): se il server non è aggiornato va aggiornato.";
 
-    /// <summary>Dopo una risposta «senza relay» il relay si riprova quando cambiano gli indirizzi IPv4 del PC, e comunque dopo questo tempo.</summary>
-    public static readonly TimeSpan MissingRetryAfter = TimeSpan.FromHours(1);
+    /// <summary>
+    /// Dopo una risposta «senza relay» il relay si riprova quando cambia la rete del PC, e comunque dopo questo tempo:
+    /// 2 minuti, oppure un'ora con «sempre via HTTPS» se intanto WireGuard in UDP risponde (<paramref name="udpAnswers"/>:
+    /// il tunnel acceso senza relay ha avuto un handshake). Come marshmelloVPN per Windows e Android.
+    /// L'ora per tutti era troppo: al lavoro, con WireGuard in UDP bloccato, il relay è l'unica strada, e un rifiuto di
+    /// passaggio (un proxy, il server che si riavvia) teneva giù la VPN per un'ora intera; spegnere e riaccendere non
+    /// bastava, perché la rete non cambia. Con «sempre via HTTPS» e l'UDP che va resta l'ora, senza interrompere un
+    /// tunnel che funziona.
+    /// </summary>
+    public static TimeSpan MissingRetryAfter(bool alwaysViaHttps, bool udpAnswers)
+        => alwaysViaHttps && udpAnswers ? MissingRetryLong : MissingRetryShort;
+
+    /// <summary>2 minuti: in automatico, e con «sempre via HTTPS» quando WireGuard in UDP non risponde.</summary>
+    public static readonly TimeSpan MissingRetryShort = TimeSpan.FromMinutes(2);
+
+    /// <summary>Un'ora: con «sempre via HTTPS» quando WireGuard in UDP risponde.</summary>
+    public static readonly TimeSpan MissingRetryLong = TimeSpan.FromHours(1);
 
     /// <summary>
     /// Vero se il datagramma ha l'aspetto di WireGuard: almeno 32 byte (il keepalive, il più corto), tipo 1-4 nel primo byte

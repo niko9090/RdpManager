@@ -122,10 +122,14 @@ l'app scrive `Relay` usando la regola 2.
 tentativo. Altrimenti il giro dei modi la terrebbe accesa per sempre, e il PC resterebbe senza Internet.
 
 **Server senza relay** (risposta HTTP 404, oppure 400 o 426 all'upgrade):
-- il relay non si prova più finché gli indirizzi IPv4 locali non cambiano, e comunque per al massimo 1 ora. Quelle
-  risposte possono venire anche da un proxy aziendale;
-- una riga nel registro: «Il server non ha risposto al collegamento via HTTPS (HTTP <codice>): se il server non è
-  aggiornato va aggiornato.»
+- il relay non si prova più finché gli indirizzi IPv4 locali non cambiano, e comunque per al massimo 2 minuti. Con
+  «sempre via HTTPS» e WireGuard in UDP che risponde (il tunnel senza relay ha avuto un handshake) resta 1 ora, e un
+  tunnel in UDP che funziona non si interrompe. Quelle risposte possono venire anche da un proxy aziendale, o dal server
+  che si riavvia: un'ora per tutti teneva giù la VPN dove l'UDP è bloccato (dicembre 2026);
+- passato il tempo, se il tunnel in UDP non risponde, il relay si riprova subito, senza aspettare la fine della pausa:
+  «Riprovo anche il collegamento via HTTPS (sono passati 2 minuti).»;
+- una riga nel registro, una volta sola finché il relay non va o la rete non cambia: «Il server non ha risposto al
+  collegamento via HTTPS (HTTP <codice>): se il server non è aggiornato va aggiornato.»
 
 Gli errori di rete o TLS sono un tentativo fallito come gli altri.
 
@@ -162,7 +166,7 @@ differenze.
 - prima di toccare il tunnel (accensione, passaggio, cambio dal pannello) il ponte si avvia e si aspetta al massimo 5 s
   (`LinuxWireGuard.BridgeOpenTimeout`) che il WebSocket sia aperto, senza risposta «senza relay». Se non lo è il ponte si
   scarta e il tunnel non si tocca: niente reimportazione e niente `pkexec`. Il relay conta come provato a vuoto per quel
-  giro; un 404, 400 o 426 scrive la riga del server senza relay e vale per un'ora, come sopra. Con «sempre via HTTPS»
+  giro; un 404, 400 o 426 scrive la riga del server senza relay e vale 2 minuti (o un'ora), come sopra. Con «sempre via HTTPS»
   l'accensione usa allora l'UDP, e un tunnel già acceso in UDP resta com'è;
 - col relay il tunnel si riaccende col `.conf` che ha `Endpoint = 127.0.0.1:<porta del ponte>`. NetworkManager lo reimporta
   senza chiedere niente. Con `wg-quick` il tunnel non si spegne: cambia solo l'endpoint del peer con

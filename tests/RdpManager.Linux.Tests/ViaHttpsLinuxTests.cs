@@ -51,6 +51,7 @@ internal sealed class FakeLinuxVpnWorld
     public List<string> Endpoints { get; } = [];
     public List<string> Addresses { get; } = [];         // l'Address del .conf di ogni importazione e di ogni wg-quick up
     public List<FakeRelayBridge> Bridges { get; } = [];
+    public List<DateTime> BridgeTimes { get; } = [];     // quando è stato creato ogni ponte
     public List<string> Log { get; } = [];
     public LinuxLocalNetwork Network = new([IPAddress.Parse("192.168.10.50")], [IPAddress.Parse("192.168.10.1")]);
     public RecordingRunner Runner { get; }
@@ -110,6 +111,7 @@ internal sealed class FakeLinuxVpnWorld
                     IsOpen = () => ++checks > BridgeOpensAfterChecks && BridgesOpen && missing is null,
                 };
                 Bridges.Add(bridge);
+                BridgeTimes.Add(Now);
                 return bridge;
             },
             findRoute: (_, _) => Task.FromResult(new VpnRelayRoute(IPAddress.Parse("198.51.100.7"))),
@@ -447,18 +449,105 @@ public class ViaHttpsLinuxSupervisoreTests
     }
 
     [Fact]
-    public async Task Nm_ServerSenzaRelay_IlTunnelNonVaSulPonte_UnaRigaNelRegistro_EPerUnOraSoloUdp()
+    public async Task Nm_ServerSenzaRelay_IlTunnelNonVaSulPonte_UnaRigaNelRegistro_EUnTentativoOgniDueMinuti()
     {
+        // Un relay sempre rifiutato (server vecchio, proxy): un tentativo via HTTPS ogni 2 minuti circa, non di più, e il
+        // tunnel non va mai sul ponte.
         var w = new FakeLinuxVpnWorld { Works = _ => false, NextBridgeMissing = HttpStatusCode.NotFound };
         var auto = w.Auto(FakeLinuxVpnWorld.Profile());
         await w.RunUntilAsync(auto, 1800);
         Assert.DoesNotContain(w.Endpoints, FakeLinuxVpnWorld.IsRelay);
-        Assert.True(Assert.Single(w.Bridges).Disposed);
-        Assert.True(w.Endpoints.Count > 5);              // l'UDP si riprova dopo ogni pausa di 2 minuti
-        Assert.Single(w.Log, l => l.Contains("HTTP 404") && l.Contains("va aggiornato"));
-        await w.RunUntilAsync(auto, 3900);
-        Assert.Equal(2, w.Bridges.Count);                // dopo un'ora il relay si riprova
-        Assert.DoesNotContain(w.Endpoints, FakeLinuxVpnWorld.IsRelay);
+        Assert.InRange(w.Bridges.Count, 14, 16);         // secondi 20, 140, 260, …
+        Assert.All(w.Bridges, b => Assert.True(b.Disposed));
+        Assert.All(w.BridgeTimes.Zip(w.BridgeTimes.Skip(1)), p =>
+            Assert.InRange(p.Second - p.First, VpnRelay.MissingRetryShort, VpnRelay.MissingRetryShort + TimeSpan.FromSeconds(6)));
+        Assert.Single(w.Log, l => l.Contains("HTTP 404") && l.Contains("va aggiornato")); // una riga sola, non una ogni 2 minuti
+    }
+
+    /// <summary>Fa girare il supervisore finché un ponte risponde «senza relay»: il momento in cui è stato creato.</summary>
+    private static async Task<DateTime> RunUntilRefusedAsync(FakeLinuxVpnWorld w, LinuxVpnAutoConnector auto, int bridges, double maxSeconds)
+    {
+        while (w.Bridges.Count < bridges && !w.After(maxSeconds))
+        {
+            await auto.TickAsync();
+            w.Now += auto.NextCheck;
+        }
+        Assert.Equal(bridges, w.Bridges.Count);
+        Assert.NotNull(w.Bridges[^1].RelayMissingStatus);
+        return w.BridgeTimes[^1];
+    }
+
+    [Fact]
+    public async Task Nm_Automatico_RelayRifiutato400_UdpMuto_RiprovaViaHttpsDopoDueMinuti()
+    {
+        // Al lavoro: WireGuard in UDP bloccato e un 400 di passaggio dal relay (un proxy, il server che si riavvia). Prima la
+        // VPN restava giù un'ora, e spegnere e riaccendere non bastava perché la rete non cambia.
+        var w = new FakeLinuxVpnWorld { Works = _ => false, NextBridgeMissing = HttpStatusCode.BadRequest };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile());
+        var refused = await RunUntilRefusedAsync(w, auto, 1, 60);
+        Assert.Equal([FakeLinuxVpnWorld.Udp], w.Endpoints);
+        w.NextBridgeMissing = null;                      // il rifiuto era di passaggio
+        w.Works = FakeLinuxVpnWorld.IsRelay;             // dal relay il server risponde, l'UDP resta bloccato
+
+        await w.RunUntilAsync(auto, (refused - FakeLinuxVpnWorld.Start).TotalSeconds + 200);
+
+        Assert.Equal(2, w.Bridges.Count);
+        Assert.InRange(w.BridgeTimes[1] - refused, VpnRelay.MissingRetryShort, VpnRelay.MissingRetryShort + TimeSpan.FromSeconds(6));
+        Assert.Equal([FakeLinuxVpnWorld.Udp, "127.0.0.1:40001"], w.Endpoints); // nel frattempo solo l'UDP, poi il relay: lì resta
+        Assert.Equal(LinuxVpnPath.Relay, w.Vpn.CurrentPath);
+        Assert.False(w.Bridges[1].Disposed);
+        Assert.Contains(w.Log, l => l == "VPN: riprovo anche il collegamento via HTTPS (sono passati 2 minuti).");
+        Assert.Equal(TimeSpan.FromMinutes(2), VpnRelay.MissingRetryAfter(alwaysViaHttps: false, udpAnswers: true));
+    }
+
+    [Fact]
+    public async Task Nm_SempreViaHttps_RelayRifiutato_UdpMuto_RiprovaViaHttpsDopoDueMinuti()
+    {
+        var w = new FakeLinuxVpnWorld { Works = _ => false, NextBridgeMissing = HttpStatusCode.BadRequest };
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile(alwaysHttps: true));
+        // all'accensione il relay rifiuta e il tunnel va in UDP; dopo 20 s senza risposta il supervisore riprova il relay
+        var refused = await RunUntilRefusedAsync(w, auto, 2, 60);
+        Assert.Equal([FakeLinuxVpnWorld.Udp], w.Endpoints);
+        w.NextBridgeMissing = null;
+        w.Works = FakeLinuxVpnWorld.IsRelay;
+
+        await w.RunUntilAsync(auto, (refused - FakeLinuxVpnWorld.Start).TotalSeconds + 200);
+
+        Assert.Equal(3, w.Bridges.Count);
+        Assert.InRange(w.BridgeTimes[2] - refused, VpnRelay.MissingRetryShort, VpnRelay.MissingRetryShort + TimeSpan.FromSeconds(6));
+        Assert.Equal(LinuxVpnPath.Relay, w.Vpn.CurrentPath);
+        Assert.Contains(w.Log, l => l == "VPN: riprovo anche il collegamento via HTTPS (sono passati 2 minuti e WireGuard in UDP non risponde).");
+        Assert.Equal(TimeSpan.FromMinutes(2), VpnRelay.MissingRetryAfter(alwaysViaHttps: true, udpAnswers: false));
+    }
+
+    [Fact]
+    public async Task Nm_SempreViaHttps_RelayRifiutato_UdpCheRisponde_RestaLOra_SenzaInterrompereIlTunnel()
+    {
+        var w = new FakeLinuxVpnWorld { NextBridgeMissing = HttpStatusCode.BadRequest };
+        w.Works = e => e == FakeLinuxVpnWorld.Udp && w.After(25); // l'UDP risponde dal secondo 25
+        var auto = w.Auto(FakeLinuxVpnWorld.Profile(alwaysHttps: true));
+        var refused = await RunUntilRefusedAsync(w, auto, 2, 60);
+        w.NextBridgeMissing = null;                      // il relay tornerebbe: ma il tunnel in UDP va, e non si interrompe
+
+        await w.RunUntilAsync(auto, 4000);               // anche oltre l'ora
+        Assert.Equal(2, w.Bridges.Count);
+        Assert.Equal([FakeLinuxVpnWorld.Udp], w.Endpoints);
+        Assert.DoesNotContain(w.Log, l => l.Contains("sono passati 2 minuti"));
+        Assert.Equal(TimeSpan.FromHours(1), VpnRelay.MissingRetryAfter(alwaysViaHttps: true, udpAnswers: true));
+
+        // Un rifiuto nuovo, poi l'UDP che va e che smette prima dell'ora: il tunnel in UDP ha risposto, quindi vale l'ora e
+        // il relay non si riprova subito; torna nel giro alla riaccensione dell'UDP (dopo la pausa), che non ha risposto.
+        var w2 = new FakeLinuxVpnWorld { NextBridgeMissing = HttpStatusCode.BadRequest };
+        w2.Works = e => e == FakeLinuxVpnWorld.Udp ? w2.After(25) && !w2.After(600) : FakeLinuxVpnWorld.IsRelay(e);
+        var auto2 = w2.Auto(FakeLinuxVpnWorld.Profile(alwaysHttps: true));
+        await RunUntilRefusedAsync(w2, auto2, 2, 60);
+        w2.NextBridgeMissing = null;
+        await w2.RunUntilAsync(auto2, 700);
+        Assert.Equal(2, w2.Bridges.Count);               // un'ora non è passata e il tunnel in UDP aveva risposto
+        await w2.RunUntilAsync(auto2, 900);
+        Assert.Equal(3, w2.Bridges.Count);
+        Assert.Equal([FakeLinuxVpnWorld.Udp, FakeLinuxVpnWorld.Udp, "127.0.0.1:40002"], w2.Endpoints); // UDP riacceso, poi il relay
+        Assert.Equal(LinuxVpnPath.Relay, w2.Vpn.CurrentPath);
     }
 
     [Fact]

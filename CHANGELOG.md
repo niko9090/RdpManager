@@ -15,6 +15,11 @@
 - Se sullo stesso PC c'è anche marshmelloVPN, che ora scarica anche lui da solo, un file lo riceve una sola delle due app: quella che comincia per prima. L'altra lo salta senza dire niente, e se il file sparisce dal server perché l'ha già ricevuto l'altra app, la riga sparisce senza avvisi. Lo stesso per i messaggi di testo: li mostra solo l'app che li prende per prima.
 - Se metti in pausa un file e intanto lo prende marshmelloVPN, alla ripresa in «Trasferimenti» compare «lo sta ricevendo l'altra app (marshmelloVPN): aspetto che finisca…». Se marshmelloVPN lo lascia a metà, RdpManager riparte dai pezzi che aveva.
 
+**Linux: il collegamento via HTTPS rifiutato si riprova dopo 2 minuti, non dopo un'ora**
+- Se il relay del server risponde 404, 400 o 426 (un proxy, il server che si riavvia), in «Automatico» RdpManager lo riprova dopo 2 minuti. Prima lo escludeva per un'ora: al lavoro, con WireGuard in UDP bloccato, la VPN restava giù un'ora intera, e spegnerla e riaccenderla non bastava.
+- Con «Sempre via HTTPS» si riprova dopo 2 minuti se intanto WireGuard in UDP non risponde. Se l'UDP risponde resta l'ora, e un tunnel che funziona non si interrompe.
+- Nel registro il rifiuto si scrive una volta sola, non a ogni tentativo. Come marshmelloVPN per Windows e Android.
+
 ## 1.25.0 (15/12/2026)
 
 **La riconferma della VPN arriva anche quando il tunnel non porta niente**
