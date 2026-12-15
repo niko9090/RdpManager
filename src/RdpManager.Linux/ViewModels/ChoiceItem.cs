@@ -37,7 +37,7 @@ public static class Choices
 
     public static IReadOnlyList<ChoiceItem<Core.UpdateMode>> Update { get; } =
     [
-        new(Core.UpdateMode.AutomaticWithConfirmation, "Automatici, con conferma"),
+        new(Core.UpdateMode.AutomaticWithConfirmation, "Automatici, senza domande"),
         new(Core.UpdateMode.NotifyOnly, "Solo avviso"),
         new(Core.UpdateMode.Off, "Disattivati"),
     ];

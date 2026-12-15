@@ -70,7 +70,7 @@ euristica. Dalla 1.3 l'app evita i comportamenti che queste analisi guardano:
 - installer con il programma **a cartella** invece di un exe unico autoestraente;
 - **metadati** completi (azienda, prodotto, descrizione, copyright, versione) nell'exe e nell'installer;
 - manifest con **`asInvoker`**: non chiede mai i diritti di amministratore;
-- nessun offuscamento; l'aggiornamento chiede sempre conferma ed esegue solo installer verificati.
+- nessun offuscamento; l'aggiornamento esegue solo installer verificati, per l'utente e senza diritti di amministratore.
 
 Il testo pronto per segnalare il falso positivo a Microsoft
 (<https://www.microsoft.com/wdsi/filesubmission>) e agli altri antivirus, e le istruzioni per una
@@ -81,11 +81,30 @@ futura **firma del codice** (Azure Trusted Signing o SignPath, senza segreti nel
 
 Si scelgono in *File → Impostazioni → Avvio e aggiornamenti*:
 
-- **Automatici con conferma** (predefinito): all'avvio e poi ogni 24 ore RdpManager controlla l'ultima
+- **Automatici** (predefinito): all'avvio e poi ogni 24 ore RdpManager controlla l'ultima
   release su GitHub (in sottofondo, con un timeout). Se è più nuova scarica `RdpManager-Setup-X.Y.Z.exe` in
   `%LOCALAPPDATA%\RdpManager\updates` e ne calcola lo SHA256, che deve coincidere con la riga dello stesso
-  file in **`SHA256SUMS.txt`** allegato alla release; i file non validi vengono cancellati. Solo dopo la
-  verifica compare un **avviso non modale** con le novità della release e tre scelte:
+  file in **`SHA256SUMS.txt`** allegato alla release; i file non validi vengono cancellati. Dalla 1.25 la
+  versione verificata **si installa da sola, senza domande** (prima compariva l'avviso descritto sotto):
+  - **senza sessioni aperte** da almeno un minuto, senza altre finestre di RdpManager aperte e se nessuno sta
+    usando la finestra (in primo piano, con tastiera e mouse toccati negli ultimi 2 minuti), RdpManager si
+    chiude, il programma di aggiornamento installa e lo riapre com'era: al suo posto se la finestra era
+    visibile, nascosto nell'area di notifica (`--nascosta`) se era lì, ridotto o bloccato. Dopo resta solo la
+    striscia verde «Fatto! RdpManager è aggiornato alla X»;
+  - **con sessioni aperte** (anche una sola scheda, connessa o no) non si chiude mai niente: si installa quando
+    si chiude l'ultima, o quando chiudi il programma (allora senza riaprirlo e senza finestre). Allo spegnimento
+    di Windows non si installa: se ne occupa la volta dopo;
+  - aspetta anche se la VPN integrata è accesa (chiudere RdpManager la spegnerebbe) o se un altro RdpManager
+    gira dalla stessa cartella (l'installer lo chiuderebbe);
+  - **niente UAC**: RdpManager è installato per l'utente (`%LOCALAPPDATA%\Programs\RdpManager`), quindi il suo
+    installer non chiede i diritti di amministratore e non serve nessun servizio o attività come SYSTEM. Così
+    nessun programma con diritti alti esegue file che l'utente può modificare;
+  - **se non riesce**: rimette la versione di prima, scrive una riga in `rdpmanager.log` e riprova dopo 24 ore
+    (il tentativo è in `%LOCALAPPDATA%\RdpManager\aggiornamento-automatico.json`), senza finestre né messaggi.
+
+  Dal menu **Aiuto → Controlla aggiornamenti**, o con un clic sulla riga nella barra di stato, compare invece
+  l'**avviso non modale** con le novità della release e tre scelte; «Più tardi» e «Alla chiusura» valgono anche
+  per l'installazione automatica:
   - **Aggiorna ora**: se ci sono sessioni aperte chiede conferma (verranno chiuse e poi riaperte), salva le
     sessioni aperte, le disconnette in ordine e chiude l'app. Dalla 1.6.1 l'installazione la fa un
     **programma di aggiornamento separato**: prima di chiudersi l'app copia la versione in uso in
@@ -100,6 +119,17 @@ Si scelgono in *File → Impostazioni → Avvio e aggiornamenti*:
   - **Più tardi**: lo ripropone dopo 24 ore o al prossimo avvio.
 - **Solo avviso**: segnala la versione nuova nella barra di stato; clic = stesso avviso.
 - **Spenti**: nessun controllo automatico.
+
+**Su Linux** l'aggiornamento automatico fa quello che il pacchetto permette senza chiedere niente:
+- **AppImage**: è un file dell'utente, quindi si scarica, si verifica con `SHA256SUMS.txt` e si sostituisce da
+  solo. Il programma si riapre quando non ci sono sessioni aperte da un minuto e la finestra non è in uso (o è
+  bloccata); altrimenti la versione nuova parte alla prossima apertura, con «Fatto!» nella barra di stato;
+- **.deb e .rpm**: stanno in `/opt` e l'installazione chiede la password di amministratore (`pkexec`), quindi
+  non possono essere automatici: compare solo una riga nella barra di stato e si installano da *Aiuto,
+  Controlla aggiornamenti*. Anche lì le sessioni aperte non si chiudono: il programma si riapre quando si chiude
+  l'ultima;
+- il controllo è solo all'avvio, e riaprendosi il programma torna con la finestra visibile anche se era
+  nell'area di notifica.
 
 Dal menu **Aiuto → Controlla aggiornamenti** si controlla a mano in ogni modalità. Subito prima di
 avviare l'installer lo SHA256 viene **ricontrollato**: se il file è cambiato non si avvia nulla. La

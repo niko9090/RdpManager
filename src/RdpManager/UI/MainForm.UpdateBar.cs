@@ -48,10 +48,11 @@ public sealed partial class MainForm
             ? r.Release.PageUrl
             : UpdateTexts.ReleasePage(AppInfo.Version));
         _updateBar.LogsClicked += (_, _) => OpenLogFolder();
-        // Chiusa la striscia verde o rossa, un aggiornamento pronto (e non rimandato) si propone subito.
+        // Chiusa la striscia verde o rossa, un aggiornamento pronto (e non rimandato) si propone subito; in automatico no:
+        // lo installa da solo quando non ci sono sessioni aperte.
         _updateBar.Dismissed += (_, _) =>
         {
-            if (_updates.ShouldOffer(DateTime.UtcNow))
+            if (!AutomaticUpdates && _updates.ShouldOffer(DateTime.UtcNow))
                 ShowUpdateOffer();
         };
         Shown += (_, _) => ShowJustUpdated();

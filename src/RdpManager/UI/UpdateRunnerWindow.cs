@@ -135,7 +135,7 @@ internal sealed class UpdateRunnerWindow : Form
     /// Con «Alla chiusura» l'utente ha già lasciato RdpManager e sta facendo altro: la finestra compare senza prendersi il
     /// fuoco. Con «Aggiorna ora» prende il posto della finestra appena chiusa, e il fuoco con lei.
     /// </summary>
-    protected override bool ShowWithoutActivation => !_job.Relaunch;
+    protected override bool ShowWithoutActivation => !_job.Relaunch || _job.Quiet; // l'aggiornamento automatico non prende mai il fuoco
 
     protected override void OnFontChanged(EventArgs e)
     {
@@ -348,8 +348,20 @@ internal sealed class UpdateRunnerWindow : Form
         }
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log("Errore non gestito nel programma di aggiornamento: " + e.ExceptionObject);
         var env = new SystemUpdateEnvironment { VpnStopper = RdpManager.Vpn.VpnServiceStopper.StopSystemService, FolderProcesses = FolderProcesses.Find };
+        if (!ShowsWindow(job))
+        {
+            Log("Aggiornamento automatico: nessuna finestra");
+            RunSafely(job, env, Log, null);
+            return;
+        }
         RunWithWindow(job, env, Log, () => CreateWindow(job));
     }
+
+    /// <summary>
+    /// Con l'aggiornamento automatico la finestra compare solo se la finestra principale era visibile e RdpManager si riapre:
+    /// alla chiusura, o con la finestra nell'area di notifica, si installa senza farsi vedere.
+    /// </summary>
+    internal static bool ShowsWindow(UpdateJob job) => !job.Quiet || (job.Relaunch && job.Look is not null);
 
     /// <summary>La finestra al posto e con il tema della finestra principale (senza l'aspetto: centro dello schermo, tema chiaro).</summary>
     private static UpdateRunnerWindow CreateWindow(UpdateJob job)
@@ -465,13 +477,19 @@ internal sealed class UpdateRunnerWindow : Form
         }
     }
 
-    private static void TryReopenAfterCrash(UpdateJob job, string reason, IUpdateEnvironment env, Action<string> log)
+    internal static void TryReopenAfterCrash(UpdateJob job, string reason, IUpdateEnvironment env, Action<string> log)
     {
         var message = $"L'aggiornamento a RdpManager {job.ExpectedVersion.ToString(3)} si è interrotto: {reason}\n\nDettagli nel log: {job.LogPath}";
-        var args = new List<string>();
-        if (job.DataFile is not null)
-            args.AddRange(["--dati", job.DataFile]);
-        args.AddRange([UpdateJob.FailedArgument, message]);
+        var args = job.AppArguments();
+        if (job.Quiet)
+        {
+            // Aggiornamento automatico: una riga nel registro, nessun messaggio; alla chiusura non si riapre nulla.
+            env.WriteAppLog(Path.GetDirectoryName(job.LogPath)!, job.QuietFailureLine($"si è interrotto ({reason})."));
+            if (!job.Relaunch)
+                return;
+        }
+        else
+            args.AddRange([UpdateJob.FailedArgument, message]);
         foreach (var dir in new[] { job.InstallDir, job.BackupDir })
         {
             var exe = Path.Combine(dir, UpdateJob.ExeName);

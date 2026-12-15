@@ -72,6 +72,8 @@ internal static class Program
         form.UpdateFailureMessage = UpdateJob.FailureMessage(args);
         // «--aggiornato»: riaperta dal programma di aggiornamento dopo un aggiornamento riuscito (striscia verde «Fatto!»).
         form.JustUpdated = UpdateJob.IsJustUpdated(args);
+        // «--nascosta»: riaperta dall'aggiornamento automatico mentre era nell'area di notifica, ridotta o bloccata: resta così.
+        form.StartHidden = UpdateJob.IsHidden(args);
         // Anche senza «--aggiornato» (programma di aggiornamento di una versione di prima, o installer lanciato a mano):
         // se l'ultimo avvio era di una versione più vecchia, «Fatto!» una volta.
         form.TrackLaunchedVersion = true;
@@ -84,7 +86,8 @@ internal static class Program
         else if (OpenPcCommand.IsPresent(args))
             AppLog.Default?.Warning("«--apri-pc» con nome o indirizzo non validi: ignorato");
         // Ruolo scelto all'installazione (role.json): «Gestore VPN» apre la plancia VPN in primo piano all'avvio.
-        form.OpenVpnDashboardOnStart = AppRoleStore.Load() == AppRole.VpnManager;
+        // Riaperta nascosta dall'aggiornamento automatico: la plancia resta chiusa com'era.
+        form.OpenVpnDashboardOnStart = !form.StartHidden && AppRoleStore.Load() == AppRole.VpnManager;
         form.VpnOnExit = new RdpManager.Vpn.VpnExitHandler(MainForm.CreateTunnel(), new RdpManager.Vpn.ScControl(), msg => AppLog.Default?.Info(msg));
         // Pipe dei comandi: solo l'istanza normale (senza «--dati») e solo se nessun'altra la tiene già. Le richieste
         // passano al thread dell'interfaccia anche prima che la finestra sia visibile: il PC resta in attesa come «--apri-pc».

@@ -15,9 +15,9 @@ public enum UpdateChoice
 public sealed record PendingUpdate(ReleaseInfo Release, string InstallerPath, string Sha256);
 
 /// <summary>
-/// Decisioni dell'aggiornamento automatico con conferma (la parte senza interfaccia): quando controllare (all'avvio
-/// e ogni 24 ore), quando scaricare, quando riproporre l'avviso dopo «Più tardi», e soprattutto che si esegue solo
-/// un installer verificato, ricontrollandone lo SHA256 subito prima dell'avvio.
+/// Decisioni dell'aggiornamento (la parte senza interfaccia): quando controllare (all'avvio e ogni 24 ore), quando
+/// scaricare, quando riproporre l'avviso dopo «Più tardi», e soprattutto che si esegue solo un installer verificato,
+/// ricontrollandone lo SHA256 subito prima dell'avvio. Quando installare da solo lo decide <see cref="AutoInstallPolicy"/>.
 /// Lo stato è in memoria: dopo un riavvio dell'app l'aggiornamento si ripropone.
 /// </summary>
 public sealed class AutoUpdatePlanner
@@ -57,6 +57,14 @@ public sealed class AutoUpdatePlanner
     public bool ShouldOffer(DateTime utcNow) =>
         Ready is { } r && !InstallOnExit
         && !(PostponedVersion == r.Release.Version && PostponedUntilUtc is { } until && utcNow < until);
+
+    /// <summary>
+    /// Vero se l'utente ha rimandato l'aggiornamento pronto dalla striscia: «Più tardi» (per 24 ore) o «Alla chiusura».
+    /// L'installazione automatica lo rispetta.
+    /// </summary>
+    public bool IsPostponed(DateTime utcNow) =>
+        Ready is { } r && (InstallOnExit
+            || (PostponedVersion == r.Release.Version && PostponedUntilUtc is { } until && utcNow < until));
 
     public void Choose(UpdateChoice choice, DateTime utcNow)
     {

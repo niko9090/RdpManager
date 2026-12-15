@@ -12,7 +12,11 @@ public enum AppTheme
 /// <summary>Come si aggiorna l'app.</summary>
 public enum UpdateMode
 {
-    /// <summary>Controllo all'avvio e ogni 24 ore, scaricamento e verifica in sottofondo, installazione dopo la conferma.</summary>
+    /// <summary>
+    /// Automatici: controllo all'avvio e ogni 24 ore, scaricamento e verifica in sottofondo. Dalla 1.25 l'installazione
+    /// parte da sola, senza domande, quando non ci sono sessioni aperte o alla chiusura (vedi <see cref="AutoInstallPolicy"/>);
+    /// prima chiedeva conferma, da cui il nome, che resta per le impostazioni già salvate.
+    /// </summary>
     AutomaticWithConfirmation,
     /// <summary>Solo un avviso nella barra di stato; si aggiorna dal menu Aiuto.</summary>
     NotifyOnly,

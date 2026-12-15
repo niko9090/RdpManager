@@ -8,6 +8,16 @@
 - Quando il server dà al PC un altro indirizzo, RdpManager cambia solo indirizzo e nome: le reti, il DNS e l'endpoint che hai messo a mano nel profilo restano.
 - Se il profilo manda tutto il traffico nella VPN, o su Linux con wg-quick e un DNS nel profilo, un PC tolto dal server rientra solo dopo che hai spento la VPN.
 
+**RdpManager si aggiorna da solo, senza chiedere niente**
+- Su Windows, nella versione installata, l'aggiornamento scaricato e verificato con SHA256SUMS si installa da solo: niente più striscia con le domande e niente UAC.
+- Se non ci sono sessioni aperte, RdpManager si chiude, si aggiorna e si riapre com'era: visibile, oppure nascosto nell'area di notifica se era lì. Aspetta un minuto dopo l'ultima sessione chiusa, e non lo fa mentre usi la finestra o hai aperto un'altra finestra di RdpManager.
+- Se ci sono sessioni aperte, non ne chiude mai nessuna: si aggiorna quando chiudi l'ultima, oppure quando chiudi il programma (allora senza riaprirlo). Allo spegnimento di Windows non si aggiorna.
+- Dopo l'aggiornamento resta solo la striscia verde «Fatto! RdpManager è aggiornato alla X».
+- Se l'aggiornamento non riesce, torna la versione di prima, il registro ha una riga e RdpManager riprova dopo 24 ore, senza finestre.
+- Non serve l'amministratore: RdpManager è installato per l'utente, quindi nessun servizio o attività come SYSTEM deve eseguire file che l'utente può modificare.
+- Da *Aiuto › Controlla aggiornamenti* resta la striscia con «Aggiorna ora», «Alla chiusura» e «Più tardi». La versione portatile mostra ancora il link alla release.
+- Su Linux l'AppImage si aggiorna da sola nello stesso modo e il programma si riapre quando non ci sono sessioni. I pacchetti .deb e .rpm chiedono la password di amministratore, quindi mostrano solo una riga nella barra di stato e si installano da *Aiuto, Controlla aggiornamenti*. Anche lì le sessioni aperte non si chiudono più.
+
 ## 1.24.0 (14/12/2026)
 
 **La VPN si riconferma da sola col server**

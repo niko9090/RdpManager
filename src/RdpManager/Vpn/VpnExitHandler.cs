@@ -14,6 +14,24 @@ public sealed class VpnExitHandler(IWireGuardTunnel tunnel, IVpnServiceControl c
     /// <summary>Vero se marshmelloVPN è installata col suo programma (nel dubbio sì: la VPN non si spegne).</summary>
     public bool MarshmelloVpnInstalled() => MarshmelloVpnInstall.ManagesTunnel(control, log);
 
+    /// <summary>
+    /// Vero se chiudere adesso RdpManager spegnerebbe la VPN integrata (accesa, e marshmelloVPN non installata): allora
+    /// l'aggiornamento automatico aspetta. Nel dubbio (stato illeggibile) vero.
+    /// </summary>
+    public bool WouldStopVpn()
+    {
+        try
+        {
+            return tunnel.Stato is not (TunnelState.Spento or TunnelState.InArresto)
+                   && ClosePolicy.ShouldStopVpnOnExit(MarshmelloVpnInstalled(), windowsEnding: false);
+        }
+        catch (Exception ex) when (ex is VpnException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            log?.Invoke("Stato della VPN integrata non letto: " + ex.Message);
+            return true;
+        }
+    }
+
     /// <summary>Alla chiusura vera: spegne la VPN integrata se serve. Restituisce vero se l'ha spenta.</summary>
     public bool OnExit(bool windowsEnding)
     {

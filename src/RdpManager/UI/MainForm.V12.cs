@@ -677,7 +677,7 @@ public sealed partial class MainForm
             _tray = null;
         }
         // «Aggiorna ora» (con riavvio) o «Alla chiusura» (senza): solo un installer ancora verificato.
-        if (_installNowRequested || _updates.InstallOnExit)
+        if (_installNowRequested || InstallAtExitWanted)
             StartVerifiedInstaller(relaunch: _installNowRequested);
     }
 
@@ -717,13 +717,12 @@ public sealed partial class MainForm
     {
         if (!checkOnStartup)
             return;
-        // All'avvio e poi ogni 24 ore (il timer guarda ogni ora se il giorno è passato).
+        // All'avvio e poi ogni 24 ore (il timer guarda ogni ora se il giorno è passato). Dalla 1.25 un aggiornamento pronto
+        // non si propone più: lo installa da solo l'aggiornamento automatico (MainForm.AutoInstall.cs).
         _updateTimer.Tick += async (_, _) =>
         {
             if (_updates.IsCheckDue(DateTime.UtcNow))
                 await CheckForUpdatesAsync(manual: false);
-            else if (_doc.Settings.UpdateMode == UpdateMode.AutomaticWithConfirmation && _updates.ShouldOffer(DateTime.UtcNow))
-                ShowUpdateOffer();
         };
         _updateTimer.Start();
         FormClosed += (_, _) => _updateTimer.Stop();
@@ -780,9 +779,14 @@ public sealed partial class MainForm
             AppLog.Default?.Info($"Aggiornamento {release.Tag} verificato con SHA256");
         }
         if (_updates.Ready is { } ready)
+        {
             UpdateDownloader.CleanFolder(Path.GetDirectoryName(ready.InstallerPath)!, keep: ready.InstallerPath);
-        if (manual || _updates.ShouldOffer(DateTime.UtcNow))
-            ShowUpdateOffer(userAsked: manual);
+            if (!manual && AutomaticUpdates)
+                AnnounceAutomaticInstall(ready);
+        }
+        // Chiesto dal menu o dalla barra di stato: la striscia con le scelte. In automatico non si chiede niente.
+        if (manual)
+            ShowUpdateOffer(userAsked: true);
     }
 
     /// <summary>Cartella del programma di aggiornamento (le prove ne usano una temporanea).</summary>
@@ -974,11 +978,16 @@ public sealed partial class MainForm
         var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
         var data = string.Equals(Path.GetFullPath(_store.FilePath), Path.GetFullPath(ConnectionStore.DefaultPath), StringComparison.OrdinalIgnoreCase)
             ? null : Path.GetFullPath(_store.FilePath);
+        // Aggiornamento automatico: la finestra del programma di aggiornamento solo al posto di una finestra visibile, e
+        // RdpManager si riapre com'era (nell'area di notifica, ridotto o bloccato: nascosto).
+        bool quiet = _quietUpdate;
+        bool hidden = quiet && relaunch && _reopenHidden;
         return new UpdateJob(Environment.ProcessId, installer, ready.Sha256, InstallDir, _backupDirUsed ?? RunnerBackupDir,
             ready.Release.Version, AppInfo.Version,
             Path.Combine(AppLog.DefaultDirectory, "aggiornamento.log"),
             Path.Combine(AppLog.DefaultDirectory, $"setup-{ready.Release.Version.ToString(3)}-{stamp}.log"),
-            data, Environment.GetEnvironmentVariable(UpdateJob.SimulateFailureVariable) == "1", relaunch, CurrentWindowLook());
+            data, Environment.GetEnvironmentVariable(UpdateJob.SimulateFailureVariable) == "1", relaunch,
+            quiet && (hidden || !relaunch) ? null : CurrentWindowLook(), quiet, hidden);
     }
 
     /// <summary>
@@ -990,13 +999,20 @@ public sealed partial class MainForm
         if (_installerStarted)
             return;
         if (!RunnerStillReady() && !PrepareUpdateRunner())
+        {
+            if (_quietUpdate && _updates.Ready is { } notReady)
+                FailAutomaticInstall(notReady.Release.Version, "la copia di riserva della versione in uso non è pronta.");
             return;
+        }
         var job = CreateUpdateJob(relaunch);
         if (job is null)
         {
             AppLog.Default?.Warning("Installer non più verificato alla chiusura: non avviato");
             return;
         }
+        // Aggiornamento automatico: il tentativo conta da qui (uno al giorno), anche se poi qualcosa va storto.
+        if (job.Quiet)
+            AutoInstallAttempts.Record(job.ExpectedVersion, DateTime.UtcNow);
         try
         {
             AppLog.Default?.Info($"Avvio del programma di aggiornamento (riapertura: {(relaunch ? "sì" : "no")})");
@@ -1012,6 +1028,12 @@ public sealed partial class MainForm
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
+            // Aggiornamento automatico: una riga nel registro e nessuna finestra.
+            if (job.Quiet)
+            {
+                AppLog.Default?.Warning(job.QuietFailureLine($"il programma di aggiornamento non è partito ({ex.Message})."));
+                return;
+            }
             AppLog.Default?.Error("Avvio del programma di aggiornamento non riuscito", ex);
             MessageBox.Show("Impossibile avviare l'aggiornamento: " + ex.Message, "Aggiornamento", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }

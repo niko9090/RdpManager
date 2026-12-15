@@ -14,9 +14,15 @@ public sealed partial class MainForm
         _tree.NodeMouseClick += OnTreeMultiClick;
         _treeMenu.Opening += (_, _) => UpdateGroupMenu();
         BuildGroupMenu();
-        // Avvio con il PIN impostato: la finestra resta nascosta finché non si sblocca.
+        // Avvio con il PIN impostato: la finestra resta nascosta finché non si sblocca. Riaperta nascosta dall'aggiornamento
+        // automatico, con l'icona di notifica: niente schermata del PIN finché non la si riapre da lì.
         if (_locked)
-            Shown += (_, _) => BeginInvoke(() => { Hide(); ShowLockForm(); });
+            Shown += (_, _) => BeginInvoke(() =>
+            {
+                Hide();
+                if (!(StartHidden && _tray is not null))
+                    ShowLockForm();
+            });
     }
 
     // ---------- blocco con PIN ----------

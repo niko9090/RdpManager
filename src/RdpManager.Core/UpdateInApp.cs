@@ -129,6 +129,10 @@ public static class UpdateTexts
     /// <summary>La striscia quando l'aggiornamento è scaricato e verificato.</summary>
     public static string Offer(Version available) => $"RdpManager {available.ToString(3)} è pronto";
 
+    /// <summary>Nella barra di stato, con gli aggiornamenti automatici (dalla 1.25): nessuna domanda, si installa da solo.</summary>
+    public static string AutomaticReady(Version available) =>
+        $"RdpManager {available.ToString(3)} è pronto: si installa da solo quando non ci sono sessioni aperte";
+
     /// <summary>La conferma prima di chiudere le sessioni aperte (si riaprono dopo l'aggiornamento).</summary>
     public static string ConfirmSessions(int open) => open == 1
         ? "La sessione aperta verrà chiusa e, dopo l'aggiornamento, riaperta. Aggiornare ora RdpManager?"

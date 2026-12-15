@@ -320,6 +320,8 @@ public sealed class AvaloniaShellUi : IShellUi
 
     public T Invoke<T>(Func<T> action) => Dispatcher.UIThread.CheckAccess() ? action() : Dispatcher.UIThread.Invoke(action);
 
+    public bool IsInUse => Invoke(() => Owner?.IsActive == true || DialogTracker.Count > 0);
+
     public Task<SessionTabViewModel?> ShowOverviewAsync(IReadOnlyList<SessionTabViewModel> tabs, SessionTabViewModel? selected) =>
         OverviewWindow.ShowAsync(RequireOwner(), tabs, selected);
 }

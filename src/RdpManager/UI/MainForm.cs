@@ -108,6 +108,7 @@ public sealed partial class MainForm : Form
         InitAutoUpdate(checkUpdatesOnStartup);
         InitUpdateBar();
         InitV14();
+        InitAutoInstall(checkUpdatesOnStartup);
         InitTouch();
         InitSync();
         InitScreens();

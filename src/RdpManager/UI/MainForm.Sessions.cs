@@ -523,8 +523,12 @@ public sealed partial class MainForm
                     return;
                 }
             }
+            // Aggiornamento automatico che aspettava la fine delle sessioni: si installa adesso, senza riaprire (non allo
+            // spegnimento di Windows, che potrebbe interrompere l'installazione a metà).
+            if (!windows && !_installNowRequested && !_updates.InstallOnExit && AutomaticInstallAtExit())
+                _automaticAtExit = _quietUpdate = true;
             // «Alla chiusura»: la copia di riserva si prepara prima di armare il cane da guardia, così non viene interrotta a metà.
-            if (_updates.InstallOnExit && !_installNowRequested && !RunnerStillReady())
+            if (InstallAtExitWanted && !_installNowRequested && !RunnerStillReady())
                 PrepareUpdateRunner();
             // Da qui l'uscita è decisa: niente più sincronizzazioni, VPN o timer, e un cane da guardia su un thread suo
             // fa uscire il programma comunque se la chiusura si blocca (vedi ShutdownWatchdog).
@@ -553,7 +557,7 @@ public sealed partial class MainForm
             }
             // «Aggiorna ora» e «Alla chiusura»: il programma di aggiornamento parte adesso (aspetta lui l'uscita, fino a
             // 90 secondi), così un'uscita forzata più avanti non lo salta.
-            if (_installNowRequested || _updates.InstallOnExit)
+            if (_installNowRequested || InstallAtExitWanted)
                 StartVerifiedInstaller(relaunch: _installNowRequested);
             // Si chiede la disconnessione a tutte (non blocca). Se qualcuna è ancora connessa la chiusura si annulla e
             // riparte da sola appena sono giù (o allo scadere): eliminare un controllo RDP connesso può restare appeso.
@@ -581,7 +585,7 @@ public sealed partial class MainForm
     private bool _closeCancelledByUs, _closeCommitted;
 
     /// <summary>Si chiude per installare un aggiornamento (subito o «Alla chiusura»): più tempo per tutto.</summary>
-    private bool ClosingForInstall => _closingForUpdate || _installNowRequested || (_updates.InstallOnExit && _updates.Ready is not null);
+    private bool ClosingForInstall => _closingForUpdate || _installNowRequested || (InstallAtExitWanted && _updates.Ready is not null);
     private System.Windows.Forms.Timer? _sessionsWaitTimer;
     private List<RdpSessionView> _closingViews = [];
 
@@ -682,7 +686,7 @@ public sealed partial class MainForm
         {
             _shutdownInProgress = true;
             _timersStoppedForShutdown.Clear();
-            foreach (var t in new[] { _syncDelay, _syncPoll, _edgeTimer, _reachTimer, _updateTimer, _idleTimer, _overviewTimer, _thumbTimer, _noticeTimer })
+            foreach (var t in new[] { _syncDelay, _syncPoll, _edgeTimer, _reachTimer, _updateTimer, _autoInstallTimer, _idleTimer, _overviewTimer, _thumbTimer, _noticeTimer })
             {
                 // Quelli che giravano ripartono se la chiusura viene annullata (la panoramica e la sincronizzazione ritardata si riarmano da sole).
                 if (t.Enabled && !ReferenceEquals(t, _overviewTimer) && !ReferenceEquals(t, _syncDelay))
@@ -710,6 +714,7 @@ public sealed partial class MainForm
         // Ciò che aveva deciso l'uscita non vale più, anche se l'annullamento arriva tardi.
         _exitRequested = false;
         _installNowRequested = _closingForUpdate = false;
+        _quietUpdate = _reopenHidden = _automaticAtExit = false;
         if (!IsDisposed)
             Enabled = true;
         // Chiusura per aggiornare annullata: la striscia non resta su «Chiudo le sessioni…», torna l'offerta.

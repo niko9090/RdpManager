@@ -71,6 +71,9 @@ public sealed partial class MainWindowViewModel
         _ = RunStartupConfigFileAsync();
         if (!background)
             return;
+        // Riaperto dopo l'aggiornamento automatico dell'AppImage: lo si dice una volta.
+        if (AutoInstallAttempts.ConsumeSucceeded(AppInfo.Version))
+            Notice(UpdateTexts.JustUpdated(AppInfo.Version));
         _autoSync = true;
         if (SyncService.SignedIn)
             _ = Task.Run(async () =>
@@ -240,6 +243,7 @@ public sealed partial class MainWindowViewModel
         _syncPoll?.Dispose();
         _vpnWatch?.Dispose();
         _filesWatch?.Dispose();
+        _relaunchWatch?.Dispose();
         _sync?.Dispose();
     }
 
@@ -952,6 +956,12 @@ public sealed partial class MainWindowViewModel
         var install = await updater.DetectAsync(_shutdown.Token);
         var asset = LinuxUpdater.PickAsset(release, install.Kind);
         bool canInstall = asset is not null && release.ChecksumsAsset is not null;
+        if (!manual)
+        {
+            // Automatici (dalla 1.25): nessuna domanda.
+            await InstallAutomaticallyAsync(updater, install, release, canInstall ? asset : null);
+            return;
+        }
         if (!await Ui.OfferUpdateAsync(release, AppInfo.VersionText, canInstall))
             return;
         if (!canInstall)
@@ -1016,11 +1026,123 @@ public sealed partial class MainWindowViewModel
             await UpdateFallbackAsync(release, text);
             return;
         }
+        // Le sessioni aperte non si chiudono mai: con sessioni aperte si riapre quando si chiude l'ultima.
+        if (Ui.Invoke(() => Tabs.Count) > 0)
+        {
+            Notice($"RdpManager {version} installato: si riapre da solo quando chiudi l'ultima sessione.");
+            await Ui.ShowUpdateMessageAsync("Aggiornamento riuscito",
+                $"RdpManager {version} è stato installato.\nLe sessioni aperte restano: il programma si riapre da solo con la nuova versione quando chiudi l'ultima.");
+            WatchForRelaunch(install, release.Version);
+            return;
+        }
         Notice($"RdpManager {version} installato: riavvio.");
         await Ui.ShowUpdateMessageAsync("Aggiornamento riuscito",
-            $"RdpManager {version} è stato installato.\nPremi OK: il programma si chiude e si riapre da solo con la nuova versione (le sessioni aperte si chiudono).");
+            $"RdpManager {version} è stato installato.\nPremi OK: il programma si chiude e si riapre da solo con la nuova versione.");
         updater.Relaunch(install);
         ExitCommand.Execute(null);
+    }
+
+    // --- Aggiornamento automatico senza domande (dalla 1.25) ---
+
+    /// <summary>I tentativi dell'aggiornamento automatico, uno al giorno (nelle prove un file temporaneo).</summary>
+    public AutoInstallAttempts AutoInstallAttempts { get; set; } = new(AutoInstallAttempts.DefaultPath);
+
+    /// <summary>Quanto deve restare senza sessioni prima di riaprire il programma aggiornato.</summary>
+    public TimeSpan RelaunchQuietTime { get; set; } = AutoInstallPolicy.QuietTime;
+
+    /// <summary>Ogni quanto si guarda se si può riaprire.</summary>
+    public TimeSpan RelaunchCheckInterval { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Vero se la versione nuova è installata e si aspetta il momento buono per riaprire.</summary>
+    public bool RelaunchPending => _relaunchInstall is not null;
+
+    private LinuxInstallInfo? _relaunchInstall;
+    private Version? _relaunchVersion;
+    private DateTime _relaunchQuietSinceUtc = DateTime.UtcNow;
+    private Timer? _relaunchWatch;
+
+    /// <summary>
+    /// Automatici, su Linux quello che il pacchetto permette senza chiedere: l'AppImage è un file dell'utente e si sostituisce
+    /// in silenzio (scaricata e verificata con SHA256SUMS), poi il programma si riapre appena non ci sono sessioni aperte, o
+    /// parte nuovo alla prossima apertura. I pacchetti .deb e .rpm stanno in /opt e chiedono la password di amministratore
+    /// (pkexec): restano a mano, con una riga nella barra di stato. Se qualcosa non va: una riga nel registro, nessuna
+    /// finestra, e un altro tentativo dopo 24 ore.
+    /// </summary>
+    private async Task InstallAutomaticallyAsync(LinuxUpdater updater, LinuxInstallInfo install, ReleaseInfo release, ReleaseAsset? asset)
+    {
+        var version = release.Version.ToString(3);
+        if (asset is null)
+        {
+            Notice($"È disponibile la versione {version}: questa installazione non si aggiorna da sola. Pagina della release: {release.PageUrl}");
+            return;
+        }
+        if (install.Kind != LinuxInstallKind.AppImage)
+        {
+            Notice($"È disponibile la versione {version}: per installarla serve la password di amministratore. Aiuto, Controlla aggiornamenti.");
+            return;
+        }
+        if (_relaunchInstall is not null && _relaunchVersion is { } waiting && waiting >= release.Version)
+            return; // già sostituita: si aspetta solo di riaprire
+        var now = DateTime.UtcNow;
+        if (!AutoInstallAttempts.CanTry(AppInfo.Version, now))
+            return;
+        AutoInstallAttempts.Record(release.Version, now);
+        var download = await UpdateDownload(release, asset, new Progress<double>(), _shutdown.Token);
+        if (!download.IsVerified || download.InstallerPath is null)
+        {
+            AutoInstallFailed(version, "scaricamento non riuscito: " + download.Message);
+            return;
+        }
+        var result = await updater.InstallAsync(install, download.InstallerPath, _shutdown.Token);
+        if (!result.IsInstalled)
+        {
+            AutoInstallFailed(version, result.Message);
+            return;
+        }
+        AppLog.Default?.Info($"Aggiornamento automatico: AppImage sostituita con la {version}, si riapre quando non ci sono sessioni aperte");
+        Notice($"RdpManager {version} è installato: si riapre da solo quando non ci sono sessioni aperte.");
+        WatchForRelaunch(install, release.Version);
+    }
+
+    private void AutoInstallFailed(string version, string reason) =>
+        AppLog.Default?.Warning($"Aggiornamento automatico a {version} non riuscito: {reason.TrimEnd()} Resta la versione {AppInfo.VersionText}; riprovo fra 24 ore.");
+
+    private void WatchForRelaunch(LinuxInstallInfo install, Version version)
+    {
+        _relaunchInstall = install;
+        _relaunchVersion = version;
+        _relaunchQuietSinceUtc = DateTime.UtcNow;
+        _relaunchWatch ??= new Timer(_ => TryRelaunchAfterUpdate(), null, RelaunchCheckInterval, RelaunchCheckInterval);
+    }
+
+    /// <summary>
+    /// Riapre il programma aggiornato se non ci sono sessioni da almeno <see cref="RelaunchQuietTime"/> e la finestra non è
+    /// in uso (o è bloccata). Vero se l'ha fatto. Le sessioni aperte non si chiudono mai.
+    /// </summary>
+    public bool TryRelaunchAfterUpdate()
+    {
+        if (_relaunchInstall is not { } install || _shutdown.IsCancellationRequested)
+            return false;
+        var now = DateTime.UtcNow;
+        int tabs = Ui.Invoke(() => Tabs.Count);
+        if (tabs > 0)
+            _relaunchQuietSinceUtc = now;
+        bool inUse = !IsLocked && Ui.IsInUse;
+        var wait = AutoInstallPolicy.Check(new AutoInstallState(true, false, false, tabs, false, now - _relaunchQuietSinceUtc,
+            inUse, TimeSpan.Zero), RelaunchQuietTime);
+        if (wait != AutoInstallWait.None)
+            return false;
+        _relaunchInstall = null;
+        _relaunchWatch?.Dispose();
+        _relaunchWatch = null;
+        AppLog.Default?.Info($"Aggiornamento: riapro RdpManager {_relaunchVersion?.ToString(3)}");
+        Updater.Relaunch(install);
+        Ui.Invoke(() =>
+        {
+            ExitCommand.Execute(null);
+            return 0;
+        });
+        return true;
     }
 
     private async Task UpdateFallbackAsync(ReleaseInfo release, string message)

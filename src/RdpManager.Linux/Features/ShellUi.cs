@@ -66,6 +66,12 @@ public interface IShellUi
 
     /// <summary>Panoramica delle sessioni: restituisce la scheda scelta, o null.</summary>
     Task<SessionTabViewModel?> ShowOverviewAsync(IReadOnlyList<SessionTabViewModel> tabs, SessionTabViewModel? selected);
+
+    /// <summary>
+    /// Vero se l'utente sta usando RdpManager: la finestra principale è quella attiva o c'è un dialogo aperto. L'aggiornamento
+    /// automatico aspetta prima di riaprire il programma.
+    /// </summary>
+    bool IsInUse => false;
 }
 
 /// <summary>Avanzamento dello scaricamento di un aggiornamento (su Windows lo mostrano la striscia e la finestra del programma di aggiornamento).</summary>
@@ -210,4 +216,9 @@ public class NullShellUi : IShellUi
     public virtual T Invoke<T>(Func<T> action) => action();
     public virtual Task<SessionTabViewModel?> ShowOverviewAsync(IReadOnlyList<SessionTabViewModel> tabs, SessionTabViewModel? selected) =>
         Task.FromResult<SessionTabViewModel?>(null);
+
+    /// <summary>Per le prove: la finestra in uso (l'aggiornamento automatico aspetta).</summary>
+    public bool InUse { get; set; }
+
+    public bool IsInUse => InUse;
 }

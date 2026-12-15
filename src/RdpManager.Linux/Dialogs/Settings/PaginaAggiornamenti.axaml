@@ -7,7 +7,7 @@
   <StackPanel Classes="group">
     <TextBlock Classes="groupTitle" Text="Controllo degli aggiornamenti" />
     <StackPanel Classes="groupBody">
-      <RadioButton GroupName="aggiornamenti" Content="Automatici con conferma: controlla in sottofondo, poi avvisa" IsChecked="{Binding AutoMode}" />
+      <RadioButton GroupName="aggiornamenti" Content="Automatici: AppImage da sola, .deb e .rpm con la password" IsChecked="{Binding AutoMode}" />
       <RadioButton GroupName="aggiornamenti" Content="Solo avviso nella barra di stato" IsChecked="{Binding NotifyMode}" />
       <RadioButton GroupName="aggiornamenti" Content="Spenti (resta «Aiuto › Controlla aggiornamenti»)" IsChecked="{Binding OffMode}" />
       <TextBlock Classes="note" Text="{Binding Note}" />

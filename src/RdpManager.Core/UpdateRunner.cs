@@ -24,6 +24,12 @@ namespace RdpManager.Core;
 /// <param name="SimulateFailure">Solo per le prove: finge che la verifica della versione fallisca dopo l'installazione.</param>
 /// <param name="Relaunch">Riapre l'app dopo un aggiornamento riuscito (falso con «Alla chiusura»; se fallisce si riapre comunque per avvisare).</param>
 /// <param name="Look">Posizione, misura e tema della finestra principale appena chiusa (facoltativo, dalla 1.23.0): la finestra del programma di aggiornamento si apre lì.</param>
+/// <param name="Quiet">
+/// Aggiornamento automatico, senza domande (dalla 1.25): la finestra del programma di aggiornamento compare solo se la
+/// finestra principale era visibile e se poi si riapre; se non riesce, una riga nel registro di RdpManager e nessun
+/// messaggio, e alla chiusura non si riapre nulla.
+/// </param>
+/// <param name="ReopenHidden">La finestra principale era nell'area di notifica, ridotta o bloccata: si riapre così (<see cref="HiddenArgument"/>).</param>
 public sealed record UpdateJob(
     int AppProcessId,
     string InstallerPath,
@@ -37,7 +43,9 @@ public sealed record UpdateJob(
     string? DataFile = null,
     bool SimulateFailure = false,
     bool Relaunch = true,
-    UpdateWindowLook? Look = null)
+    UpdateWindowLook? Look = null,
+    bool Quiet = false,
+    bool ReopenHidden = false)
 {
     /// <summary>Con questa variabile a 1 l'app chiede al programma di aggiornamento di fallire apposta (prova del ritorno indietro).</summary>
     public const string SimulateFailureVariable = "RDPMANAGER_PROVA_AGGIORNAMENTO_FALLITO";
@@ -48,6 +56,12 @@ public sealed record UpdateJob(
     /// <summary>Con questo argomento il programma di aggiornamento riapre l'app dopo un aggiornamento riuscito: l'app mostra «Fatto!».</summary>
     public const string SucceededArgument = "--aggiornato";
     public const string ExeName = "RdpManager.exe";
+
+    /// <summary>Argomento dell'app riaperta: parte senza farsi vedere (nell'area di notifica, o ridotta se l'icona non c'è).</summary>
+    public const string HiddenArgument = "--nascosta";
+
+    private const string QuietArgument = "--automatico";
+    private const string ReopenHiddenArgument = "--riapri-nascosta";
 
     /// <summary>Cartelle di lavoro predefinite: %LOCALAPPDATA%\RdpManager\update-runner (fuori da «updates», che si ripulisce).</summary>
     public static string DefaultRunnerFolder => Path.Combine(AppPaths.DataFolder, "update-runner");
@@ -76,6 +90,10 @@ public sealed record UpdateJob(
             args.Add("--senza-riapertura");
         if (Look is not null)
             args.AddRange([UpdateWindowLook.Argument, Look.ToArgument()]);
+        if (Quiet)
+            args.Add(QuietArgument);
+        if (ReopenHidden)
+            args.Add(ReopenHiddenArgument);
         return args;
     }
 
@@ -102,6 +120,33 @@ public sealed record UpdateJob(
         return null;
     }
 
+    /// <summary>Vero se l'app è stata riaperta con <see cref="HiddenArgument"/> (dopo un aggiornamento automatico).</summary>
+    public static bool IsHidden(IReadOnlyList<string> args)
+    {
+        for (int i = 0; i < args.Count; i++)
+        {
+            if (args[i].Equals("--dati", StringComparison.OrdinalIgnoreCase) || args[i].Equals(FailedArgument, StringComparison.OrdinalIgnoreCase))
+                i++;
+            else if (args[i].Equals(HiddenArgument, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Gli argomenti dell'app da riaprire: lo stesso file dati, e nascosta se lo era.</summary>
+    public List<string> AppArguments()
+    {
+        var args = DataFile is null ? new List<string>() : ["--dati", DataFile];
+        if (ReopenHidden)
+            args.Add(HiddenArgument);
+        return args;
+    }
+
+    /// <summary>La riga per il registro di RdpManager quando un aggiornamento automatico non riesce (una sola, niente finestre).</summary>
+    public string QuietFailureLine(string reason) =>
+        $"Aggiornamento automatico a {ExpectedVersion.ToString(3)} non riuscito: {reason.TrimEnd()} Resta la versione {PreviousVersion.ToString(3)}; " +
+        $"riprovo fra 24 ore. Dettagli in {LogPath}";
+
     /// <summary>Vero se gli argomenti chiedono la modalità aggiornamento (anche se poi non sono validi).</summary>
     public static bool IsUpdateMode(IReadOnlyList<string> args) =>
         args.Count > 0 && string.Equals(args[0], ModeArgument, StringComparison.OrdinalIgnoreCase);
@@ -112,7 +157,7 @@ public sealed record UpdateJob(
         if (!IsUpdateMode(args))
             return null;
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        bool simulate = false, relaunch = true;
+        bool simulate = false, relaunch = true, quiet = false, hidden = false;
         for (int i = 1; i < args.Count; i++)
         {
             var key = args[i];
@@ -124,6 +169,16 @@ public sealed record UpdateJob(
             if (key.Equals("--senza-riapertura", StringComparison.OrdinalIgnoreCase))
             {
                 relaunch = false;
+                continue;
+            }
+            if (key.Equals(QuietArgument, StringComparison.OrdinalIgnoreCase))
+            {
+                quiet = true;
+                continue;
+            }
+            if (key.Equals(ReopenHiddenArgument, StringComparison.OrdinalIgnoreCase))
+            {
+                hidden = true;
                 continue;
             }
             if (!key.StartsWith("--", StringComparison.Ordinal) || i + 1 >= args.Count)
@@ -142,7 +197,7 @@ public sealed record UpdateJob(
             return null;
         // L'aspetto della finestra è solo estetica: se manca o è rovinato si usano centro dello schermo e tema chiaro.
         return new UpdateJob(pid, installer, sha.Trim(), dir, backup, AppInfo.Normalize(expected), AppInfo.Normalize(previous),
-            log, setupLog, Get("--dati"), simulate, relaunch, UpdateWindowLook.TryParse(Get(UpdateWindowLook.Argument)));
+            log, setupLog, Get("--dati"), simulate, relaunch, UpdateWindowLook.TryParse(Get(UpdateWindowLook.Argument)), quiet, hidden);
     }
 
     /// <summary>Argomenti dell'installer: silenzioso, con il log, senza riapertura (la riapertura la fa il programma di aggiornamento).</summary>
@@ -200,6 +255,19 @@ public interface IUpdateEnvironment
     IReadOnlyList<string> ProcessesInFolder(string folder) => [];
 
     void Pause(TimeSpan time) => Thread.Sleep(time);
+
+    /// <summary>Una riga di avviso nel registro di RdpManager (rdpmanager.log nella cartella <paramref name="directory"/>).</summary>
+    void WriteAppLog(string directory, string line)
+    {
+        try
+        {
+            new AppLog(directory).Warning(line);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Il registro è solo un avviso: il log del programma di aggiornamento ha comunque tutto.
+        }
+    }
 }
 
 /// <summary>Il programma di aggiornamento vero e proprio: sequenza dei passi e ritorno alla versione di prima.</summary>
@@ -271,8 +339,9 @@ public static class UpdateRunner
         log("RdpManager chiuso");
         Report(UpdateRunStep.Installing);
 
-        // Base per riaprire l'app: stesso file dati, sessioni riaperte dall'app stessa (segnale salvato prima di uscire).
-        var appArgs = job.DataFile is null ? new List<string>() : ["--dati", job.DataFile];
+        // Base per riaprire l'app: stesso file dati, sessioni riaperte dall'app stessa (segnale salvato prima di uscire),
+        // e nascosta se lo era (aggiornamento automatico).
+        var appArgs = job.AppArguments();
 
         UpdateRunResult Fail(UpdateRunOutcome outcome, string reason, bool restore)
         {
@@ -296,6 +365,21 @@ public static class UpdateRunner
                     log("Ripristino non riuscito: " + ex.Message + " — riapro la copia di riserva");
                     relaunch = Path.Combine(job.BackupDir, UpdateJob.ExeName);
                 }
+            }
+            // Aggiornamento automatico con la versione di prima al suo posto: una riga nel registro e nessun messaggio; alla
+            // chiusura RdpManager resta chiuso. Se il ripristino non è riuscito si riapre la riserva con il messaggio, come sempre.
+            if (job.Quiet && relaunch == exe)
+            {
+                env.WriteAppLog(Path.GetDirectoryName(job.LogPath)!, job.QuietFailureLine(reason));
+                if (!job.Relaunch)
+                {
+                    log("Aggiornamento automatico alla chiusura: RdpManager resta chiuso");
+                    return new UpdateRunResult(outcome, reason, rolledBack, null);
+                }
+                Report(UpdateRunStep.Reopening);
+                env.Launch(exe, appArgs);
+                log("Riaperto " + exe + " senza messaggi (aggiornamento automatico)");
+                return new UpdateRunResult(outcome, reason, rolledBack, exe);
             }
             var message = $"L'aggiornamento a RdpManager {target} non è riuscito: {reason}\n\n" +
                           (restore ? $"È stata riaperta la versione precedente ({previous}). " : $"Resta in uso la versione {previous}. ") +

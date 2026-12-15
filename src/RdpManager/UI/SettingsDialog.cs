@@ -19,7 +19,7 @@ public sealed class SettingsDialog : TouchForm
     private readonly CheckBox _closeToTray = new() { Text = "Chiudendo la finestra, resta attivo nell'area di notifica", AutoSize = true };
     private readonly ShortcutBox _globalHotkey = new() { Width = 200 };
     private readonly CheckBox _history = new() { Text = "Annota inizio, fine e motivo di ogni sessione", AutoSize = true };
-    private readonly RadioButton _updAuto = new() { Text = "Automatici con conferma: scarica e verifica in sottofondo, poi chiede", AutoSize = true };
+    private readonly RadioButton _updAuto = new() { Text = "Automatici: si installano da soli quando non ci sono sessioni aperte", AutoSize = true };
     private readonly RadioButton _updNotify = new() { Text = "Solo avviso nella barra di stato", AutoSize = true };
     private readonly RadioButton _updOff = new() { Text = "Spenti (resta «Aiuto › Controlla aggiornamenti»)", AutoSize = true };
     private readonly CheckBox _verboseLog = new() { Text = "Log dettagliato (anche gli indirizzi dei PC; mai le password)", AutoSize = true };

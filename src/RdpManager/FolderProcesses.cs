@@ -41,6 +41,33 @@ internal static class FolderProcesses
         return found;
     }
 
+    /// <summary>
+    /// Quanti altri processi girano da <paramref name="folder"/> in una sessione utente (non nella sessione 0, dove sta il
+    /// servizio della VPN): sono altri RdpManager aperti, che l'installer chiuderebbe. Serve all'aggiornamento automatico.
+    /// </summary>
+    public static int CountInteractive(string folder)
+    {
+        int count = 0, self = Environment.ProcessId;
+        foreach (var p in Process.GetProcesses())
+        {
+            using (p)
+            {
+                try
+                {
+                    if (p.Id == self || p.Id <= 4 || p.SessionId == 0)
+                        continue;
+                    if (ImagePath(p.Id) is { } path && InstallLocation.IsSameOrInside(path, folder))
+                        count++;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or ArgumentException)
+                {
+                    // processo appena terminato o percorso non valido: non conta
+                }
+            }
+        }
+        return count;
+    }
+
     private static string? ImagePath(int pid)
     {
         var handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
