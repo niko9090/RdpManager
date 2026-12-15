@@ -274,8 +274,11 @@ pacchetti WireGuard dentro un WebSocket (RFC 6455 su HTTP/1.1) verso lo stesso h
   `400 relay_protocol` (manca il sottoprotocollo), `429 relay_busy` (già 64 collegamenti aperti in tutto o 8 dallo stesso
   indirizzo del cliente, quello dei limiti di accesso), `503 vpn_disabled` (VPN spenta sul server), `503 vpn_unavailable`
   (socket verso WireGuard non aperto). Un server più vecchio della 1.3 risponde `404`.
-- Registro del server: una riga all'apertura e una alla chiusura (indirizzo, durata, motivo, byte nei due sensi), mai il
-  contenuto dei pacchetti.
+- Registro del server: una riga all'apertura e una alla chiusura (indirizzo, durata, motivo, byte inviati a WireGuard, byte
+  ricevuti da WireGuard, rifiuti «porta chiusa» e byte verso il cliente), mai il contenuto dei pacchetti. Dalla 1.5, se
+  WireGuard non ascolta su `RDPM_VPN_RELAY_TARGET` (ICMP «porta chiusa»), un avviso al primo rifiuto di ogni collegamento
+  e uno all'avvio: il server, con la VPN accesa, manda un byte alla porta di WireGuard (che lo scarta) e guarda se torna
+  il rifiuto.
 
 ### Plancia web dall'app: `POST /v1/web/link` (Bearer, dalla 1.5)
 Serve ad aprire la plancia web `/vpn` nel browser con l'accesso già fatto, con l'account del token. Senza corpo;

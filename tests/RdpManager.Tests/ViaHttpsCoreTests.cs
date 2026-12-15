@@ -179,6 +179,7 @@ public class ViaHttpsPonteConServerVeroTests : IAsyncLifetime
             ServerHashIterations = 1000,
             VpnServerPublicKey = WireGuardKeys.Generate().PublicKey,
             VpnEndpoint = "vpn.example.com:51820",
+            VpnRelayStartupCheck = false, // niente byte di prova alla porta di WireGuard
             VpnRelayTarget = $"127.0.0.1:{((IPEndPoint)_serverWireGuard.Client.LocalEndPoint!).Port}",
         };
         _app = RdpmSync.SyncApp.Build(options, null, "http://127.0.0.1:0", new FakeWg());

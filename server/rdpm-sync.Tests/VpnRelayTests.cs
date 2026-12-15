@@ -545,8 +545,7 @@ public class VpnRelayTests
         var logs = s.Logs.ToArray();
         Assert.Contains(logs, l => l.Contains("aperto", StringComparison.Ordinal) && l.Contains("203.0.113.77"));
         var closed = Assert.Single(logs, l => l.Contains("chiuso", StringComparison.Ordinal) && l.Contains("203.0.113.77"));
-        Assert.Contains("33 byte", closed);
-        Assert.Contains("42 byte", closed);
+        Assert.Contains("33 byte inviati a WireGuard, 42 byte ricevuti da WireGuard, 0 rifiutati (porta chiusa), 42 byte verso il cliente", closed);
         foreach (var l in logs)
         {
             Assert.DoesNotContain(marker, l);
@@ -618,5 +617,105 @@ public class VpnRelayTests
         using var wg = new UdpWireGuard();
         await using var s = Server(wg, o => o.VpnRelayTarget = "wireguard:51820");
         Assert.Contains(s.Logs, l => l.Contains("RDPM_VPN_RELAY_TARGET", StringComparison.Ordinal) && l.Contains("127.0.0.1:51820"));
+    }
+
+    // ---------- WireGuard che non risponde (rdpm-sync fuori dalla rete del contenitore wireguard) ----------
+
+    /// <summary>Una porta UDP di 127.0.0.1 dove non ascolta nessuno.</summary>
+    private static int ClosedPort()
+    {
+        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
+    }
+
+    private static TestServer ServerOnClosedPort(int port, bool startupCheck = false) =>
+        new(o =>
+        {
+            o.VpnServerPublicKey = ServerKey;
+            o.VpnRelayTarget = $"127.0.0.1:{port}";
+            o.VpnRelayStartupCheck = startupCheck;
+        }, wireGuard: new FakeWireGuard());
+
+    private static string ClosedPortWarning(int port, string ip) =>
+        $"Relay: WireGuard non risponde su 127.0.0.1:{port} (porta chiusa): controlla RDPM_VPN_RELAY_TARGET e che rdpm-sync " +
+        $"stia nella rete del contenitore di WireGuard (collegamento di {ip})";
+
+    /// <summary>Manda 5 inizi finti (148 byte, come quelli di WireGuard) a un relay senza WireGuard e chiude.</summary>
+    private static async Task SendToNobodyAsync(TestServer s, string ip)
+    {
+        using var ws = await ConnectAsync(s, forwardedFor: ip);
+        for (int i = 0; i < 5; i++)
+        {
+            await SendAsync(ws, RandomNumberGenerator.GetBytes(148));
+            await Task.Delay(100);
+        }
+        Assert.True(await EventuallyAsync(() => s.Logs.Any(l => l.EndsWith($"(collegamento di {ip})", StringComparison.Ordinal))));
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "", Timeout());
+        Assert.True(await EventuallyAsync(() => s.Logs.Any(l => l.Contains("chiuso", StringComparison.Ordinal) && l.Contains(ip))));
+    }
+
+    [Fact]
+    public async Task Se_WireGuard_non_risponde_un_avviso_solo_per_collegamento_e_i_conteggi_nella_riga_di_chiusura()
+    {
+        var port = ClosedPort();
+        await using var s = ServerOnClosedPort(port);
+
+        await SendToNobodyAsync(s, "203.0.113.78");
+        await SendToNobodyAsync(s, "203.0.113.79"); // un altro collegamento ha il suo avviso
+
+        var logs = s.Logs.ToArray();
+        Assert.Equal(ClosedPortWarning(port, "203.0.113.78"), Assert.Single(logs, l => l.Contains("non risponde") && l.Contains("203.0.113.78")));
+        Assert.Equal(ClosedPortWarning(port, "203.0.113.79"), Assert.Single(logs, l => l.Contains("non risponde") && l.Contains("203.0.113.79")));
+
+        var closed = Assert.Single(logs, l => l.Contains("chiuso", StringComparison.Ordinal) && l.Contains("203.0.113.78"));
+        var m = System.Text.RegularExpressions.Regex.Match(closed,
+            @"(\d+) byte inviati a WireGuard, (\d+) byte ricevuti da WireGuard, (\d+) rifiutati \(porta chiusa\), (\d+) byte verso il cliente");
+        Assert.True(m.Success, closed);
+        long sent = long.Parse(m.Groups[1].Value), received = long.Parse(m.Groups[2].Value), refused = long.Parse(m.Groups[3].Value);
+        // Il sistema accetta l'invio e poi risponde con un ICMP «porta chiusa»: su Linux un invio che trova l'errore in
+        // sospeso fallisce, quindi «inviati» può essere meno di 5 pacchetti, mai di più.
+        Assert.InRange(sent, 148, 5 * 148);
+        Assert.Equal(0, sent % 148);
+        Assert.Equal(0, received);
+        Assert.InRange(refused, 1, 10);
+        Assert.Equal("0", m.Groups[4].Value);
+    }
+
+    [Fact]
+    public async Task All_avvio_avvisa_se_WireGuard_non_risponde()
+    {
+        var port = ClosedPort();
+        await using var s = ServerOnClosedPort(port, startupCheck: true);
+
+        Assert.True(await EventuallyAsync(() => s.Logs.Any(l => l.Contains("all'avvio", StringComparison.Ordinal))));
+        Assert.Equal(
+            $"Relay: all'avvio WireGuard non risponde su 127.0.0.1:{port} (porta chiusa): controlla RDPM_VPN_RELAY_TARGET e che " +
+            "rdpm-sync stia nella rete del contenitore di WireGuard",
+            Assert.Single(s.Logs, l => l.Contains("all'avvio", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task All_avvio_con_WireGuard_in_ascolto_niente_avviso()
+    {
+        using var wg = new UdpWireGuard();
+        await using var s = Server(wg, o => o.VpnRelayStartupCheck = true);
+
+        // La prova è un datagramma di un byte, che WireGuard scarta: non è un pacchetto WireGuard.
+        Assert.Equal(new byte[] { 0 }, (await wg.ReceiveAsync()).Buffer);
+        Assert.True(await EventuallyAsync(() => s.Logs.Any(l => l.Contains("non risulta chiusa", StringComparison.Ordinal))));
+        Assert.DoesNotContain(s.Logs, l => l.Contains("non risponde", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Con_la_VPN_spenta_niente_controllo_all_avvio()
+    {
+        var port = ClosedPort();
+        await using var s = new TestServer(o =>
+        {
+            o.VpnRelayTarget = $"127.0.0.1:{port}";
+            o.VpnRelayStartupCheck = true;
+        });
+        await Task.Delay(1500);
+        Assert.DoesNotContain(s.Logs, l => l.StartsWith("Relay:", StringComparison.Ordinal));
     }
 }

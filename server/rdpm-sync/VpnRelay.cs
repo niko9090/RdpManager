@@ -14,6 +14,9 @@ namespace RdpmSync;
 /// datagramma ricevuto un messaggio binario. WireGuard vede il PC come 127.0.0.1:&lt;porta&gt; e col roaming gli risponde lì.
 /// Nessun accesso con account: WireGuard autentica e cifra ogni pacchetto con le chiavi dei due lati, e il relay
 /// raggiunge solo la porta di WireGuard. Il contenuto dei pacchetti non finisce mai nel registro.
+/// Se su quella porta non ascolta nessuno (per esempio rdpm-sync non sta nella rete del contenitore di WireGuard), il
+/// sistema risponde a ogni pacchetto con un ICMP «porta chiusa»: il relay lo dice nel registro all'avvio e una volta per
+/// collegamento, e la riga di chiusura conta i byte nei due sensi e i rifiuti.
 /// </summary>
 public sealed class VpnRelay
 {
@@ -28,6 +31,13 @@ public sealed class VpnRelay
 
     /// <summary>Dopo una chiusura chiesta dal server, quanto si aspetta la conferma del cliente prima di troncare.</summary>
     private static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(5);
+
+    /// <summary>Quanto il controllo all'avvio aspetta l'ICMP «porta chiusa» (in locale arriva in pochi millisecondi).</summary>
+    private static readonly TimeSpan StartupCheckWait = TimeSpan.FromSeconds(1);
+
+    /// <summary>Il consiglio dopo «porta chiusa», uguale all'avvio e nei collegamenti.</summary>
+    private const string ClosedPortAdvice =
+        "controlla RDPM_VPN_RELAY_TARGET e che rdpm-sync stia nella rete del contenitore di WireGuard";
 
     private readonly SyncOptions _options;
     private readonly Func<bool> _vpnEnabled;
@@ -71,9 +81,50 @@ public sealed class VpnRelay
         // Pong non richiesto, RFC 6455 §5.5.3): tiene viva la connessione attraverso Caddy, i proxy e i firewall.
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = _options.VpnRelayPingInterval });
         var stopping = app.Lifetime.ApplicationStopping;
+        if (_vpnEnabled() && _options.VpnRelayStartupCheck)
+            app.Lifetime.ApplicationStarted.Register(() => _ = Task.Run(() => CheckTargetAsync(stopping)));
         // Tipo esplicito: così è un gestore di rotta e il risultato (gli errori JSON) si scrive; una lambda che prende solo
         // HttpContext e restituisce un Task diventerebbe un RequestDelegate, che il risultato lo scarta.
         app.MapGet(Path, (Func<HttpContext, Task<IResult>>)(ctx => HandleAsync(ctx, stopping)));
+    }
+
+    /// <summary>
+    /// All'avvio: un datagramma di un byte verso WireGuard con un socket collegato, poi una ricezione breve. Se sulla porta
+    /// non ascolta nessuno il sistema risponde con un ICMP «porta chiusa» e la ricezione fallisce (ConnectionRefused su
+    /// Linux, ConnectionReset su Windows). WireGuard scarta il byte, che non è un suo pacchetto, e non risponde: il silenzio
+    /// vuol dire che la porta non risulta chiusa (un firewall che scarta gli ICMP lo nasconderebbe, ma in locale non c'è).
+    /// </summary>
+    private async Task CheckTargetAsync(CancellationToken stopping)
+    {
+        try
+        {
+            using var probe = new Socket(_target.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            probe.Connect(_target);
+            await probe.SendAsync(new byte[] { 0 }, SocketFlags.None, stopping);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+            wait.CancelAfter(StartupCheckWait);
+            try
+            {
+                await probe.ReceiveAsync(new byte[MaxMessageBytes], SocketFlags.None, wait.Token);
+            }
+            catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+            {
+                // nessuna risposta: normale per WireGuard
+            }
+            _log.LogInformation("VPN via HTTPS: la porta di WireGuard su {Destinazione} non risulta chiusa", _target);
+        }
+        catch (SocketException ex) when (PortClosed(ex.SocketErrorCode))
+        {
+            _log.LogWarning("Relay: all'avvio WireGuard non risponde su {Destinazione} (porta chiusa): " + ClosedPortAdvice, _target);
+        }
+        catch (SocketException ex)
+        {
+            _log.LogWarning("VPN via HTTPS: controllo di WireGuard su {Destinazione} non riuscito ({Errore})", _target, ex.SocketErrorCode);
+        }
+        catch (OperationCanceledException)
+        {
+            // server in arresto
+        }
     }
 
     private async Task<IResult> HandleAsync(HttpContext ctx, CancellationToken stopping)
@@ -113,7 +164,10 @@ public sealed class VpnRelay
                 });
                 _log.LogInformation("VPN via HTTPS: collegamento aperto da {Ip} ({Aperti} in tutto)", ip, open);
                 var started = Stopwatch.GetTimestamp();
-                var session = new Session(ws, udp, _options.VpnRelayIdleTimeout);
+                // Il primo «porta chiusa» di ogni collegamento va nel registro; gli altri si contano soltanto.
+                var session = new Session(ws, udp, _options.VpnRelayIdleTimeout, () =>
+                    _log.LogWarning("Relay: WireGuard non risponde su {Destinazione} (porta chiusa): " + ClosedPortAdvice +
+                                    " (collegamento di {Ip})", _target, ip));
                 var reason = "errore inatteso";
                 try
                 {
@@ -122,8 +176,10 @@ public sealed class VpnRelay
                 finally
                 {
                     _log.LogInformation(
-                        "VPN via HTTPS: collegamento di {Ip} chiuso dopo {Durata:0.0} s ({Motivo}): {VersoWireGuard} byte verso WireGuard, {VersoCliente} byte verso il cliente",
-                        ip, Stopwatch.GetElapsedTime(started).TotalSeconds, reason, session.BytesToWireGuard, session.BytesToClient);
+                        "VPN via HTTPS: collegamento di {Ip} chiuso dopo {Durata:0.0} s ({Motivo}): {VersoWireGuard} byte inviati a WireGuard, " +
+                        "{DaWireGuard} byte ricevuti da WireGuard, {Rifiuti} rifiutati (porta chiusa), {VersoCliente} byte verso il cliente",
+                        ip, Stopwatch.GetElapsedTime(started).TotalSeconds, reason, session.BytesToWireGuard, session.BytesFromWireGuard,
+                        session.Refusals, session.BytesToClient);
                 }
             }
         }
@@ -164,18 +220,34 @@ public sealed class VpnRelay
     private static bool Transient(SocketError e) => e is SocketError.ConnectionRefused or SocketError.ConnectionReset
         or SocketError.HostUnreachable or SocketError.NetworkUnreachable or SocketError.NoBufferSpaceAvailable or SocketError.MessageSize;
 
+    /// <summary>
+    /// L'ICMP «porta chiusa» su un socket UDP collegato: ConnectionRefused su Linux, ConnectionReset su Windows (WSAECONNRESET).
+    /// </summary>
+    private static bool PortClosed(SocketError e) => e is SocketError.ConnectionRefused or SocketError.ConnectionReset;
+
     /// <summary>Un collegamento: due pompe (WebSocket → UDP e UDP → WebSocket) e il controllo dell'inattività.</summary>
-    private sealed class Session(WebSocket ws, Socket udp, TimeSpan idleTimeout)
+    /// <param name="firstRefusal">Chiamato una volta sola, al primo «porta chiusa» del collegamento.</param>
+    private sealed class Session(WebSocket ws, Socket udp, TimeSpan idleTimeout, Action firstRefusal)
     {
         private readonly SemaphoreSlim _send = new(1, 1);
         private CancellationTokenSource _abort = null!;
         private long _lastDatagram = Stopwatch.GetTimestamp();
-        private long _toWireGuard, _toClient;
+        private long _toWireGuard, _fromWireGuard, _toClient, _refusals;
         private int _closing;
         private string? _reason;
 
         public long BytesToWireGuard => Interlocked.Read(ref _toWireGuard);
+        /// <summary>Tutti i byte arrivati da WireGuard, anche quelli scartati (vuoti, troppo grandi o in chiusura).</summary>
+        public long BytesFromWireGuard => Interlocked.Read(ref _fromWireGuard);
         public long BytesToClient => Interlocked.Read(ref _toClient);
+        /// <summary>Quante volte il sistema ha detto «porta chiusa» (un ICMP per pacchetto, più o meno).</summary>
+        public long Refusals => Interlocked.Read(ref _refusals);
+
+        private void Refused(SocketError e)
+        {
+            if (PortClosed(e) && Interlocked.Increment(ref _refusals) == 1)
+                firstRefusal();
+        }
 
         /// <summary>Resta finché il WebSocket è aperto; restituisce il motivo della chiusura (per il registro).</summary>
         public async Task<string> RunAsync(CancellationToken requestAborted, CancellationToken stopping)
@@ -269,6 +341,7 @@ public sealed class VpnRelay
             catch (SocketException ex) when (Transient(ex.SocketErrorCode))
             {
                 // WireGuard non è in ascolto (per esempio si sta riavviando): il pacchetto si perde e WireGuard lo ritrasmette.
+                Refused(ex.SocketErrorCode);
             }
             catch (SocketException ex)
             {
@@ -290,8 +363,10 @@ public sealed class VpnRelay
                     }
                     catch (SocketException ex) when (Transient(ex.SocketErrorCode))
                     {
+                        Refused(ex.SocketErrorCode);
                         continue;
                     }
+                    Interlocked.Add(ref _fromWireGuard, n);
                     // Datagrammi vuoti o più grandi di un messaggio del protocollo non ci sono in WireGuard: si scartano.
                     if (n is 0 or > MaxMessageBytes || Closing)
                         continue;
