@@ -1,5 +1,13 @@
 # Novità di RdpManager
 
+## Non pubblicata
+
+**Linux: un DNS che non risponde non tiene giù la VPN**
+- Il nome del server della VPN lo cerca RdpManager, sulla rete del PC, e a WireGuard passa l'indirizzo IP: NetworkManager e wg-quick non lo cercano più da soli, magari col DNS di un tunnel che non porta niente.
+- Se il DNS non risponde, per esempio al lavoro con un DNS che filtra il nome, RdpManager chiede l'indirizzo con DNS-over-HTTPS a 1.1.1.1 e a 8.8.8.8, tutti e due insieme, per 3 secondi al massimo. Se non risponde neanche quello usa l'ultimo indirizzo con cui la VPN ha funzionato, salvato per quel nome.
+- Se non trova niente la VPN resta com'è: un tunnel acceso non si tocca, e RdpManager riprova ogni 30 secondi e a ogni cambio di rete, anche col collegamento via HTTPS. Prima, con wg-quick, dopo tre accensioni non riuscite smetteva di provare.
+- Nel registro c'è una riga con la fonte dell'indirizzo: «rete», «DNS-over-HTTPS» o «IP salvato». Come marshmelloVPN per Windows e Android.
+
 ## 1.26.0 (15/12/2026)
 
 **«Amministrazione» nella Plancia: la plancia web del server con l'accesso già fatto**

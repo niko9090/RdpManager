@@ -57,9 +57,12 @@ internal sealed class FakeLinuxVpnWorld
     public RecordingRunner Runner { get; }
     public LinuxWireGuard Vpn { get; }
     public int Pings;
+    public VpnRelayRoute Route = new(IPAddress.Parse("198.51.100.7")); // dove va il ponte (il DNS del sistema ha risposto)
 
     /// <param name="bridgeWait">Quanto aspettare che il ponte si apra (di solito niente: il finto risponde subito).</param>
-    public FakeLinuxVpnWorld(LinuxVpnBackend backend = LinuxVpnBackend.NetworkManager, TimeSpan? bridgeWait = null)
+    /// <param name="resolver">Chi trova l'indirizzo del server; null = il nome va a WireGuard così com'è.</param>
+    public FakeLinuxVpnWorld(LinuxVpnBackend backend = LinuxVpnBackend.NetworkManager, TimeSpan? bridgeWait = null,
+        IVpnEndpointResolver? resolver = null)
     {
         // Nella cartella delle prove, tolta a fine esecuzione: con wg-quick il .conf resta finché il tunnel è acceso.
         var conf = Path.Combine(AppPaths.TestRoot!, "via-https", Guid.NewGuid().ToString("N") + ".conf");
@@ -114,13 +117,13 @@ internal sealed class FakeLinuxVpnWorld
                 BridgeTimes.Add(Now);
                 return bridge;
             },
-            findRoute: (_, _) => Task.FromResult(new VpnRelayRoute(IPAddress.Parse("198.51.100.7"))),
+            findRoute: (_, _) => Task.FromResult(Route),
             ping: (_, _, _) =>
             {
                 Pings++;
                 return Task.FromResult<bool?>(Active && Works(Endpoint));
             },
-            log: Log.Add, bridgeWait: bridgeWait ?? TimeSpan.Zero);
+            log: Log.Add, bridgeWait: bridgeWait ?? TimeSpan.Zero, resolver: resolver);
     }
 
     private static string EndpointIn(string conf) =>

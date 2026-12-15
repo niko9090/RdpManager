@@ -17,9 +17,15 @@ public static class LinuxPlatformInit
             new SecretToolMasterKeyProvider(runner), new FileMasterKeyProvider(keyFilePath)));
 
     /// <summary>Il gestore VPN per Linux (NetworkManager se disponibile, altrimenti wg-quick con pkexec).</summary>
-    public static LinuxWireGuard CreateVpn(IProcessRunner? runner = null) => new(runner);
+    public static LinuxWireGuard CreateVpn(IProcessRunner? runner = null) => new(runner, resolver: CreateResolver());
 
-    private static readonly Lazy<LinuxWireGuard> SharedVpn = new(() => new LinuxWireGuard());
+    /// <summary>
+    /// Chi trova l'indirizzo del server per il tunnel: DNS del sistema, poi DNS-over-HTTPS, poi l'ultimo indirizzo buono
+    /// salvato nella cartella «vpn» dei dati.
+    /// </summary>
+    public static VpnEndpointResolver CreateResolver() => new(VpnEndpointResolver.SavedFile(AppPaths.DataFolder));
+
+    private static readonly Lazy<LinuxWireGuard> SharedVpn = new(() => new LinuxWireGuard(resolver: CreateResolver()));
 
     /// <summary>Il gestore VPN unico del programma: sessioni, VPN automatica e pannello lo condividono (un solo semaforo).</summary>
     public static LinuxWireGuard Vpn => SharedVpn.Value;

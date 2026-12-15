@@ -578,8 +578,16 @@ niente; con `wg-quick` i cambi chiedono la password (`pkexec wg set`), al massim
 ritorno all'UDP. Nella finestra marshmelloVPN c'è «Collegamento: Automatico / Sempre via HTTPS». Regole complete nella
 sezione «Linux» di `docs/superpowers/specs/2026-12-09-vpn-via-https-design.md`.
 
+**Il nome del server su Linux (dopo la 1.26.0).** RdpManager cerca da sé l'indirizzo del nome dell'endpoint e a WireGuard
+passa `IP:porta`, prima di toccare il tunnel: prima il DNS del sistema (al massimo 5 s), poi DNS-over-HTTPS
+(`https://1.1.1.1/dns-query` e `https://8.8.8.8/resolve`, insieme, al massimo 3 s, solo record A), poi l'ultimo indirizzo
+con cui il tunnel ha risposto, salvato in `vpn/indirizzi-server.txt` nella cartella dei dati. Se non trova niente il tunnel
+resta com'è e si riprova ogni 30 s e a ogni cambio di rete; senza indirizzo per l'UDP si prova il collegamento via HTTPS
+(con un proxy il nome lo cerca il proxy). Nel registro: «VPN: indirizzo del server … (fonte: rete)», «DNS-over-HTTPS» o
+«IP salvato».
+
 *Non provato su un PC Linux vero:* NetworkManager e `wg-quick` reali col ponte su `127.0.0.1`, `pkexec wg set` e il ping senza
-root. Provati con prove automatiche (comandi, ponte e orologio finti, e il ponte contro il relay vero di rdpm-sync in locale)
+root; le richieste DNS-over-HTTPS vere a 1.1.1.1 e 8.8.8.8 (nelle prove sono finte). Provati con prove automatiche (comandi, ponte e orologio finti, e il ponte contro il relay vero di rdpm-sync in locale)
 l'ordine dei tentativi, i tempi, il cambio di rete, il server senza relay, le `AllowedIPs` e la scelta nella finestra.
 
 *Non provato su un PC vero:* il passaggio completo (servizio avviato con `--migra`, processo SYSTEM, installer di marshmelloVPN,

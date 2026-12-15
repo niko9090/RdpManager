@@ -262,6 +262,8 @@ PC a cui la plancia ha cambiato indirizzo manda pacchetti che il server scarta. 
   lo imposta come unico DNS (`resolvconf -x`). Col tunnel che non porta niente nessun nome si risolve: niente riconferma e
   niente internet. Rimedio come sopra. Con NetworkManager e systemd-resolved il DNS del tunnel non prende i nomi pubblici;
   con il solo `resolv.conf` la risposta arriva circa 5 s più tardi. Il tunnel integrato di Windows non imposta il DNS.
+  L'indirizzo del server per il tunnel invece non ne dipende più (dopo la 1.26.0): lo cerca RdpManager, e se il DNS non
+  risponde usa DNS-over-HTTPS (1.1.1.1 e 8.8.8.8) o l'ultimo IP con cui il tunnel ha risposto (`VpnEndpointResolver`).
 
 ## Rilasci
 
