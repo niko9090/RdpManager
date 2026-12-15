@@ -131,33 +131,33 @@ public class SyncMergeTests
         Assert.Single(local.Connections);
     }
 
-    // Doppioni nella barra laterale (1.20.1): su un PC «laptop-asus» in una cartella senza credenziali, sull'altro lo
+    // Doppioni nella barra laterale (1.20.1): su un PC «PORTATILE» in una cartella senza credenziali, sull'altro lo
     // stesso PC (stesso IP) nella radice con utente e password. Utenti diversi facevano sembrare due PC diversi.
     [Fact]
     public void Primo_collegamento_stesso_PC_con_e_senza_credenziali_resta_uno_solo_e_prende_gli_accessi()
     {
-        var mine = new RdpConnection { Name = "laptop-asus", Host = "100.117.177.78", Group = "HOME" };
-        var theirs = new RdpConnection { Name = "laptop-asus", Host = "100.117.177.78 ", Username = "niko", Password = "Segreta-1!" };
+        var mine = new RdpConnection { Name = "PORTATILE", Host = "100.64.0.78", Group = "CASA" };
+        var theirs = new RdpConnection { Name = "PORTATILE", Host = "100.64.0.78 ", Username = "utente", Password = "Segreta-1!" };
         var local = Doc(mine);
 
         Assert.True(SyncMerge.MergeInto(local, Doc(theirs), new Dictionary<string, string>(), Fp));
 
         var only = Assert.Single(local.Connections);
         Assert.Same(mine, only);
-        Assert.Equal("HOME", only.Group);
-        Assert.Equal(("niko", "Segreta-1!"), (only.Username, only.Password));
+        Assert.Equal("CASA", only.Group);
+        Assert.Equal(("utente", "Segreta-1!"), (only.Username, only.Password));
     }
 
     [Fact]
     public void Primo_collegamento_lo_stesso_PC_gia_con_credenziali_qui_non_si_raddoppia()
     {
-        var mine = new RdpConnection { Name = "pc-fisso-casa", Host = "100.100.60.114", Username = "niko", Password = "p" };
-        var theirs = new RdpConnection { Name = "Pc-fisso", Host = "100.100.60.114", Group = "AUDIOSALES/HOME" };
+        var mine = new RdpConnection { Name = "pc-fisso-casa", Host = "100.64.0.114", Username = "utente", Password = "p" };
+        var theirs = new RdpConnection { Name = "Pc-fisso", Host = "100.64.0.114", Group = "UFFICIO/CASA" };
         var local = Doc(mine);
 
         SyncMerge.MergeInto(local, Doc(theirs), new Dictionary<string, string>(), Fp);
 
-        Assert.Equal("niko", Assert.Single(local.Connections).Username);
+        Assert.Equal("utente", Assert.Single(local.Connections).Username);
     }
 
     [Fact]
@@ -165,14 +165,14 @@ public class SyncMergeTests
     {
         var shared = Conn("x");
         var baseHashes = Fp.Of(Doc(shared));
-        var mine = new RdpConnection { Name = "minipc-o2", Host = "100.103.210.127" };
-        var theirs = new RdpConnection { Name = "MiniPC-o2", Host = "100.103.210.127", Username = "niko" };
+        var mine = new RdpConnection { Name = "minipc-sala", Host = "100.64.0.127" };
+        var theirs = new RdpConnection { Name = "MiniPC-Sala", Host = "100.64.0.127", Username = "utente" };
         var local = Doc(shared.Clone(), mine);
 
         SyncMerge.MergeInto(local, Doc(shared.Clone(), theirs), baseHashes, Fp);
 
         Assert.Equal(2, local.Connections.Count);
-        Assert.Equal("niko", local.Connections.Single(c => c.Host == "100.103.210.127").Username);
+        Assert.Equal("utente", local.Connections.Single(c => c.Host == "100.64.0.127").Username);
     }
 
     [Fact]

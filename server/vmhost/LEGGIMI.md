@@ -1,6 +1,6 @@
-# PC che ospita la VM del DSM (192.168.1.198)
+# PC che ospita la VM del DSM (192.168.10.20)
 
-Il DSM del sync (192.168.1.50) è una VM di VMware Player (`E:\NIKO\VMDSM7\DSM7.vmx`) sul PC 192.168.1.198.
+Il DSM del sync (192.168.10.50) è una VM di VMware Player (`D:\VM\DSM7\DSM7.vmx`) sul PC 192.168.10.20.
 Su quel PC, in `C:\Scripts`, ci sono due attività pianificate, entrambe come SYSTEM e senza bisogno di accesso:
 
 - **Avvio VM VMware al boot** (`start-vmware-vms.ps1`): all'accensione avvia le VM (Home Assistant e DSM7).
@@ -11,4 +11,4 @@ Su quel PC, in `C:\Scripts`, ci sono due attività pianificate, entrambe come SY
   una volta ogni 30 minuti. Log: `C:\Scripts\watchdog-dsm.log`. `-Forza` riavvia subito, ma va lanciato come
   SYSTEM (vmrun vede solo le VM avviate dallo stesso utente).
 
-Aggiornare: copiare `watchdog-dsm.ps1` in `C:\Scripts\` sul .198 (scp, utente utente).
+Aggiornare: copiare `watchdog-dsm.ps1` in `C:\Scripts\` sul PC che ospita la VM (scp, utente utente).

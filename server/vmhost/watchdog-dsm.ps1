@@ -1,4 +1,4 @@
-# Sorveglianza della VM del DSM (sync, VPN e proxy di RdpManager su 192.168.1.50).
+# Sorveglianza della VM del DSM (sync, VPN e proxy di RdpManager su 192.168.10.50).
 # Gira ogni 5 minuti come SYSTEM (attivita' "Sorveglianza VM DSM"), come la VM avviata al boot.
 # Se la VM e' spenta la avvia; se e' accesa ma il DSM non risponde per $sogliaMin minuti la riavvia:
 # prima "reset soft" (spegnimento pulito, serve VMware Tools nel DSM), poi "reset hard" se serve.
@@ -9,8 +9,8 @@
 param([switch]$Forza)
 
 $vmrun = 'C:\Program Files (x86)\VMware\VMware Player\vmrun.exe'
-$vm    = 'E:\NIKO\VMDSM7\DSM7.vmx'
-$ip    = '192.168.1.50'
+$vm    = 'D:\VM\DSM7\DSM7.vmx'
+$ip    = '192.168.10.50'
 $porte = @(5000, 5001)
 $log   = 'C:\Scripts\watchdog-dsm.log'
 $stato = 'C:\Scripts\watchdog-dsm.stato.json'

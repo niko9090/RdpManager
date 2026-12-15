@@ -95,18 +95,18 @@ public sealed class FolderGroupTests : IDisposable
     {
         var doc = new ConnectionsDocument
         {
-            Connections = [Conn("laptop-asus", "AUDIOSALES/HOME", "100.117.177.78"), Conn("PC-spotify", "AUDIOSALES", "192.168.1.170"),
-                Conn("Pc-fisso", "home", "100.100.60.114")],
+            Connections = [Conn("PORTATILE", "UFFICIO/CASA", "100.64.0.78"), Conn("PC-SALOTTO", "UFFICIO", "192.168.10.70"),
+                Conn("Pc-fisso", "casa", "100.64.0.114")],
         };
-        doc.AddFolder("AUDIOSALES/HOME", "Vecchi");
+        doc.AddFolder("UFFICIO/CASA", "Vecchi");
 
-        Assert.Null(doc.WhyCannotMoveFolder("AUDIOSALES/HOME", ""));
-        Assert.True(doc.FolderMoveMerges("AUDIOSALES/HOME", ""));
-        Assert.Equal("home", doc.MoveFolder("AUDIOSALES/HOME", "")); // prende il nome della cartella che c'era già
+        Assert.Null(doc.WhyCannotMoveFolder("UFFICIO/CASA", ""));
+        Assert.True(doc.FolderMoveMerges("UFFICIO/CASA", ""));
+        Assert.Equal("casa", doc.MoveFolder("UFFICIO/CASA", "")); // prende il nome della cartella che c'era già
 
-        Assert.Equal("home", doc.Connections.Single(c => c.Name == "laptop-asus").Group);
-        Assert.Equal("AUDIOSALES", doc.Connections.Single(c => c.Name == "PC-spotify").Group);
-        Assert.Equal(["AUDIOSALES", "home", "home/Vecchi"], doc.AllGroups());
+        Assert.Equal("casa", doc.Connections.Single(c => c.Name == "PORTATILE").Group);
+        Assert.Equal("UFFICIO", doc.Connections.Single(c => c.Name == "PC-SALOTTO").Group);
+        Assert.Equal(["casa", "casa/Vecchi", "UFFICIO"], doc.AllGroups());
     }
 
     [Fact]

@@ -40,8 +40,8 @@ public class IndirizzoDiCasaDalServerTests
     }
 
     [Theory]
-    [InlineData("192.168.1.170:51820", "192.168.1.170:51820")]
-    [InlineData("  192.168.1.170:51820\n", "192.168.1.170:51820")]
+    [InlineData("192.168.10.70:51820", "192.168.10.70:51820")]
+    [InlineData("  192.168.10.70:51820\n", "192.168.10.70:51820")]
     [InlineData("10.0.0.1:1", "10.0.0.1:1")]
     public void Un_indirizzo_valido_si_tiene_ripulito(string text, string expected)
     {
@@ -51,9 +51,9 @@ public class IndirizzoDiCasaDalServerTests
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("192.168.1.170")]
-    [InlineData("192.168.1.170:0")]
-    [InlineData("192.168.1.170:70000")]
+    [InlineData("192.168.10.70")]
+    [InlineData("192.168.10.70:0")]
+    [InlineData("192.168.10.70:70000")]
     [InlineData("192.168.1:51820")]
     [InlineData("192.168.1.256:51820")]
     [InlineData("192.168.01.170:51820")]
@@ -69,12 +69,12 @@ public class IndirizzoDiCasaDalServerTests
     [Fact]
     public async Task L_elenco_dei_PC_porta_l_indirizzo_del_server_nella_sua_rete()
     {
-        var handler = new FakeHandler(_ => Json("{\"network\":\"10.66.0.0/24\",\"lanEndpoint\":\"192.168.1.170:51820\"," + Devices + "}"));
+        var handler = new FakeHandler(_ => Json("{\"network\":\"10.66.0.0/24\",\"lanEndpoint\":\"192.168.10.70:51820\"," + Devices + "}"));
         using var client = new VpnDashboardClient("https://sync.example.com:8443", handler);
 
         var overview = await client.GetOverviewAsync("tok");
 
-        Assert.Equal("192.168.1.170:51820", overview.LanEndpoint);
+        Assert.Equal("192.168.10.70:51820", overview.LanEndpoint);
         Assert.Single(overview.Devices);
         Assert.Single(await client.GetDevicesAsync("tok")); // l'elenco di sempre non cambia
     }
@@ -99,15 +99,15 @@ public class IndirizzoDiCasaDalServerTests
     [Fact]
     public void Il_server_ha_traslocato_il_profilo_prende_l_indirizzo_nuovo_e_nient_altro()
     {
-        var (dir, path, before) = Registered("192.168.1.199:51820");
+        var (dir, path, before) = Registered("192.168.10.99:51820");
         try
         {
-            var followed = VpnServerLan.Follow("192.168.1.170:51820", path);
+            var followed = VpnServerLan.Follow("192.168.10.70:51820", path);
 
             Assert.NotNull(followed);
-            Assert.Equal("192.168.1.170:51820", followed!.LanEndpoint);
+            Assert.Equal("192.168.10.70:51820", followed!.LanEndpoint);
             var saved = VpnProfile.Load(path);
-            Assert.Equal("192.168.1.170:51820", saved.LanEndpoint);
+            Assert.Equal("192.168.10.70:51820", saved.LanEndpoint);
             Assert.True(saved.LanEndpointAsked);
             // Chiave, indirizzo VPN, endpoint pubblico, server, nome e opzioni restano quelli di prima.
             Assert.Equal(before.PrivateKeyProtected, saved.PrivateKeyProtected);
@@ -118,7 +118,7 @@ public class IndirizzoDiCasaDalServerTests
             Assert.Equal(before.PcName, saved.PcName);
             Assert.Equal(before.Dns, saved.Dns);
             Assert.False(saved.AutoConnect);
-            Assert.Equal("192.168.1.170:51820", saved.ToConfig().LanEndpoint);
+            Assert.Equal("192.168.10.70:51820", saved.ToConfig().LanEndpoint);
         }
         finally
         {
@@ -132,8 +132,8 @@ public class IndirizzoDiCasaDalServerTests
         var (dir, path, _) = Registered("");
         try
         {
-            Assert.Equal("192.168.1.170:51820", VpnServerLan.Follow("192.168.1.170:51820", path)?.LanEndpoint);
-            Assert.Equal("192.168.1.170:51820", VpnProfile.Load(path).LanEndpoint);
+            Assert.Equal("192.168.10.70:51820", VpnServerLan.Follow("192.168.10.70:51820", path)?.LanEndpoint);
+            Assert.Equal("192.168.10.70:51820", VpnProfile.Load(path).LanEndpoint);
         }
         finally
         {
@@ -142,13 +142,13 @@ public class IndirizzoDiCasaDalServerTests
     }
 
     [Theory]
-    [InlineData("192.168.1.199:51820")] // è già quello
+    [InlineData("192.168.10.99:51820")] // è già quello
     [InlineData("")]                    // il server non lo pubblica
     [InlineData(null)]
     [InlineData("casa.example:51820")]  // non valido
     public void Niente_da_cambiare_il_file_non_si_riscrive(string? published)
     {
-        var (dir, path, _) = Registered("192.168.1.199:51820");
+        var (dir, path, _) = Registered("192.168.10.99:51820");
         try
         {
             var written = File.GetLastWriteTimeUtc(path);
@@ -173,13 +173,13 @@ public class IndirizzoDiCasaDalServerTests
         try
         {
             var path = Path.Combine(dir, "vpn.json");
-            Assert.Null(VpnServerLan.Follow("192.168.1.170:51820", path)); // nessun profilo
+            Assert.Null(VpnServerLan.Follow("192.168.10.70:51820", path)); // nessun profilo
             Assert.False(File.Exists(path));
 
             var half = new VpnProfile();
             half.GenerateKeys(); // chiavi senza indirizzo né server
             half.Save(path);
-            Assert.Null(VpnServerLan.Follow("192.168.1.170:51820", path));
+            Assert.Null(VpnServerLan.Follow("192.168.10.70:51820", path));
             Assert.Equal("", VpnProfile.Load(path).LanEndpoint);
         }
         finally

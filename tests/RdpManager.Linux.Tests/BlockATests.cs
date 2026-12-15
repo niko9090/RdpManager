@@ -145,16 +145,16 @@ public class GroupsAndSearchTests
     {
         using var data = new TempData();
         var dialogs = new ScriptedDialogs { Confirm = false };
-        var vm = Vm(data, dialogs, Seed.Conn("A", "a", "AUDIOSALES"), Seed.Conn("B", "b", "HOME"));
+        var vm = Vm(data, dialogs, Seed.Conn("A", "a", "UFFICIO"), Seed.Conn("B", "b", "CASA"));
 
-        Assert.True(vm.CanDrop(Node(vm, "HOME"), Node(vm, "A")));
-        Assert.False(await vm.DropNodeAsync(Node(vm, "HOME"), Node(vm, "A"))); // su una connessione: nella sua cartella, ma solo con il sì
-        Assert.Contains("dentro la cartella «AUDIOSALES»", dialogs.ConfirmMessages.Single());
-        Assert.Equal("HOME", vm.Document.Connections.Single(c => c.DisplayName == "B").Group);
+        Assert.True(vm.CanDrop(Node(vm, "CASA"), Node(vm, "A")));
+        Assert.False(await vm.DropNodeAsync(Node(vm, "CASA"), Node(vm, "A"))); // su una connessione: nella sua cartella, ma solo con il sì
+        Assert.Contains("dentro la cartella «UFFICIO»", dialogs.ConfirmMessages.Single());
+        Assert.Equal("CASA", vm.Document.Connections.Single(c => c.DisplayName == "B").Group);
 
         dialogs.Confirm = true;
-        Assert.True(await vm.DropNodeAsync(Node(vm, "HOME"), Node(vm, "AUDIOSALES")));
-        Assert.Equal("AUDIOSALES/HOME", data.Store.Load().Connections.Single(c => c.DisplayName == "B").Group);
+        Assert.True(await vm.DropNodeAsync(Node(vm, "CASA"), Node(vm, "UFFICIO")));
+        Assert.Equal("UFFICIO/CASA", data.Store.Load().Connections.Single(c => c.DisplayName == "B").Group);
     }
 
     [Fact]
@@ -162,15 +162,15 @@ public class GroupsAndSearchTests
     {
         using var data = new TempData();
         var dialogs = new ScriptedDialogs();
-        var vm = Vm(data, dialogs, Seed.Conn("A", "a", "AUDIOSALES/HOME"), Seed.Conn("B", "b", "home"), Seed.Conn("C", "c", "AUDIOSALES"));
+        var vm = Vm(data, dialogs, Seed.Conn("A", "a", "UFFICIO/CASA"), Seed.Conn("B", "b", "casa"), Seed.Conn("C", "c", "UFFICIO"));
 
-        Assert.True(vm.CanDrop(Node(vm, "AUDIOSALES/HOME"), null));
-        Assert.True(await vm.DropNodeAsync(Node(vm, "AUDIOSALES/HOME"), null));
+        Assert.True(vm.CanDrop(Node(vm, "UFFICIO/CASA"), null));
+        Assert.True(await vm.DropNodeAsync(Node(vm, "UFFICIO/CASA"), null));
 
         Assert.Contains("in cima all'elenco", dialogs.ConfirmMessages.Single());
         Assert.Contains("unite", dialogs.ConfirmMessages.Single());
-        Assert.Equal(["home", "home"], vm.Document.Connections.Where(c => c.DisplayName is "A" or "B").Select(c => c.Group));
-        Assert.Equal(["AUDIOSALES", "home"], data.Store.Load().AllGroups());
+        Assert.Equal(["casa", "casa"], vm.Document.Connections.Where(c => c.DisplayName is "A" or "B").Select(c => c.Group));
+        Assert.Equal(["casa", "UFFICIO"], data.Store.Load().AllGroups());
         Assert.Empty(dialogs.Messages);
     }
 

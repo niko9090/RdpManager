@@ -471,7 +471,7 @@ public sealed class V16CoreTests : IDisposable
             [
                 new RdpConnection { Name = "Ufficio", Host = "PC-UFFICIO.esempio.ts.net" },
                 new RdpConnection { Name = "Stampa", Host = "192.168.1.30" },
-                new RdpConnection { Name = "Altra porta", Host = "192.168.1.40", Port = 3390 },
+                new RdpConnection { Name = "Altra porta", Host = "192.168.10.40", Port = 3390 },
                 new RdpConnection { Name = "Nome breve", Host = "magazzino" },
             ],
         };
@@ -481,10 +481,10 @@ public sealed class V16CoreTests : IDisposable
             DiscoveredPc.FromTailscale(peers.Single(p => p.HostName == "PC-Ufficio")),    // doppione (MagicDNS)
             DiscoveredPc.FromTailscale(peers.Single(p => p.HostName == "senza-dns")),     // nuovo
             DiscoveredPc.FromScan(new ScanHit(IPAddress.Parse("192.168.1.30"), 3389, null, TimeSpan.Zero)),               // doppione (IP)
-            DiscoveredPc.FromScan(new ScanHit(IPAddress.Parse("192.168.1.40"), 3389, null, TimeSpan.Zero)),               // nuovo: porta diversa
+            DiscoveredPc.FromScan(new ScanHit(IPAddress.Parse("192.168.10.40"), 3389, null, TimeSpan.Zero)),               // nuovo: porta diversa
             DiscoveredPc.FromScan(new ScanHit(IPAddress.Parse("192.168.1.31"), 3389, "magazzino.esempio.lan", TimeSpan.Zero)), // doppione (nome breve)
-            DiscoveredPc.FromScan(new ScanHit(IPAddress.Parse("192.168.1.50"), 3389, "server.esempio.lan.", TimeSpan.Zero)),   // nuovo
-            DiscoveredPc.FromScan(new ScanHit(IPAddress.Parse("192.168.1.50"), 3389, "server.esempio.lan.", TimeSpan.Zero)),   // doppione nella selezione
+            DiscoveredPc.FromScan(new ScanHit(IPAddress.Parse("192.168.10.50"), 3389, "server.esempio.lan.", TimeSpan.Zero)),   // nuovo
+            DiscoveredPc.FromScan(new ScanHit(IPAddress.Parse("192.168.10.50"), 3389, "server.esempio.lan.", TimeSpan.Zero)),   // doppione nella selezione
         };
         Assert.True(DiscoveryImport.IsAlreadyPresent(doc, found[0]));
         Assert.False(DiscoveryImport.IsAlreadyPresent(doc, found[1]));
@@ -492,8 +492,8 @@ public sealed class V16CoreTests : IDisposable
         var result = DiscoveryImport.ImportInto(doc, found, "Rete/Ufficio");
 
         Assert.Equal(4, result.Duplicates);
-        Assert.Equal(["senza-dns", "192.168.1.40", "server"], result.Added.Select(c => c.Name));
-        Assert.Equal(["100.64.0.4", "192.168.1.40", "192.168.1.50"], result.Added.Select(c => c.Host));
+        Assert.Equal(["senza-dns", "192.168.10.40", "server"], result.Added.Select(c => c.Name));
+        Assert.Equal(["100.64.0.4", "192.168.10.40", "192.168.10.50"], result.Added.Select(c => c.Host));
         Assert.All(result.Added, c => Assert.Equal("Rete/Ufficio", c.Group));
         Assert.All(result.Added, c => Assert.Equal("", c.Username));
         Assert.Contains("Rete/Ufficio", doc.AllGroups());

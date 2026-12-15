@@ -111,9 +111,9 @@ public class VpnTests
         var ov0 = await Json(await without.SendAsync(await UserAsync(without, "mario"), HttpMethod.Get, "/v1/vpn/overview"));
         Assert.Equal("", ov0.GetProperty("lanEndpoint").GetString());
 
-        await using var with = Server(new FakeWireGuard(), o => o.VpnLanEndpoint = "192.168.1.170:51820");
+        await using var with = Server(new FakeWireGuard(), o => o.VpnLanEndpoint = "192.168.10.70:51820");
         var ov1 = await Json(await with.SendAsync(await UserAsync(with, "mario"), HttpMethod.Get, "/v1/vpn/overview"));
-        Assert.Equal("192.168.1.170:51820", ov1.GetProperty("lanEndpoint").GetString());
+        Assert.Equal("192.168.10.70:51820", ov1.GetProperty("lanEndpoint").GetString());
         Assert.Equal(0, ov1.GetProperty("devices").GetArrayLength()); // il resto dell'elenco è quello di prima
     }
 

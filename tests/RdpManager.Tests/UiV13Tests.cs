@@ -125,9 +125,9 @@ public sealed class UiV13Tests : IDisposable
     [Fact]
     public void DraggingAFolderAsksFirst_AndCanAlwaysGoBackToTheTop()
     {
-        var charlie = Unreachable("Charlie", "AUDIOSALES/HOME");
+        var charlie = Unreachable("Charlie", "UFFICIO/CASA");
         charlie.Host = "altro-host-inesistente.invalid"; // un altro PC: unendo le cartelle non è un doppione di Bravo
-        WithMainForm(StoreWith(Unreachable("Alfa", "AUDIOSALES"), Unreachable("Bravo", "HOME"), charlie), form =>
+        WithMainForm(StoreWith(Unreachable("Alfa", "UFFICIO"), Unreachable("Bravo", "CASA"), charlie), form =>
         {
             var questions = new List<string>();
             bool answer = false;
@@ -136,31 +136,31 @@ public sealed class UiV13Tests : IDisposable
             var alfa = form.Document.Connections.Single(c => c.Name == "Alfa");
 
             // Una cartella lasciata su una connessione (o su un'altra cartella) chiede conferma: con «No» resta dov'è.
-            Assert.Equal("AUDIOSALES", MainForm.FolderDropParent("HOME", alfa));
-            Assert.False(form.MoveFolderTo("HOME", "AUDIOSALES", ask: true));
-            Assert.Contains("dentro la cartella «AUDIOSALES»", questions.Single());
-            Assert.Contains("unite", questions.Single()); // lì c'è già una «HOME»
-            Assert.Equal("HOME", form.Document.Connections.Single(c => c.Name == "Bravo").Group);
+            Assert.Equal("UFFICIO", MainForm.FolderDropParent("CASA", alfa));
+            Assert.False(form.MoveFolderTo("CASA", "UFFICIO", ask: true));
+            Assert.Contains("dentro la cartella «UFFICIO»", questions.Single());
+            Assert.Contains("unite", questions.Single()); // lì c'è già una «CASA»
+            Assert.Equal("CASA", form.Document.Connections.Single(c => c.Name == "Bravo").Group);
 
             // Sul vuoto va in cima: la cartella annidata si unisce a quella con lo stesso nome, senza errori.
-            Assert.Equal("", MainForm.FolderDropParent("AUDIOSALES/HOME", null));
+            Assert.Equal("", MainForm.FolderDropParent("UFFICIO/CASA", null));
             answer = true;
-            Assert.True(form.MoveFolderTo("AUDIOSALES/HOME", "", ask: true));
+            Assert.True(form.MoveFolderTo("UFFICIO/CASA", "", ask: true));
             Assert.Contains("in cima all'elenco", questions.Last());
-            Assert.Equal("HOME", form.Document.Connections.Single(c => c.Name == "Charlie").Group);
-            Assert.Equal(["AUDIOSALES", "HOME"], form.Document.AllGroups());
+            Assert.Equal("CASA", form.Document.Connections.Single(c => c.Name == "Charlie").Group);
+            Assert.Equal(["CASA", "UFFICIO"], form.Document.AllGroups());
             var folders = form.Tree.Nodes.Cast<TreeNode>().Select(n => n.Text).ToList();
-            Assert.Contains("HOME", folders);
+            Assert.Contains("CASA", folders);
 
             // Dentro se stessa: il cursore lo vieta e, se ci si prova, viene spiegato perché.
-            Assert.False(form.CanDropOn(TreeTagFor(form, "HOME"), TreeTagFor(form, "HOME")));
-            Assert.True(form.CanDropOn(TreeTagFor(form, "HOME"), TreeTagFor(form, "AUDIOSALES")));
-            Assert.False(form.MoveFolderTo("AUDIOSALES", "AUDIOSALES", ask: true));
+            Assert.False(form.CanDropOn(TreeTagFor(form, "CASA"), TreeTagFor(form, "CASA")));
+            Assert.True(form.CanDropOn(TreeTagFor(form, "CASA"), TreeTagFor(form, "UFFICIO")));
+            Assert.False(form.MoveFolderTo("UFFICIO", "UFFICIO", ask: true));
             Assert.Contains("se stessa", form.FolderMoveNoticesForTests.Single());
 
             // «Sposta in…»: si può scegliere «in cima» e ogni cartella che non sia lei o una sua sottocartella.
-            Assert.Equal(["(nessuna cartella, in cima)", "HOME"], form.FolderMoveChoices("AUDIOSALES"));
-            Assert.Equal(["AUDIOSALES", "HOME"], new ConnectionStore(StorePath).Load().AllGroups());
+            Assert.Equal(["(nessuna cartella, in cima)", "CASA"], form.FolderMoveChoices("UFFICIO"));
+            Assert.Equal(["CASA", "UFFICIO"], new ConnectionStore(StorePath).Load().AllGroups());
         });
     }
 

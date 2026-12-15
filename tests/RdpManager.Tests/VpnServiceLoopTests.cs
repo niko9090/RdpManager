@@ -12,7 +12,7 @@ namespace RdpManager.Tests;
 public class VpnServiceLoopTests
 {
     private static readonly DateTime T0 = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-    private static readonly IPAddress[] OnLan = [IPAddress.Parse("192.168.1.50")];
+    private static readonly IPAddress[] OnLan = [IPAddress.Parse("192.168.10.50")];
     private static readonly IPAddress[] Elsewhere = [IPAddress.Parse("10.0.5.8")];
 
     private sealed class Adapter(Func<byte[]?> config) : INtAdapter
@@ -72,7 +72,7 @@ public class VpnServiceLoopTests
         }
     }
 
-    private static string ConfWithLan() => VpnTestConf.Conf("LanEndpoint = 192.168.1.117:51820\nAllowedIPs = 10.66.0.0/24\n");
+    private static string ConfWithLan() => VpnTestConf.Conf("LanEndpoint = 192.168.10.117:51820\nAllowedIPs = 10.66.0.0/24\n");
 
     [Fact]
     public void TunnelCheRispondeva_ESmette_VieneRicreato_ConNomeRisoltoDiNuovo()
@@ -120,11 +120,11 @@ public class VpnServiceLoopTests
     {
         var rig = new Rig(ConfWithLan(), OnLan);
         rig.Loop.Tick();
-        Assert.Equal(["192.168.1.117"], rig.Hosts);
+        Assert.Equal(["192.168.10.117"], rig.Hosts);
         rig.Handshake = rig.Now;
         rig.Run(TimeSpan.FromSeconds(210)); // cade
         Assert.Equal(1, rig.Loop.Restarts);
-        Assert.Equal("192.168.1.117", rig.Hosts[^1]); // sempre nella LAN del server: di nuovo l'endpoint LAN
+        Assert.Equal("192.168.10.117", rig.Hosts[^1]); // sempre nella LAN del server: di nuovo l'endpoint LAN
     }
 
     [Fact]
@@ -133,7 +133,7 @@ public class VpnServiceLoopTests
         var rig = new Rig(ConfWithLan(), Elsewhere);
         rig.Loop.Tick();
         rig.Run(VpnEndpointChoice.SwitchTimeout + TimeSpan.FromSeconds(4));
-        Assert.Equal(["203.0.113.5", "192.168.1.117"], rig.Hosts);
+        Assert.Equal(["203.0.113.5", "192.168.10.117"], rig.Hosts);
     }
 
     [Fact]

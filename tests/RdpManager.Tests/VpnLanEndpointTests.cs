@@ -12,10 +12,10 @@ namespace RdpManager.Tests;
 public class VpnLanEndpointTests
 {
     private static readonly DateTime T0 = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-    private static readonly IPAddress[] OnLan = [IPAddress.Parse("192.168.1.50"), IPAddress.Parse("fe80::1")];
+    private static readonly IPAddress[] OnLan = [IPAddress.Parse("192.168.10.50"), IPAddress.Parse("fe80::1")];
     private static readonly IPAddress[] Elsewhere = [IPAddress.Parse("10.0.5.8")];
 
-    private static string ConfWithLan() => VpnTestConf.Conf("LanEndpoint = 192.168.1.117:51820\nAllowedIPs = 10.66.0.0/24\n");
+    private static string ConfWithLan() => VpnTestConf.Conf("LanEndpoint = 192.168.10.117:51820\nAllowedIPs = 10.66.0.0/24\n");
 
     [Fact]
     public void LanEndpoint_ConfSenzaLan_ResteCompatibile()
@@ -31,19 +31,19 @@ public class VpnLanEndpointTests
     {
         var c = WireGuardConfig.Parse(ConfWithLan());
         Assert.True(c.IsValid, string.Join(" ", c.Validate()));
-        Assert.Equal("192.168.1.117:51820", c.LanEndpoint);
+        Assert.Equal("192.168.10.117:51820", c.LanEndpoint);
         Assert.Equal("203.0.113.5:51820", c.Endpoint);
-        Assert.Equal("192.168.1.117:51820", WireGuardConfig.Parse(c.ToConf()).LanEndpoint);
+        Assert.Equal("192.168.10.117:51820", WireGuardConfig.Parse(c.ToConf()).LanEndpoint);
     }
 
     [Fact]
     public void LanEndpoint_NellaLanDelServer_SiRiconosceDallIndirizzoLocale()
     {
-        Assert.True(VpnEndpointChoice.OnServerLan("192.168.1.117:51820", OnLan));
-        Assert.False(VpnEndpointChoice.OnServerLan("192.168.1.117:51820", Elsewhere));
+        Assert.True(VpnEndpointChoice.OnServerLan("192.168.10.117:51820", OnLan));
+        Assert.False(VpnEndpointChoice.OnServerLan("192.168.10.117:51820", Elsewhere));
         Assert.False(VpnEndpointChoice.OnServerLan("", OnLan));
         Assert.False(VpnEndpointChoice.OnServerLan("nas.local:51820", OnLan));
-        Assert.Equal("192.168.1.117:51820", VpnEndpointChoice.Apply(WireGuardConfig.Parse(ConfWithLan()), true).Endpoint);
+        Assert.Equal("192.168.10.117:51820", VpnEndpointChoice.Apply(WireGuardConfig.Parse(ConfWithLan()), true).Endpoint);
         Assert.Equal("203.0.113.5:51820", VpnEndpointChoice.Apply(WireGuardConfig.Parse(ConfWithLan()), false).Endpoint);
         Assert.Equal("203.0.113.5:51820", VpnEndpointChoice.Apply(WireGuardConfig.Parse(VpnTestConf.Conf()), true).Endpoint);
     }
@@ -53,12 +53,12 @@ public class VpnLanEndpointTests
     {
         var key = WireGuardKeys.Generate().PublicKey;
         var withLan = VpnGrant.Parse(JsonDocument.Parse(
-            "{\"name\":\"PC\",\"address\":\"10.66.0.5/32\",\"serverPublicKey\":\"" + key + "\",\"endpoint\":\"vpn.example.com:51820\",\"lanEndpoint\":\"192.168.1.117:51820\"}").RootElement);
-        Assert.Equal("192.168.1.117:51820", withLan.LanEndpoint);
+            "{\"name\":\"PC\",\"address\":\"10.66.0.5/32\",\"serverPublicKey\":\"" + key + "\",\"endpoint\":\"vpn.example.com:51820\",\"lanEndpoint\":\"192.168.10.117:51820\"}").RootElement);
+        Assert.Equal("192.168.10.117:51820", withLan.LanEndpoint);
         var profile = new VpnProfile();
         profile.GenerateKeys();
         VpnProvisioning.Apply(profile, withLan);
-        Assert.Equal("192.168.1.117:51820", profile.ToConfig().LanEndpoint);
+        Assert.Equal("192.168.10.117:51820", profile.ToConfig().LanEndpoint);
 
         var old = VpnGrant.Parse(JsonDocument.Parse(
             "{\"name\":\"PC\",\"address\":\"10.66.0.5/32\",\"serverPublicKey\":\"" + key + "\",\"endpoint\":\"vpn.example.com:51820\"}").RootElement);

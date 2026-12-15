@@ -309,7 +309,7 @@ public sealed class LinuxPlatformTests : IDisposable
     public async Task Connetti_ConEndpointLan_ConfSenzaChiaveSconosciuta()
     {
         // k-203: «LanEndpoint» non è una chiave WireGuard: wg-quick e nmcli rifiutano il file intero.
-        var cfg = SampleConfig() with { LanEndpoint = "192.168.1.50:51820" };
+        var cfg = SampleConfig() with { LanEndpoint = "192.168.10.50:51820" };
         var fuori = await ConfAlImportAsync(cfg, "10.0.0.5");
         Assert.DoesNotContain("LanEndpoint", fuori);
         Assert.Contains("Endpoint = vpn.example.com:51820", fuori);
@@ -319,9 +319,9 @@ public sealed class LinuxPlatformTests : IDisposable
     [Fact]
     public async Task Connetti_NellaLanDelServer_UsaLEndpointLan()
     {
-        var cfg = SampleConfig() with { LanEndpoint = "192.168.1.50:51820" };
-        var dentro = await ConfAlImportAsync(cfg, "192.168.1.50");
-        Assert.Contains("Endpoint = 192.168.1.50:51820", dentro);
+        var cfg = SampleConfig() with { LanEndpoint = "192.168.10.50:51820" };
+        var dentro = await ConfAlImportAsync(cfg, "192.168.10.50");
+        Assert.Contains("Endpoint = 192.168.10.50:51820", dentro);
         Assert.DoesNotContain("vpn.example.com", dentro);
         Assert.DoesNotContain("LanEndpoint", dentro);
     }

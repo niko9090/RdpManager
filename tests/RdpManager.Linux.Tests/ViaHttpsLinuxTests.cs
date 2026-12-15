@@ -52,7 +52,7 @@ internal sealed class FakeLinuxVpnWorld
     public List<string> Addresses { get; } = [];         // l'Address del .conf di ogni importazione e di ogni wg-quick up
     public List<FakeRelayBridge> Bridges { get; } = [];
     public List<string> Log { get; } = [];
-    public LinuxLocalNetwork Network = new([IPAddress.Parse("192.168.1.50")], [IPAddress.Parse("192.168.1.1")]);
+    public LinuxLocalNetwork Network = new([IPAddress.Parse("192.168.10.50")], [IPAddress.Parse("192.168.10.1")]);
     public RecordingRunner Runner { get; }
     public LinuxWireGuard Vpn { get; }
     public int Pings;
@@ -343,12 +343,12 @@ public class ViaHttpsLinuxWireGuardTests
     [Fact]
     public void ReteLocale_StessoContenutoInAltroOrdine_EUguale()
     {
-        var a = new LinuxLocalNetwork([IPAddress.Parse("192.168.1.50"), IPAddress.Parse("172.20.10.3")],
-            [IPAddress.Parse("192.168.1.1"), IPAddress.Parse("172.20.10.1")]);
-        var b = new LinuxLocalNetwork([IPAddress.Parse("172.20.10.3"), IPAddress.Parse("192.168.1.50")],
-            [IPAddress.Parse("172.20.10.1"), IPAddress.Parse("192.168.1.1")]);
+        var a = new LinuxLocalNetwork([IPAddress.Parse("192.168.10.50"), IPAddress.Parse("172.20.10.3")],
+            [IPAddress.Parse("192.168.10.1"), IPAddress.Parse("172.20.10.1")]);
+        var b = new LinuxLocalNetwork([IPAddress.Parse("172.20.10.3"), IPAddress.Parse("192.168.10.50")],
+            [IPAddress.Parse("172.20.10.1"), IPAddress.Parse("192.168.10.1")]);
         Assert.True(a.SameAs(b));
-        Assert.False(a.SameAs(new LinuxLocalNetwork([IPAddress.Parse("192.168.1.50")], [IPAddress.Parse("192.168.1.1")])));
+        Assert.False(a.SameAs(new LinuxLocalNetwork([IPAddress.Parse("192.168.10.50")], [IPAddress.Parse("192.168.10.1")])));
         Assert.True(LinuxLocalNetwork.None.SameAs(new LinuxLocalNetwork([], [])));
     }
 
@@ -356,12 +356,12 @@ public class ViaHttpsLinuxWireGuardTests
     public void CambioDiRete_NessunIndirizzoENessunGatewayInComune()
     {
         LinuxLocalNetwork Net(string address, string gateway) => new([IPAddress.Parse(address)], [IPAddress.Parse(gateway)]);
-        var casa = Net("192.168.1.50", "192.168.1.1");
+        var casa = Net("192.168.10.50", "192.168.10.1");
         Assert.True(LinuxLocalNetwork.IsChange(casa, Net("10.20.0.7", "10.20.0.1")));
-        Assert.False(LinuxLocalNetwork.IsChange(casa, Net("192.168.1.77", "192.168.1.1")));      // stesso gateway
-        Assert.False(LinuxLocalNetwork.IsChange(casa, Net("192.168.1.50", "192.168.1.254")));    // stesso indirizzo
-        var doppia = new LinuxLocalNetwork([IPAddress.Parse("192.168.1.50"), IPAddress.Parse("172.20.10.3")],
-            [IPAddress.Parse("192.168.1.1"), IPAddress.Parse("172.20.10.1")]);
+        Assert.False(LinuxLocalNetwork.IsChange(casa, Net("192.168.10.77", "192.168.10.1")));      // stesso gateway
+        Assert.False(LinuxLocalNetwork.IsChange(casa, Net("192.168.10.50", "192.168.10.254")));    // stesso indirizzo
+        var doppia = new LinuxLocalNetwork([IPAddress.Parse("192.168.10.50"), IPAddress.Parse("172.20.10.3")],
+            [IPAddress.Parse("192.168.10.1"), IPAddress.Parse("172.20.10.1")]);
         Assert.False(LinuxLocalNetwork.IsChange(casa, doppia));                                  // una scheda in più non conta
         Assert.False(LinuxLocalNetwork.IsChange(casa, LinuxLocalNetwork.None));                  // senza rete non si riparte
         Assert.True(LinuxLocalNetwork.IsChange(LinuxLocalNetwork.None, casa));
@@ -726,10 +726,10 @@ public class ViaHttpsFinestraTests
     {
         using var data = new TempData();
         var vm = Seed.Main(data);
-        var net = new LinuxLocalNetwork([IPAddress.Parse("192.168.1.50")], [IPAddress.Parse("192.168.1.1")]);
+        var net = new LinuxLocalNetwork([IPAddress.Parse("192.168.10.50")], [IPAddress.Parse("192.168.10.1")]);
         vm.LocalNetwork = () => net;
         Assert.True(vm.NetworkReallyChanged());
-        net = new LinuxLocalNetwork([IPAddress.Parse("192.168.1.50")], [IPAddress.Parse("192.168.1.1")]);
+        net = new LinuxLocalNetwork([IPAddress.Parse("192.168.10.50")], [IPAddress.Parse("192.168.10.1")]);
         Assert.False(vm.NetworkReallyChanged());         // stessa rete (per esempio il tunnel che si accende)
         net = new LinuxLocalNetwork([IPAddress.Parse("10.20.0.7")], [IPAddress.Parse("10.20.0.1")]);
         Assert.True(vm.NetworkReallyChanged());
