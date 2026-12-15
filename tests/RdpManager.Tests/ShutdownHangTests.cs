@@ -10,12 +10,24 @@ namespace RdpManager.Tests;
 /// </summary>
 [Collection("UI")]
 [Trait("Category", "UI")]
-public sealed class ShutdownHangTests
+public sealed class ShutdownHangTests : IDisposable
 {
+    /// <summary>
+    /// La cartella di ogni prova, dentro quella delle prove: connessioni e profili si scrivono qui e alla fine si cancella
+    /// tutto, così in %TEMP% non resta niente.
+    /// </summary>
+    private readonly string _dir = Path.Combine(AppPaths.TestRoot!, "chiusura-" + Guid.NewGuid().ToString("N"));
+
+    public ShutdownHangTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     private static void RunSta(Action body)
     {
-        var dir = Path.Combine(Path.GetTempPath(), "RdpManagerShutdown-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
         Exception? failure = null;
         var thread = StaTestRunner.Create(() =>
         {
@@ -29,15 +41,14 @@ public sealed class ShutdownHangTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "la prova stessa si è bloccata");
-        try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
         if (failure is not null)
             throw new Xunit.Sdk.XunitException(failure.ToString());
     }
 
-    private static MainForm NewForm()
+    private MainForm NewForm()
     {
         // Indipendente dal valore di serie: la prova vuole l'uscita vera da Close(), non la riduzione nell'area di notifica.
-        var store = new ConnectionStore(Path.Combine(Path.GetTempPath(), "RdpManagerShutdown-" + Guid.NewGuid().ToString("N") + ".json"));
+        var store = new ConnectionStore(Path.Combine(_dir, "connessioni-" + Guid.NewGuid().ToString("N") + ".json"));
         var doc = new ConnectionsDocument();
         doc.Settings.CloseToTray = false;
         store.Save(doc);
@@ -377,7 +388,7 @@ public sealed class ShutdownHangTests
     [Fact]
     public void VpnProfile_Save_LeavesNoTempFile()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "RdpManagerVpnSave-" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(_dir, "vpn-" + Guid.NewGuid().ToString("N"));
         var path = Path.Combine(dir, "vpn.json");
         try
         {
@@ -392,7 +403,7 @@ public sealed class ShutdownHangTests
     [Fact]
     public void VpnProfile_Save_FailureLeavesNoTempFile()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "RdpManagerVpnSave-" + Guid.NewGuid().ToString("N"));
+        var dir = Path.Combine(_dir, "vpn-" + Guid.NewGuid().ToString("N"));
         var path = Path.Combine(dir, "vpn.json");
         try
         {
