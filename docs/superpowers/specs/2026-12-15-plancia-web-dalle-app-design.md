@@ -25,8 +25,8 @@ Le alternative scartate:
   ogni funzione nuova della plancia web andrebbe rifatta tre volte;
 - **un browser dentro l'app** (WebView2 e simili): è una dipendenza in più per la stessa pagina.
 
-Chi non è amministratore vede nella plancia web solo i propri PC, come oggi: il pulsante serve anche a lui. Quello che
-si può fare lo decide il server, come oggi: le app non controllano niente.
+Chi non è amministratore nella plancia web modifica ed elimina solo i propri PC (gli altri li vede soltanto), come oggi:
+il pulsante serve anche a lui. Quello che si può fare lo decide il server, come oggi: le app non controllano niente.
 
 ## Server (rdpm-sync 1.5.0)
 

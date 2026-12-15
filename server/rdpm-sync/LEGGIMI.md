@@ -225,6 +225,15 @@ a mano in `wg0.conf` restano in sola lettura. Rotte (tutte POST con il token ant
 `/vpn/pc/modifica` (`id`, `nome`, `indirizzo`, `ipfisso`, `account`), `/vpn/pc/elimina` (`id`; la vecchia `/vpn/revoca`
 fa lo stesso), `/vpn/impostazioni` (`giorni`).
 
+**Dalle app (dalla 1.5).** Il pulsante «Amministrazione» nella plancia delle app apre questa pagina nel browser con
+l'accesso già fatto, con lo stesso account dell'app: l'app chiede `POST /v1/web/link` con il suo token e apre
+`https://<server>/vpn/entra?c=<codice>`. Il codice vale 60 secondi e una volta sola; il server lo tiene solo in memoria e
+solo come SHA-256 (un riavvio lo annulla), al massimo 5 per account (il sesto butta il più vecchio). Uno sbagliato,
+scaduto o già usato porta alla pagina di accesso (400) e conta nei tentativi per indirizzo, come una password sbagliata.
+La sessione è la stessa di un accesso con la password: cosa si può fare lo decide `RDPM_SYNC_WEB_ADMINS`, come sempre.
+Nel registro c'è una riga «Plancia web aperta dall'app» con utente e PC, mai il codice. I dettagli sono in
+`docs/sync-server-api.md`.
+
 ## File fra i PC (a pezzi dalla 1.4)
 
 Scambio di file fra i PC dello stesso account: stesso token della plancia, intestazione `X-Device-Name` = il PC che

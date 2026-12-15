@@ -277,6 +277,32 @@ pacchetti WireGuard dentro un WebSocket (RFC 6455 su HTTP/1.1) verso lo stesso h
 - Registro del server: una riga all'apertura e una alla chiusura (indirizzo, durata, motivo, byte nei due sensi), mai il
   contenuto dei pacchetti.
 
+### Plancia web dall'app: `POST /v1/web/link` (Bearer, dalla 1.5)
+Serve ad aprire la plancia web `/vpn` nel browser con l'accesso già fatto, con l'account del token. Senza corpo;
+`X-Device-Name` (facoltativa) è il nome del PC e finisce solo nel registro.
+- `200 {"path":"/vpn/entra?c=<codice>","expiresInSeconds":60}`, con `Cache-Control: no-store`. Il codice è fatto di 32 byte
+  casuali in base64url (43 caratteri) e vale 60 secondi, una volta sola. Il server lo tiene solo in memoria e solo come
+  SHA-256: dopo un riavvio non vale più. Al massimo 5 codici validi per account: il sesto butta il più vecchio.
+- Il percorso è relativo: l'app ci mette davanti l'indirizzo del server che usa già (dietro il proxy il server non sa il
+  proprio nome pubblico) e lo apre nel browser di sistema. Il codice non va mai nel registro dell'app.
+- `401 unauthorized` senza token valido, come le altre rotte (vale il rinnovo del token su 401). Il cookie della plancia
+  web non basta. Un server più vecchio della 1.5 risponde `404` o `405`: l'app apre `<server>/vpn`, la pagina di accesso.
+
+`GET /vpn/entra?c=<codice>` la apre il browser, non l'app:
+- **codice valido:** crea la stessa sessione di un accesso con utente e password (cookie `rdpm_web`, HttpOnly,
+  SameSite=Strict, Secure dietro HTTPS) e risponde `200` con una paginetta che va a `/vpn` da sola
+  (`<meta http-equiv="refresh" content="0;url=/vpn">` e il link «Apri la plancia»). Niente `302`: con SameSite=Strict il
+  cookie viaggia di sicuro solo se la navigazione verso `/vpn` parte dallo stesso sito;
+- **codice sbagliato, scaduto o già usato** (o account eliminato nel frattempo): `400` con la pagina di accesso e il messaggio
+  «Il collegamento è scaduto: accedi con utente e password, oppure riaprilo dall'app». Conta nel limite dei tentativi per
+  indirizzo, lo stesso dell'accesso con la password; oltre il limite `429` con la pagina di accesso, anche con un codice
+  giusto (che resta valido fino alla scadenza);
+- tutte e due le risposte portano `Cache-Control: no-store` e `Referrer-Policy: no-referrer`;
+- registro del server: una riga «Plancia web aperta dall'app» con utente, nome del PC e indirizzo; mai il codice.
+
+La sessione è quella di sempre: chi non è amministratore modifica ed elimina solo i PC del suo account (gli altri li vede
+soltanto); gli amministratori (`RDPM_SYNC_WEB_ADMINS`) fanno tutto il resto.
+
 ## 5. Cose volutamente non nella v1
 - Documenti multipli per account, cronologia delle versioni.
 - HTTPS: il server parla HTTP semplice; l'HTTPS per i PC senza VPN lo dà il proxy inverso del Synology (il contratto non cambia).
