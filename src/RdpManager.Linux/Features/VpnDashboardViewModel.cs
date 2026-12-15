@@ -26,6 +26,7 @@ public sealed record VpnDashboardItem(VpnDashboardRow Row)
 /// <summary>
 /// Menu «Plancia»: i PC della VPN (collegati per primi), gli stessi dati della pagina web /vpn del server.
 /// La finestra chiama <see cref="RefreshAsync"/> ogni <see cref="VpnDashboardModel.RefreshSeconds"/> secondi.
+/// «Amministrazione» apre nel browser la plancia web del server con l'accesso già fatto (<see cref="VpnWebAdmin"/>).
 /// </summary>
 public sealed class VpnDashboardViewModel : ViewModelBase
 {
@@ -46,19 +47,24 @@ public sealed class VpnDashboardViewModel : ViewModelBase
     private bool _sending;
     private string _sendInfo = "";
     private string? _sendError;
+    private readonly Func<CancellationToken, Task<VpnWebAdminResult>>? _openAdmin;
+    private bool _openingAdmin;
 
     /// <param name="send">Invia il file (nome del PC, percorso): senza, «Invia file…» non c'è.</param>
     /// <param name="pickFile">Sceglie il file da inviare al PC indicato; null se annullato.</param>
     /// <param name="transfers">
     /// «Trasferimenti»: con questo «Invia file…» comincia un invio a pezzi (con pausa e ripresa) al posto di <paramref name="send"/>.
     /// </param>
+    /// <param name="openAdmin">«Amministrazione»: apre la plancia web nel browser e dice com'è andata; senza, il pulsante non c'è.</param>
     public VpnDashboardViewModel(Func<bool> signedIn, Func<CancellationToken, Task<IReadOnlyList<VpnDashboardDevice>>> load,
         Func<DateTimeOffset>? now = null, Func<string, string, CancellationToken, Task>? send = null,
         Func<string, Task<string?>>? pickFile = null, Func<IReadOnlyDictionary<string, string>>? names = null,
         Func<VpnDashboardRow, string, bool>? rename = null, Func<string, string, Task<string?>>? askName = null,
-        VpnTransfersViewModel? transfers = null)
+        VpnTransfersViewModel? transfers = null, Func<CancellationToken, Task<VpnWebAdminResult>>? openAdmin = null)
     {
         Transfers = transfers;
+        _openAdmin = openAdmin;
+        OpenAdminCommand = new RelayCommand(() => _ = OpenAdminAsync(), () => CanOpenAdmin);
         send ??= transfers is null ? null : (_, _, _) => Task.CompletedTask;
         _names = names ?? (() => new Dictionary<string, string>());
         _rename = rename;
@@ -76,6 +82,49 @@ public sealed class VpnDashboardViewModel : ViewModelBase
     }
 
     public RelayCommand SendFileCommand { get; }
+
+    /// <summary>«Amministrazione»: la plancia web del server nel browser, con l'accesso già fatto.</summary>
+    public RelayCommand OpenAdminCommand { get; }
+
+    /// <summary>La Plancia ha il pulsante «Amministrazione».</summary>
+    public bool HasAdminFeature => _openAdmin is not null;
+
+    /// <summary>Si può aprire l'amministrazione: c'è l'account e non si sta già aprendo.</summary>
+    public bool CanOpenAdmin => _openAdmin is not null && !_openingAdmin && _signedIn();
+
+    /// <summary>Il suggerimento del pulsante: senza account dice di accedere.</summary>
+    public string AdminHint => VpnWebAdmin.Hint(_signedIn());
+
+    /// <summary>«Amministrazione»: apre la plancia web nel browser; l'esito (anche un errore) va nei messaggi della Plancia.</summary>
+    public async Task OpenAdminAsync()
+    {
+        if (_openAdmin is null || !CanOpenAdmin || _cts.IsCancellationRequested)
+            return;
+        _openingAdmin = true;
+        OpenAdminCommand.RaiseCanExecuteChanged();
+        try
+        {
+            var result = await _openAdmin(_cts.Token);
+            if (result.IsError)
+            {
+                SendInfoText = "";
+                SendErrorText = result.Message;
+            }
+            else
+            {
+                SendErrorText = null;
+                SendInfoText = result.Message;
+            }
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _openingAdmin = false;
+            OpenAdminCommand.RaiseCanExecuteChanged();
+        }
+    }
 
     /// <summary>«Trasferimenti» (null = la Plancia non li mostra).</summary>
     public VpnTransfersViewModel? Transfers { get; }
@@ -313,8 +362,12 @@ public sealed class VpnDashboardViewModel : ViewModelBase
         OnPropertyChanged(nameof(ErrorText));
         OnPropertyChanged(nameof(InfoText));
         OnPropertyChanged(nameof(HasInfo));
+        // L'accesso all'account può arrivare (o sparire) mentre la Plancia è aperta.
+        OnPropertyChanged(nameof(AdminHint));
+        OnPropertyChanged(nameof(CanOpenAdmin));
         OpenCommand.RaiseCanExecuteChanged();
         SendFileCommand.RaiseCanExecuteChanged();
+        OpenAdminCommand.RaiseCanExecuteChanged();
     }
 
     /// <summary>Righe da mostrare: quelle della plancia che passano il filtro, mantenendo la selezione.</summary>

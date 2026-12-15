@@ -6,6 +6,9 @@ namespace RdpManager.UI;
 public sealed partial class MainForm
 {
     private VpnDashboardForm? _vpnDashboard;
+
+    /// <summary>«Amministrazione» della Plancia: la plancia web si apre nel browser predefinito.</summary>
+    private static readonly IUrlOpener VpnWebAdminBrowser = new ShellUrlOpener();
     private readonly Dictionary<string, RdpConnection> _vpnDashboardConnections = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Ruolo «Gestore VPN» (impostato da Program): appena la finestra è visibile si apre la plancia, in primo piano.</summary>
@@ -38,6 +41,7 @@ public sealed partial class MainForm
             LocalVpn = LocalVpnInfo,
             IsOwn = row => _sync.IsOwnVpnDevice(row.Owner),
             RenameOnServer = RenameVpnPcOnServerAsync,
+            OpenAdmin = ct => _sync.OpenVpnWebAdminAsync(VpnWebAdminBrowser, ct),
         };
         _vpnDashboard.FormClosed += (_, _) => _vpnDashboard = null;
         _vpnDashboard.Show(this);

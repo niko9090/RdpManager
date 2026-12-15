@@ -1,5 +1,14 @@
 # Novità di RdpManager
 
+## Non pubblicata
+
+**«Amministrazione» nella Plancia: la plancia web del server con l'accesso già fatto**
+- Nella Plancia, accanto ad «Aggiorna», c'è il pulsante «Amministrazione». Apre nel browser la plancia web del server con lo stesso account del programma, senza scrivere utente e password: lì si modificano ed eliminano i PC e si imposta l'IP fisso; gli amministratori cambiano anche l'account di un PC e i giorni della scadenza, e reimpostano le password.
+- Quello che si può fare lo decide il server, come prima: chi non è amministratore modifica solo i PC del suo account.
+- Senza accesso all'account il pulsante è spento, e il suggerimento dice «Accedi all'account per aprire l'amministrazione».
+- Il programma chiede al server un codice che vale 60 secondi e una volta sola, e non lo scrive mai nel registro. Serve il server 1.5.0: con uno più vecchio si apre la pagina di accesso della plancia web e il programma dice «Il server è vecchio: accedi con utente e password». Se il server non risponde, il browser non si apre e il programma lo dice.
+- Su Windows si apre il browser predefinito, su Linux con xdg-open.
+
 ## 1.25.0 (15/12/2026)
 
 **La riconferma della VPN arriva anche quando il tunnel non porta niente**
