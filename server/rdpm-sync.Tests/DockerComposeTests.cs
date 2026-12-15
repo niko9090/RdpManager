@@ -37,4 +37,13 @@ public class DockerComposeTests
         Assert.Matches(new Regex(@"^RDPM_SYNC_WEB_ADMINS=\r?$", RegexOptions.Multiline), env);
         Assert.Contains("# Esempio: RDPM_SYNC_WEB_ADMINS=utente@example.com", env);
     }
+
+    /// <summary>Il nome dell'immagine dice la versione che c'è dentro: quella del progetto, non una vecchia.</summary>
+    [Fact]
+    public void L_immagine_ha_la_versione_del_progetto()
+    {
+        var version = Regex.Match(Read("RdpmSync.csproj"), "<Version>([^<]+)</Version>").Groups[1].Value;
+        Assert.NotEmpty(version);
+        Assert.Matches(new Regex(@"^    image: rdpm-sync:" + Regex.Escape(version) + @"\r?$", RegexOptions.Multiline), Read("docker-compose.yml"));
+    }
 }
