@@ -219,8 +219,9 @@ public class VpnRelayTests
     public async Task Il_limite_del_corpo_delle_richieste_non_vale_per_il_relay()
     {
         using var wg = new UdpWireGuard();
-        // Limite di Kestrel per il corpo delle richieste: 16 KiB + 4096 byte. Il tunnel ne fa passare molti di più.
-        await using var s = Server(wg, o => { o.MaxDocumentBytes = 16 * 1024; o.MaxFileBytes = 1024; });
+        // Limite di Kestrel per il corpo delle richieste: 16 KiB in base64 più 16 KiB, circa 38 KB. Il tunnel ne fa passare
+        // molti di più.
+        await using var s = Server(wg, o => o.MaxDocumentBytes = 16 * 1024);
         using var ws = await ConnectAsync(s);
         for (int i = 0; i < 40; i++)
         {

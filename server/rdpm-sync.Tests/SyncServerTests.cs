@@ -8,11 +8,87 @@ using RdpmSync;
 
 namespace RdpmSync.Tests;
 
-public sealed class ManualTime : TimeProvider
+/// <summary>
+/// Orologio manuale. Con <paramref name="timers"/> anche i timer (Task.Delay, PeriodicTimer) seguono questo orologio:
+/// <see cref="Advance"/> sposta l'ora e poi fa scattare una volta i timer scaduti, che quindi leggono già l'ora nuova.
+/// Senza, i timer restano quelli veri del sistema (come prima).
+/// </summary>
+public sealed class ManualTime(bool timers = false) : TimeProvider
 {
+    private readonly object _lock = new();
+    private readonly List<FakeTimer> _timers = [];
     private DateTimeOffset _now = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
-    public override DateTimeOffset GetUtcNow() => _now;
-    public void Advance(TimeSpan span) => _now += span;
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_lock)
+            return _now;
+    }
+
+    public void Advance(TimeSpan span)
+    {
+        List<FakeTimer> due;
+        lock (_lock)
+        {
+            _now += span;
+            due = _timers.Where(t => t.Due <= _now).OrderBy(t => t.Due).ToList();
+            foreach (var t in due)
+            {
+                if (t.Period is not { } p)
+                {
+                    t.Due = null;
+                    continue;
+                }
+                var next = t.Due!.Value + p;
+                if (next <= _now) // i giri persi non si recuperano: scatta una volta, come un PeriodicTimer in ritardo
+                    next += p * Math.Ceiling((_now - next) / p + 1e-9);
+                t.Due = next;
+            }
+        }
+        foreach (var t in due)
+            t.Fire();
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        if (!timers)
+            return base.CreateTimer(callback, state, dueTime, period);
+        var t = new FakeTimer(this, callback, state);
+        t.Change(dueTime, period);
+        return t;
+    }
+
+    private sealed class FakeTimer(ManualTime owner, TimerCallback callback, object? state) : ITimer
+    {
+        public DateTimeOffset? Due;
+        public TimeSpan? Period;
+
+        public void Fire() => callback(state);
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (owner._lock)
+            {
+                Due = dueTime == Timeout.InfiniteTimeSpan ? null : owner._now + dueTime;
+                Period = period == Timeout.InfiniteTimeSpan || period <= TimeSpan.Zero ? null : period;
+                if (!owner._timers.Contains(this))
+                    owner._timers.Add(this);
+            }
+            return true;
+        }
+
+        public void Dispose()
+        {
+            lock (owner._lock)
+                owner._timers.Remove(this);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
 }
 
 internal sealed class CaptureLoggerProvider(System.Collections.Concurrent.ConcurrentQueue<string> sink) : ILoggerProvider
@@ -37,20 +113,24 @@ public sealed class TestServer : IAsyncDisposable
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "rdpm-sync-test-" + Guid.NewGuid().ToString("N"));
     private readonly WebApplication _app;
-    public ManualTime Time { get; } = new();
+    public ManualTime Time { get; }
     public HttpClient Http { get; }
     public SyncOptions Options { get; }
     /// <summary>Tutti i messaggi di registro dell'applicazione (per provare che non ci finiscono segreti).</summary>
     public System.Collections.Concurrent.ConcurrentQueue<string> Logs { get; } = new();
 
-    public TestServer(Action<SyncOptions>? configure = null, string adminKey = AdminKey, IWireGuardPeers? wireGuard = null)
+    public TestServer(Action<SyncOptions>? configure = null, string adminKey = AdminKey, IWireGuardPeers? wireGuard = null,
+        ManualTime? time = null)
     {
+        Time = time ?? new ManualTime();
         Options = new SyncOptions
         {
             DatabasePath = Path.Combine(_dir, "db.sqlite"),
             AdminKey = adminKey,
             ServerHashIterations = 1000,
             MaxDocumentBytes = 64 * 1024,
+            // Spazio libero finto per i file fra i PC: le prove non dipendono dal disco di chi le lancia.
+            FreeSpaceProbe = _ => 1L << 50,
         };
         configure?.Invoke(Options);
         _app = SyncApp.Build(Options, Time, "http://127.0.0.1:0", wireGuard, lb => lb.AddProvider(new CaptureLoggerProvider(Logs)));

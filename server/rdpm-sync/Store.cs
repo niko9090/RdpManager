@@ -16,11 +16,24 @@ public enum PutResult { Ok, Conflict }
 
 public enum PasswordChangeResult { Ok, Conflict, DocumentRequired }
 
+/// <param name="FixedIp">IP fisso, acceso dalla plancia: il PC non scade mai per inattività.</param>
 public sealed record VpnDevice(long Id, long AccountId, string Name, string PublicKey, string Address, DateTimeOffset CreatedUtc,
-    DateTimeOffset? LastSeenUtc = null);
+    DateTimeOffset? LastSeenUtc = null, bool FixedIp = false);
 
+/// <summary>File in transito fra due PC dello stesso account.</summary>
+/// <param name="CreatedUtc">Inizio del caricamento; per un file pronto, quando è diventato pronto.</param>
+/// <param name="State"><see cref="Uploading"/> (il destinatario non lo vede) o <see cref="Ready"/>.</param>
+/// <param name="PartSize">Grandezza dei pezzi del caricamento a pezzi; 0 per un file mandato con la rotta vecchia.</param>
+/// <param name="Sha256">Impronta di tutto il file (esadecimale minuscolo), calcolata quando diventa pronto.</param>
+/// <param name="FromDeviceId">PC che ha cominciato il caricamento: solo lui lo continua, lo completa o lo annulla.</param>
 public sealed record TransferInfo(string Id, long AccountId, string FromName, string ToName, string FileName, long Size,
-    DateTimeOffset CreatedUtc);
+    DateTimeOffset CreatedUtc, string State = TransferInfo.Ready, long PartSize = 0, string? Sha256 = null, long? FromDeviceId = null)
+{
+    public const string Uploading = "uploading", Ready = "ready";
+
+    /// <summary>Numero dei pezzi: l'ultimo è più corto; un file vuoto non ne ha.</summary>
+    public long Parts => PartSize <= 0 ? 0 : Size / PartSize + (Size % PartSize == 0 ? 0 : 1);
+}
 
 /// <summary>Database SQLite: account, token (se ne salva solo l'hash) e un documento cifrato per account.</summary>
 public sealed class Store
@@ -72,30 +85,61 @@ public sealed class Store
               address TEXT NOT NULL UNIQUE,
               created_utc INTEGER NOT NULL,
               last_seen_utc INTEGER,
+              fixed_ip INTEGER NOT NULL DEFAULT 0,
               UNIQUE(account_id, name));
             CREATE TABLE IF NOT EXISTS transfers(
               id TEXT PRIMARY KEY,
               account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
               from_name TEXT NOT NULL, to_name TEXT NOT NULL COLLATE NOCASE,
               file_name TEXT NOT NULL, size INTEGER NOT NULL,
-              created_utc INTEGER NOT NULL);
+              created_utc INTEGER NOT NULL,
+              state TEXT NOT NULL DEFAULT 'ready',
+              part_size INTEGER NOT NULL DEFAULT 0,
+              sha256 TEXT,
+              from_device INTEGER,
+              touched_utc INTEGER);
+            CREATE TABLE IF NOT EXISTS transfer_parts(
+              transfer_id TEXT NOT NULL REFERENCES transfers(id) ON DELETE CASCADE,
+              idx INTEGER NOT NULL,
+              PRIMARY KEY(transfer_id, idx)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS settings(
+              name TEXT PRIMARY KEY,
+              value TEXT NOT NULL);
             """);
-        // Database creati prima: aggiunge le colonne che mancano (ultimo contatto, generazione e segreto precedente).
+        // Database creati prima: aggiunge le colonne che mancano (ultimo contatto, IP fisso, generazione e segreto precedente).
         AddColumnIfMissing(c, "vpn_devices", "last_seen_utc", "INTEGER");
+        if (AddColumnIfMissing(c, "vpn_devices", "fixed_ip", "INTEGER NOT NULL DEFAULT 0"))
+        {
+            // Primo avvio della 1.4 su questo database (una volta sola): il conto della scadenza riparte da adesso per
+            // tutti i PC, così il primo giro non toglie quelli spenti da tempo prima che si possa fissarne l'IP.
+            using var start = c.CreateCommand();
+            start.CommandText = "UPDATE vpn_devices SET last_seen_utc = $n WHERE last_seen_utc IS NULL OR last_seen_utc < $n";
+            start.Parameters.AddWithValue("$n", _time.GetUtcNow().ToUnixTimeSeconds());
+            start.ExecuteNonQuery();
+        }
         AddColumnIfMissing(c, "accounts", "must_change_password", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(c, "accounts", "generation", "INTEGER NOT NULL DEFAULT 1");
         AddColumnIfMissing(c, "accounts", "prev_hash", "BLOB");
         AddColumnIfMissing(c, "accounts", "prev_salt", "BLOB");
         AddColumnIfMissing(c, "accounts", "prev_iterations", "INTEGER");
         AddColumnIfMissing(c, "documents", "generation", "INTEGER NOT NULL DEFAULT 1");
+        // File a pezzi (1.4): i file già in attesa sono pronti.
+        AddColumnIfMissing(c, "transfers", "state", "TEXT NOT NULL DEFAULT 'ready'");
+        AddColumnIfMissing(c, "transfers", "part_size", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(c, "transfers", "sha256", "TEXT");
+        AddColumnIfMissing(c, "transfers", "from_device", "INTEGER");
+        AddColumnIfMissing(c, "transfers", "touched_utc", "INTEGER");
     }
 
-    private static void AddColumnIfMissing(SqliteConnection c, string table, string column, string definition)
+    /// <summary>Aggiunge la colonna se manca; vero se l'ha aggiunta adesso.</summary>
+    private static bool AddColumnIfMissing(SqliteConnection c, string table, string column, string definition)
     {
         using var check = c.CreateCommand();
         check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'";
-        if (Convert.ToInt64(check.ExecuteScalar()) == 0)
-            Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        if (Convert.ToInt64(check.ExecuteScalar()) != 0)
+            return false;
+        Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        return true;
     }
 
     private SqliteConnection Open()
@@ -438,9 +482,9 @@ public sealed class Store
 
     private static VpnDevice ReadDevice(SqliteDataReader r) =>
         new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(5)),
-            r.IsDBNull(6) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(6)));
+            r.IsDBNull(6) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(6)), r.GetInt64(7) != 0);
 
-    private const string DeviceColumns = "id, account_id, name, public_key, address, created_utc, last_seen_utc";
+    private const string DeviceColumns = "id, account_id, name, public_key, address, created_utc, last_seen_utc, fixed_ip";
 
     /// <summary>Registra un contatto del PC col server (nuova registrazione o richiesta ripetuta).</summary>
     public void TouchDevice(long deviceId)
@@ -459,14 +503,54 @@ public sealed class Store
         using var c = Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
-            SELECT d.id, d.account_id, d.name, d.public_key, d.address, d.created_utc, d.last_seen_utc, a.username
+            SELECT d.id, d.account_id, d.name, d.public_key, d.address, d.created_utc, d.last_seen_utc, d.fixed_ip, a.username
             FROM vpn_devices d JOIN accounts a ON a.id = d.account_id ORDER BY d.id
             """;
         using var r = cmd.ExecuteReader();
         var list = new List<(VpnDevice, string)>();
         while (r.Read())
-            list.Add((ReadDevice(r), r.GetString(7)));
+            list.Add((ReadDevice(r), r.GetString(8)));
         return list;
+    }
+
+    /// <summary>
+    /// Porta l'ultimo contatto dei PC all'ultimo handshake WireGuard, solo se è più recente di quello salvato (gli handshake si
+    /// perdono quando il tunnel riparte, il database no). Restituisce quanti PC sono cambiati.
+    /// </summary>
+    public int SaveHandshakes(IReadOnlyDictionary<string, DateTimeOffset> handshakes)
+    {
+        if (handshakes.Count == 0)
+            return 0;
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        using var cmd = c.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE vpn_devices SET last_seen_utc = $t WHERE public_key = $k AND (last_seen_utc IS NULL OR last_seen_utc < $t)";
+        var key = cmd.Parameters.Add("$k", SqliteType.Text);
+        var at = cmd.Parameters.Add("$t", SqliteType.Integer);
+        int changed = 0;
+        foreach (var (publicKey, when) in handshakes)
+        {
+            key.Value = publicKey;
+            at.Value = when.ToUnixTimeSeconds();
+            changed += cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return changed;
+    }
+
+    /// <summary>Un dispositivo con il nome dell'account proprietario; null se non esiste.</summary>
+    public (VpnDevice Device, string Owner)? GetDeviceWithOwner(long deviceId)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT d.id, d.account_id, d.name, d.public_key, d.address, d.created_utc, d.last_seen_utc, d.fixed_ip, a.username
+            FROM vpn_devices d JOIN accounts a ON a.id = d.account_id WHERE d.id = $i
+            """;
+        cmd.Parameters.AddWithValue("$i", deviceId);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? (ReadDevice(r), r.GetString(8)) : null;
     }
 
     public VpnDevice? GetDevice(long deviceId)
@@ -607,19 +691,101 @@ public sealed class Store
 
     public bool DeleteDevice(long deviceId) => Run("DELETE FROM vpn_devices WHERE id = $x", deviceId) == 1;
 
+    /// <summary>
+    /// Modifica dalla plancia: account, nome, indirizzo e IP fisso in una transazione. Se il PC resta nello stesso account e
+    /// cambia nome, i file in attesa destinati a lui passano al nome nuovo (come nella rinomina); se cambia account restano
+    /// dove sono, nell'account di prima (non passano ad altri). Chi chiama controlla prima nome e indirizzo; false se il PC
+    /// non esiste o se nome o indirizzo sono già presi (vincoli del database).
+    /// </summary>
+    public bool UpdateDevice(long deviceId, long accountId, string name, string address, bool fixedIp)
+    {
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        long oldAccount;
+        string oldName;
+        using (var get = c.CreateCommand())
+        {
+            get.Transaction = tx;
+            get.CommandText = "SELECT account_id, name FROM vpn_devices WHERE id = $i";
+            get.Parameters.AddWithValue("$i", deviceId);
+            using var r = get.ExecuteReader();
+            if (!r.Read())
+                return false;
+            oldAccount = r.GetInt64(0);
+            oldName = r.GetString(1);
+        }
+        try
+        {
+            using (var dev = c.CreateCommand())
+            {
+                dev.Transaction = tx;
+                dev.CommandText = "UPDATE vpn_devices SET account_id = $a, name = $n, address = $ad, fixed_ip = $f WHERE id = $i";
+                dev.Parameters.AddWithValue("$a", accountId);
+                dev.Parameters.AddWithValue("$n", name);
+                dev.Parameters.AddWithValue("$ad", address);
+                dev.Parameters.AddWithValue("$f", fixedIp ? 1 : 0);
+                dev.Parameters.AddWithValue("$i", deviceId);
+                dev.ExecuteNonQuery();
+            }
+        }
+        catch (SqliteException e) when (e.SqliteErrorCode == 19)
+        {
+            return false;
+        }
+        if (accountId == oldAccount && name != oldName)
+        {
+            using var files = c.CreateCommand();
+            files.Transaction = tx;
+            files.CommandText = "UPDATE transfers SET to_name = $n WHERE account_id = $a AND to_name = $o";
+            files.Parameters.AddWithValue("$n", name);
+            files.Parameters.AddWithValue("$a", accountId);
+            files.Parameters.AddWithValue("$o", oldName);
+            files.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return true;
+    }
+
+    // ---------- impostazioni cambiate dalla plancia (valgono più delle variabili d'ambiente) ----------
+
+    public string? GetSetting(string name)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT value FROM settings WHERE name = $n";
+        cmd.Parameters.AddWithValue("$n", name);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    /// <summary>Salva un'impostazione; null la toglie (torna a valere la variabile d'ambiente).</summary>
+    public void SetSetting(string name, string? value)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = value is null
+            ? "DELETE FROM settings WHERE name = $n"
+            : "INSERT INTO settings(name, value) VALUES($n, $v) ON CONFLICT(name) DO UPDATE SET value = excluded.value";
+        cmd.Parameters.AddWithValue("$n", name);
+        if (value is not null)
+            cmd.Parameters.AddWithValue("$v", value);
+        cmd.ExecuteNonQuery();
+    }
+
     // ---------- VPN: file in transito fra i PC dello stesso account ----------
 
-    private const string TransferColumns = "id, account_id, from_name, to_name, file_name, size, created_utc";
+    private const string TransferColumns =
+        "id, account_id, from_name, to_name, file_name, size, created_utc, state, part_size, sha256, from_device";
 
     private static TransferInfo ReadTransfer(SqliteDataReader r) =>
         new(r.GetString(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetInt64(5),
-            DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(6)));
+            DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(6)), r.GetString(7), r.GetInt64(8),
+            r.IsDBNull(9) ? null : r.GetString(9), r.IsDBNull(10) ? null : r.GetInt64(10));
 
     public void InsertTransfer(TransferInfo t)
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = $"INSERT INTO transfers({TransferColumns}) VALUES($i,$a,$f,$t,$n,$s,$c)";
+        cmd.CommandText = $"INSERT INTO transfers({TransferColumns}, touched_utc) VALUES($i,$a,$f,$t,$n,$s,$c,$st,$p,$h,$d,$c)";
         cmd.Parameters.AddWithValue("$i", t.Id);
         cmd.Parameters.AddWithValue("$a", t.AccountId);
         cmd.Parameters.AddWithValue("$f", t.FromName);
@@ -627,6 +793,10 @@ public sealed class Store
         cmd.Parameters.AddWithValue("$n", t.FileName);
         cmd.Parameters.AddWithValue("$s", t.Size);
         cmd.Parameters.AddWithValue("$c", t.CreatedUtc.ToUnixTimeSeconds());
+        cmd.Parameters.AddWithValue("$st", t.State);
+        cmd.Parameters.AddWithValue("$p", t.PartSize);
+        cmd.Parameters.AddWithValue("$h", (object?)t.Sha256 ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$d", (object?)t.FromDeviceId ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 
@@ -644,24 +814,122 @@ public sealed class Store
         return list;
     }
 
+    /// <summary>File pronti per un PC (quelli in caricamento il destinatario non li vede).</summary>
     public List<TransferInfo> ListTransfersFor(long accountId, string toName) =>
-        QueryTransfers("account_id = $a AND to_name = $t", ("$a", accountId), ("$t", toName));
+        QueryTransfers("account_id = $a AND to_name = $t AND state = 'ready'", ("$a", accountId), ("$t", toName));
 
+    /// <summary>File in attesa nell'account, compresi i caricamenti non finiti.</summary>
     public int CountTransfers(long accountId) =>
         QueryTransfers("account_id = $a", ("$a", accountId)).Count;
 
+    /// <summary>Un file pronto per il PC <paramref name="toName"/>.</summary>
     public TransferInfo? FindTransfer(long accountId, string toName, string id) =>
-        QueryTransfers("id = $i AND account_id = $a AND to_name = $t", ("$i", id), ("$a", accountId), ("$t", toName)).FirstOrDefault();
+        QueryTransfers("id = $i AND account_id = $a AND to_name = $t AND state = 'ready'",
+            ("$i", id), ("$a", accountId), ("$t", toName)).FirstOrDefault();
 
+    /// <summary>File e caricamenti non toccati da prima di <paramref name="cutoff"/> (un file pronto: da quando lo è).</summary>
     public List<TransferInfo> ListTransfersOlderThan(DateTimeOffset cutoff) =>
-        QueryTransfers("created_utc < $c", ("$c", cutoff.ToUnixTimeSeconds()));
+        QueryTransfers("COALESCE(touched_utc, created_utc) < $c", ("$c", cutoff.ToUnixTimeSeconds()));
 
     public bool DeleteTransfer(string id)
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "DELETE FROM transfers WHERE id = $i";
+        cmd.CommandText = "DELETE FROM transfers WHERE id = $i"; // i pezzi se ne vanno con la riga (ON DELETE CASCADE)
         cmd.Parameters.AddWithValue("$i", id);
         return cmd.ExecuteNonQuery() == 1;
+    }
+
+    // ---------- caricamenti a pezzi ----------
+
+    /// <summary>Un caricamento (in corso o già pronto) cominciato dal PC <paramref name="fromDevice"/>.</summary>
+    public TransferInfo? FindUpload(long accountId, long fromDevice, string id) =>
+        QueryTransfers("id = $i AND account_id = $a AND from_device = $d", ("$i", id), ("$a", accountId), ("$d", fromDevice))
+            .FirstOrDefault();
+
+    /// <summary>I caricamenti non finiti del PC <paramref name="fromDevice"/>.</summary>
+    public List<TransferInfo> ListUploads(long accountId, long fromDevice) =>
+        QueryTransfers("account_id = $a AND from_device = $d AND state = 'uploading'", ("$a", accountId), ("$d", fromDevice));
+
+    /// <summary>I numeri dei pezzi arrivati, in ordine.</summary>
+    public List<long> ReceivedParts(string id)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT idx FROM transfer_parts WHERE transfer_id = $i ORDER BY idx";
+        cmd.Parameters.AddWithValue("$i", id);
+        using var r = cmd.ExecuteReader();
+        var list = new List<long>();
+        while (r.Read())
+            list.Add(r.GetInt64(0));
+        return list;
+    }
+
+    /// <summary>
+    /// Segna il pezzo <paramref name="idx"/> come arrivato e il caricamento come toccato adesso. Falso se il caricamento non
+    /// è più in corso (completato, annullato o scaduto nel frattempo): allora non si segna niente.
+    /// </summary>
+    public bool MarkPart(string id, long idx, DateTimeOffset now)
+    {
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        using var touch = c.CreateCommand();
+        touch.Transaction = tx;
+        touch.CommandText = "UPDATE transfers SET touched_utc = $t WHERE id = $i AND state = 'uploading'";
+        touch.Parameters.AddWithValue("$i", id);
+        touch.Parameters.AddWithValue("$t", now.ToUnixTimeSeconds());
+        if (touch.ExecuteNonQuery() != 1)
+            return false;
+        using var mark = c.CreateCommand();
+        mark.Transaction = tx;
+        mark.CommandText = "INSERT OR IGNORE INTO transfer_parts(transfer_id, idx) VALUES($i, $n)";
+        mark.Parameters.AddWithValue("$i", id);
+        mark.Parameters.AddWithValue("$n", idx);
+        mark.ExecuteNonQuery();
+        tx.Commit();
+        return true;
+    }
+
+    /// <summary>
+    /// Il caricamento diventa un file pronto, con la sua impronta; i giorni di conservazione contano da adesso. Falso se
+    /// non era più in corso.
+    /// </summary>
+    public bool CompleteUpload(string id, string sha256, DateTimeOffset now)
+    {
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        using var done = c.CreateCommand();
+        done.Transaction = tx;
+        done.CommandText = """
+            UPDATE transfers SET state = 'ready', sha256 = $h, created_utc = $t, touched_utc = $t
+            WHERE id = $i AND state = 'uploading'
+            """;
+        done.Parameters.AddWithValue("$i", id);
+        done.Parameters.AddWithValue("$h", sha256);
+        done.Parameters.AddWithValue("$t", now.ToUnixTimeSeconds());
+        if (done.ExecuteNonQuery() != 1)
+            return false;
+        using var parts = c.CreateCommand();
+        parts.Transaction = tx;
+        parts.CommandText = "DELETE FROM transfer_parts WHERE transfer_id = $i";
+        parts.Parameters.AddWithValue("$i", id);
+        parts.ExecuteNonQuery();
+        tx.Commit();
+        return true;
+    }
+
+    /// <summary>
+    /// Byte che i caricamenti non finiti devono ancora scrivere: lo spazio che hanno chiesto all'inizio e che il disco non
+    /// mostra ancora come occupato.
+    /// </summary>
+    public long PendingUploadBytes()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT COALESCE(SUM(MAX(0, t.size - t.part_size * (SELECT COUNT(*) FROM transfer_parts p WHERE p.transfer_id = t.id))), 0)
+            FROM transfers t WHERE t.state = 'uploading'
+            """;
+        return Convert.ToInt64(cmd.ExecuteScalar());
     }
 }
