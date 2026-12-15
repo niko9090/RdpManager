@@ -377,7 +377,8 @@ public static class VpnFileModel
 /// non si riprende più (se la ricezione è fallita, si riprova al prossimo avvio).
 /// Con <paramref name="showText"/> i messaggi di testo (<see cref="VpnTextMessage.IsTextMessage"/>) non diventano file: si
 /// scaricano con <paramref name="accept"/> in una cartella temporanea sotto %TEMP%, si leggono, si cancellano e se ne
-/// mostra il testo, uno alla volta; con <paramref name="textLater"/> vero (programma bloccato col PIN) aspettano.
+/// mostra il testo, uno alla volta; con <paramref name="textLater"/> vero (programma bloccato col PIN) aspettano. Un
+/// testo che con <c>accept</c> dà 404 l'ha già preso l'altra app sullo stesso PC: sparisce senza dire niente.
 /// Senza (Linux) sono file normali.
 /// </summary>
 public sealed class IncomingFilesCoordinator(
@@ -460,6 +461,12 @@ public sealed class IncomingFilesCoordinator(
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             _handled.Remove(file.Id); // chiusura del programma: resta sul server per il prossimo avvio
+            return;
+        }
+        catch (SyncServerException ex) when (ex.Status == HttpStatusCode.NotFound)
+        {
+            // Non c'è più: l'ha già preso l'altra app sullo stesso PC (marshmelloVPN), che l'ha mostrato lei. Niente da dire.
+            AppLog.Default?.Info("Testo da " + file.From + " non più sul server (" + ex.Code + "): già preso dall'altra app.");
             return;
         }
         catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException

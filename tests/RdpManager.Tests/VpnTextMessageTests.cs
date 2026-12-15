@@ -239,10 +239,28 @@ public class VpnTextMessageTests : IDisposable
     }
 
     [Fact]
-    public async Task Testo_sparito_dal_server_si_segnala_una_volta()
+    public async Task Testo_gia_preso_dall_altra_app_404_sparisce_in_silenzio()
     {
+        // marshmelloVPN sullo stesso PC l'ha preso per primo con accept (e l'ha mostrato lei): qui un 404, senza avvisi.
         var rig = new Rig { Server = [Text("t1")] };
         rig.AcceptErrors.Enqueue(new SyncServerException(System.Net.HttpStatusCode.NotFound, "not_found", "Non trovato."));
+        var c = rig.Build();
+
+        await c.CheckAsync();
+        await c.CheckAsync();
+
+        Assert.Empty(rig.Shown);
+        Assert.Empty(rig.Notices);
+        var folder = Assert.Single(rig.Folders);                  // non si riprova
+        Assert.False(Directory.Exists(folder));                   // la cartella temporanea si cancella lo stesso
+        Assert.Empty(rig.Files);                                  // e non diventa un file normale
+    }
+
+    [Fact]
+    public async Task Testo_con_altro_errore_del_server_si_segnala_una_volta()
+    {
+        var rig = new Rig { Server = [Text("t1")] };
+        rig.AcceptErrors.Enqueue(new SyncServerException(System.Net.HttpStatusCode.Forbidden, "forbidden", "Non permesso."));
         var c = rig.Build();
 
         await c.CheckAsync();

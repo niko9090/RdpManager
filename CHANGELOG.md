@@ -12,7 +12,7 @@
 - Un file che non vuoi si può ancora rifiutare dall'elenco «Trasferimenti» della Plancia: per i file in arrivo il pulsante si chiama «Rifiuta», cancella la parte già scaricata e il server non lo propone più.
 - Chi manda il file vede «nome inviato a PC», senza più «Il PC deve accettarlo».
 - Vale con i pezzi (rdpm-sync 1.4.0) e con un server più vecchio.
-- Se sullo stesso PC c'è anche marshmelloVPN, che ora scarica anche lui da solo, un file lo riceve una sola delle due app: quella che comincia per prima. L'altra lo salta senza dire niente, e se il file sparisce dal server perché l'ha già ricevuto l'altra app, la riga sparisce senza avvisi.
+- Se sullo stesso PC c'è anche marshmelloVPN, che ora scarica anche lui da solo, un file lo riceve una sola delle due app: quella che comincia per prima. L'altra lo salta senza dire niente, e se il file sparisce dal server perché l'ha già ricevuto l'altra app, la riga sparisce senza avvisi. Lo stesso per i messaggi di testo: li mostra solo l'app che li prende per prima.
 - Se metti in pausa un file e intanto lo prende marshmelloVPN, alla ripresa in «Trasferimenti» compare «lo sta ricevendo l'altra app (marshmelloVPN): aspetto che finisca…». Se marshmelloVPN lo lascia a metà, RdpManager riparte dai pezzi che aveva.
 
 ## 1.25.0 (15/12/2026)
