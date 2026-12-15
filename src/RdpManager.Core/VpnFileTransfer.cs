@@ -371,8 +371,10 @@ public static class VpnFileModel
 /// (<paramref name="receive"/>, di solito <see cref="VpnTransferManager.Receive"/>: a pezzi, o con la rotta vecchia se il
 /// server non ha quelle a pezzi) nella cartella data da <paramref name="folder"/>. L'avviso a file arrivato lo dà chi
 /// riceve (<see cref="VpnTransferManager.Received"/>); chi non lo vuole lo rifiuta dall'elenco «Trasferimenti».
-/// <paramref name="known"/> salta i file già nell'elenco dei trasferimenti (per esempio ripresi dopo un riavvio). Un file
-/// visto in questa sessione non si riprende più (se la ricezione è fallita, si riprova al prossimo avvio).
+/// <paramref name="known"/> salta i file già nell'elenco dei trasferimenti (per esempio ripresi dopo un riavvio).
+/// <paramref name="receive"/> restituisce falso se il file lo sta già ricevendo l'altra app sullo stesso PC
+/// (<see cref="VpnReceiveLock"/>): si salta senza dire niente e si riprova al giro dopo. Un file partito in questa sessione
+/// non si riprende più (se la ricezione è fallita, si riprova al prossimo avvio).
 /// Con <paramref name="showText"/> i messaggi di testo (<see cref="VpnTextMessage.IsTextMessage"/>) non diventano file: si
 /// scaricano con <paramref name="accept"/> in una cartella temporanea sotto %TEMP%, si leggono, si cancellano e se ne
 /// mostra il testo, uno alla volta; con <paramref name="textLater"/> vero (programma bloccato col PIN) aspettano.
@@ -382,7 +384,7 @@ public sealed class IncomingFilesCoordinator(
     Func<bool> signedIn,
     Func<CancellationToken, Task<IReadOnlyList<IncomingFile>>> load,
     Func<string> folder,
-    Func<IncomingFile, string, Task> receive,
+    Func<IncomingFile, string, bool> receive,
     Action<string> notify,
     Func<IncomingFile, string, CancellationToken, Task<string>>? accept = null,
     Func<IncomingFile, string, CancellationToken, Task>? showText = null,
@@ -425,7 +427,8 @@ public sealed class IncomingFilesCoordinator(
                 }
                 try
                 {
-                    await receive(file, folder());
+                    if (!receive(file, folder()))
+                        _handled.Remove(file.Id); // lo sta ricevendo l'altra app: al giro dopo, finito, non è più nell'elenco
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {

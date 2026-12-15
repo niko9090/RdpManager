@@ -50,11 +50,7 @@ public sealed partial class MainForm
             () => _sync.SignedIn && !IsDisposed,
             ct => _sync.GetIncomingFilesAsync(ct),
             () => VpnFileModel.ReceiveFolder(_doc.Settings.ReceivedFilesFolder),
-            (file, folder) =>
-            {
-                _transfers.Receive(file, folder);
-                return Task.CompletedTask;
-            },
+            (file, folder) => _transfers.Receive(file, folder) is not null, // null: lo sta ricevendo marshmelloVPN
             text => { if (!IsDisposed) ShowNotice(text); },
             accept: (file, folder, ct) => _sync.AcceptIncomingFileAsync(file, folder, ct),
             showText: (file, text, _) =>

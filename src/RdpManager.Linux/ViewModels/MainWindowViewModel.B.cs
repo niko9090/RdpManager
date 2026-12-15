@@ -175,11 +175,7 @@ public sealed partial class MainWindowViewModel
             () => SyncService.SignedIn,
             ct => SyncService.GetIncomingFilesAsync(ct),
             () => VpnFileModel.ReceiveFolder(Document.Settings.ReceivedFilesFolder),
-            (file, folder) =>
-            {
-                Transfers.Receive(file, folder);
-                return Task.CompletedTask;
-            },
+            (file, folder) => Transfers.Receive(file, folder) is not null, // null: lucchetto preso da un'altra istanza
             Notice,
             known: id => Transfers.Knows(id));
         try

@@ -57,6 +57,66 @@ public sealed class UiRicezioneSenzaDomandeTests : IDisposable
         return true;
     }
 
+    /// <summary>La finestra principale nascosta nell'area di notifica (Plancia chiusa), con l'accesso fatto al server finto.</summary>
+    private MainForm SignedInHiddenForm(FintoServerFileInArrivo server, string arrivals, List<(string Title, string Path)> notices)
+    {
+        var doc = new ConnectionsDocument();
+        doc.Settings.GlobalHotkey = "";
+        doc.Settings.ReceivedFilesFolder = arrivals;
+        var store = new ConnectionStore(Path.Combine(_dir, "connections.json"));
+        store.Save(doc);
+        var form = new MainForm(store, systemIntegration: false);
+        form.FileReceivedForTests = (title, path) => notices.Add((title, path));
+        form.Show();
+        Pump(200);
+        form.Hide();
+        var signIn = Task.Run(() => form.Sync.SignInAsync(server.Url, "Utente", FintoServerFileInArrivo.Password));
+        Assert.True(PumpUntil(() => signIn.IsCompleted, 60_000), "accesso al server finto non finito");
+        signIn.GetAwaiter().GetResult();
+        return form;
+    }
+
+    [Fact]
+    public void FileCheStaRicevendoMarshmelloVpn_SiSalta_SenzaAvvisi_EQuandoLoLasciaArriva()
+    {
+        using var server = new FintoServerFileInArrivo();
+        var data = new byte[50_000];
+        new Random(9).NextBytes(data);
+        var id = server.AddFile("PC-CASA", "foto.jpg", data);
+        var arrivals = Path.Combine(_dir, "Ricevuti");
+        Directory.CreateDirectory(VpnReceiveLock.DefaultFolder); // nelle prove sta sotto la cartella provvisoria, non in %LOCALAPPDATA%
+        var lockPath = Path.Combine(VpnReceiveLock.DefaultFolder, VpnReceiveLock.FileName(id));
+
+        OnSta(() =>
+        {
+            var notices = new List<(string Title, string Path)>();
+            using var form = SignedInHiddenForm(server, arrivals, notices);
+            using var guard = new DialogGuard();
+
+            using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose))
+            {
+                for (var i = 0; i < 2; i++)
+                {
+                    var skipped = form.CheckIncomingFilesForTests();
+                    Assert.True(PumpUntil(() => skipped.IsCompleted, 10_000));
+                }
+                Pump(200);
+                Assert.Empty(notices);                            // niente avvisi: l'avviso lo darà marshmelloVPN
+                Assert.Empty(form.Transfers.Transfers);
+                Assert.DoesNotContain($"GET v1/vpn/files/{id}/content", server.CallsSnapshot());
+                Assert.True(server.Has(id));
+            }
+
+            var check = form.CheckIncomingFilesForTests();        // marshmelloVPN l'ha lasciato senza ritirarlo: lo prende RdpManager
+            Assert.True(PumpUntil(() => notices.Count > 0, 30_000), "il file non è arrivato dopo il lucchetto");
+            Assert.True(PumpUntil(() => check.IsCompleted, 5_000));
+            Assert.Equal([("Ricevuto «foto.jpg» da PC-CASA", Path.Combine(arrivals, "foto.jpg"))], notices);
+            Assert.Equal(data, File.ReadAllBytes(Path.Combine(arrivals, "foto.jpg")));
+            Assert.True(PumpUntil(() => !File.Exists(lockPath), 5_000)); // dopo done il lucchetto è chiuso
+            guard.AssertNone();
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -72,22 +132,9 @@ public sealed class UiRicezioneSenzaDomandeTests : IDisposable
 
         OnSta(() =>
         {
-            var doc = new ConnectionsDocument();
-            doc.Settings.GlobalHotkey = "";
-            doc.Settings.ReceivedFilesFolder = arrivals;
-            var store = new ConnectionStore(Path.Combine(_dir, "connections.json"));
-            store.Save(doc);
-            using var form = new MainForm(store, systemIntegration: false);
             var notices = new List<(string Title, string Path)>();
-            form.FileReceivedForTests = (title, path) => notices.Add((title, path));
-            form.Show();
-            Pump(200);
-            form.Hide(); // nell'area di notifica, Plancia chiusa
-
+            using var form = SignedInHiddenForm(server, arrivals, notices); // nell'area di notifica, Plancia chiusa
             using var guard = new DialogGuard();
-            var signIn = Task.Run(() => form.Sync.SignInAsync(server.Url, "Utente", FintoServerFileInArrivo.Password));
-            Assert.True(PumpUntil(() => signIn.IsCompleted, 60_000), "accesso al server finto non finito");
-            signIn.GetAwaiter().GetResult();
 
             var check = form.CheckIncomingFilesForTests();
             Assert.True(PumpUntil(() => notices.Count > 0, 30_000), "il file non è arrivato da solo");

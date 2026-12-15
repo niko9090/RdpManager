@@ -334,6 +334,8 @@ public class VpnFileTransferTests : IDisposable
         public List<string> Received = [], Notices = [];
         public Exception? ReceiveError;
         public HashSet<string> Known = [];
+        /// <summary>File che sta ricevendo l'altra app (il lucchetto è suo): receive dice falso.</summary>
+        public HashSet<string> OtherApp = [];
 
         public IncomingFilesCoordinator Build() => new(
             () => SignedIn,
@@ -342,9 +344,11 @@ public class VpnFileTransferTests : IDisposable
             (f, folder) =>
             {
                 if (ReceiveError is not null)
-                    return Task.FromException(ReceiveError);
+                    throw ReceiveError;
+                if (OtherApp.Contains(f.Id))
+                    return false;
                 Received.Add(f.Id + "@" + folder);
-                return Task.CompletedTask;
+                return true;
             },
             Notices.Add,
             known: Known.Contains);
@@ -396,6 +400,22 @@ public class VpnFileTransferTests : IDisposable
     }
 
     [Fact]
+    public async Task Coordinatore_file_dell_altra_app_si_salta_in_silenzio_e_si_riprova_al_giro_dopo()
+    {
+        var rig = new Rig { Server = [File1], OtherApp = ["a1b2"] };
+        var c = rig.Build();
+
+        await c.CheckAsync();
+        await c.CheckAsync();
+        Assert.Empty(rig.Received);
+        Assert.Empty(rig.Notices);
+
+        rig.OtherApp.Clear(); // l'altra app l'ha lasciato senza ritirarlo (chiusa o bloccata): lo prende questa
+        await c.CheckAsync();
+        Assert.Equal(["a1b2@/arrivi"], rig.Received);
+    }
+
+    [Fact]
     public async Task Coordinatore_senza_accesso_o_con_server_giu_non_fa_niente()
     {
         var rig = new Rig { Server = [File1], SignedIn = false };
@@ -425,7 +445,7 @@ public class VpnFileTransferTests : IDisposable
         var gate = new TaskCompletionSource<IReadOnlyList<IncomingFile>>();
         int loads = 0;
         var c = new IncomingFilesCoordinator(() => true, _ => { loads++; return gate.Task; }, () => "/arrivi",
-            (_, _) => Task.CompletedTask, _ => { });
+            (_, _) => true, _ => { });
 
         var first = c.CheckAsync();
         await c.CheckAsync(); // secondo giro mentre il primo aspetta il server: esce subito

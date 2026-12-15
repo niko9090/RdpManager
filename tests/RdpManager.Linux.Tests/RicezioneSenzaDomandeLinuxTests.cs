@@ -121,6 +121,41 @@ public sealed class RicezioneSenzaDomandeLinuxTests : IDisposable
     }
 
     [Fact]
+    public async Task File_col_lucchetto_preso_da_un_altra_app_si_salta_senza_avvisi_e_poi_arriva()
+    {
+        using var server = new FintoServerFileInArrivo();
+        var id = server.AddFile("PC-CASA", "foto.jpg", [1, 2, 3, 4]);
+        using var data = new TempData();
+        var ui = new NoDialogsUi();
+        var vm = new MainWindowViewModel(data.Store, new PlaceholderSessionHost(), new NoDialogs(), new FakeShell())
+        {
+            Ui = ui,
+            VpnFactory = () => new LinuxWireGuard(new RecordingRunner(), Path.Combine(_dir, "RdpManager.conf"), LinuxVpnBackend.NetworkManager),
+            UpdateCheck = _ => Task.FromResult(UpdateCheckResult.Unavailable),
+        };
+        vm.Document.Settings.ReceivedFilesFolder = _dir;
+        await vm.SyncService.SignInAsync(server.Url, "Utente", FintoServerFileInArrivo.Password);
+        Directory.CreateDirectory(VpnReceiveLock.DefaultFolder);
+        var lockPath = Path.Combine(VpnReceiveLock.DefaultFolder, VpnReceiveLock.FileName(id));
+
+        using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose))
+        {
+            await vm.CheckIncomingFilesAsync();
+            await vm.CheckIncomingFilesAsync();
+            Assert.Empty(vm.Transfers.Transfers);
+            Assert.Empty(ui.FileReceivedNotices);
+            Assert.DoesNotContain($"GET v1/vpn/files/{id}/content", server.CallsSnapshot());
+        }
+
+        await vm.CheckIncomingFilesAsync();
+        await Until(() => ui.FileReceivedNotices.Count > 0, "il file non è arrivato dopo il lucchetto");
+        Assert.Equal([1, 2, 3, 4], await File.ReadAllBytesAsync(Path.Combine(_dir, "foto.jpg")));
+        await Until(() => !File.Exists(lockPath), "il lucchetto non si è chiuso dopo done");
+        vm.Transfers.Dispose();
+        vm.SyncService.Dispose();
+    }
+
+    [Fact]
     public async Task Senza_notifiche_del_desktop_lo_dice_la_barra_di_stato()
     {
         using var server = new FintoServerFileInArrivo();

@@ -141,7 +141,7 @@ public class VpnTextMessageTests : IDisposable
             () => true,
             _ => Task.FromResult<IReadOnlyList<IncomingFile>>(Server.ToList()),
             () => "/arrivi",
-            (f, _) => { Files.Add(f.Id); return Task.CompletedTask; },
+            (f, _) => { Files.Add(f.Id); return true; },
             Notices.Add,
             accept: async (f, folder, ct) =>
             {
