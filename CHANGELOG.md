@@ -1,5 +1,10 @@
 # Novità di RdpManager
 
+## Non pubblicata
+
+**Un solo nuovo accesso quando l'accesso scade durante un file**
+- Se l'accesso all'account scade mentre i pezzi di un file vanno o vengono, RdpManager rifà l'accesso una volta sola: i pezzi lo aspettano tutti e riprovano col nuovo. Prima ogni pezzo rifaceva il suo, fino a 8 accessi insieme.
+
 ## 1.25.0 (15/12/2026)
 
 **La riconferma della VPN arriva anche quando il tunnel non porta niente**

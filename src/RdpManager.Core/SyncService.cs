@@ -457,41 +457,27 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
     /// <paramref name="holdGate"/> falso il blocco della sincronizzazione si tiene solo per leggere o rinnovare il token:
     /// un file grande non ferma la sincronizzazione del documento. Se la password salvata non vale più (<c>password_changed</c>
     /// o <c>invalid_credentials</c> a un accesso automatico) lancia subito <see cref="SyncServerException"/> con quel codice
-    /// senza chiamare il server.
+    /// senza chiamare il server. Senza il blocco, le chiamate in parallelo che ricevono 401 con lo stesso token (i pezzi di un
+    /// file) aspettano un solo nuovo accesso (<see cref="RenewedAsync"/>) e poi riprovano tutte col token nuovo.
     /// </summary>
     private async Task<T> WithTokenAsync<T>(Func<string, string, Task<T>> call, CancellationToken ct, bool holdGate = true)
     {
         if (!SignedIn)
             throw new InvalidOperationException("Serve prima l'accesso all'account.");
 
-        // Da chiamare solo dentro il blocco: la password si rilegge ogni volta, perché un cambio password finito mentre si
-        // aspettava l'ha già sostituita (con quella vecchia il server direbbe «cambiata» e il PC resterebbe bloccato).
-        async Task<(string Url, string Token)> Credentials(bool renew)
-        {
-            if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
-                throw new InvalidOperationException("Serve prima l'accesso all'account.");
-            if (SavedPasswordRefused() is { } refused)
-                throw refused;
-            var url = State.ServerUrl;
-            var token = !renew && PasswordProtector.TryUnprotect(State.ProtectedToken, out var saved) && saved is not null
-                ? saved
-                : await LoginAsync(url, State.Username, password, ct);
-            return (url, token);
-        }
-
         if (holdGate)
         {
             await EnterAsync(ct);
             try
             {
-                var (url, token) = await Credentials(false);
+                var (url, token) = await CredentialsAsync(false, ct);
                 try
                 {
                     return await call(url, token);
                 }
                 catch (SyncServerException ex) when (ex.Code == "unauthorized")
                 {
-                    (url, token) = await Credentials(true);
+                    (url, token) = await CredentialsAsync(true, ct);
                     return await call(url, token);
                 }
             }
@@ -503,7 +489,7 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
 
         await EnterAsync(ct);
         string u, t;
-        try { (u, t) = await Credentials(false); }
+        try { (u, t) = await CredentialsAsync(false, ct); }
         finally { _gate.Release(); }
         try
         {
@@ -511,10 +497,61 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
         }
         catch (SyncServerException ex) when (ex.Code == "unauthorized")
         {
-            await EnterAsync(ct);
-            try { (u, t) = await Credentials(true); }
-            finally { _gate.Release(); }
+            (u, t) = await RenewedAsync(t).WaitAsync(ct);
             return await call(u, t);
+        }
+    }
+
+    /// <summary>
+    /// Indirizzo e token dell'account; con <paramref name="renew"/> rifà l'accesso. Da chiamare solo dentro il blocco: la
+    /// password si rilegge ogni volta, perché un cambio password finito mentre si aspettava l'ha già sostituita (con quella
+    /// vecchia il server direbbe «cambiata» e il PC resterebbe bloccato).
+    /// </summary>
+    private async Task<(string Url, string Token)> CredentialsAsync(bool renew, CancellationToken ct)
+    {
+        if (!SignedIn || !PasswordProtector.TryUnprotect(State.ProtectedPassword, out var password) || password is null)
+            throw new InvalidOperationException("Serve prima l'accesso all'account.");
+        if (SavedPasswordRefused() is { } refused)
+            throw refused;
+        var url = State.ServerUrl;
+        var token = !renew && PasswordProtector.TryUnprotect(State.ProtectedToken, out var saved) && saved is not null
+            ? saved
+            : await LoginAsync(url, State.Username, password, ct);
+        return (url, token);
+    }
+
+    private readonly object _renewalLock = new();
+    private Task<(string Url, string Token)>? _renewal;
+    private string? _renewalFor;
+
+    /// <summary>
+    /// Il nuovo accesso dopo un 401 col token <paramref name="refused"/>, uno solo per tutte le chiamate che l'hanno
+    /// ricevuto: chi arriva mentre è in corso, o dopo che è riuscito, aspetta quello invece di farne un altro. Un accesso
+    /// fallito non si riusa: la chiamata dopo ne prova uno nuovo. Chi smette di aspettare non lo ferma (lo aspettano anche
+    /// gli altri): si ferma solo con la chiusura del servizio.
+    /// </summary>
+    private Task<(string Url, string Token)> RenewedAsync(string refused)
+    {
+        lock (_renewalLock)
+        {
+            if (_renewal is { } shared && _renewalFor == refused && (!shared.IsCompleted || shared.IsCompletedSuccessfully))
+                return shared;
+            _renewalFor = refused;
+            return _renewal = Task.Run(async () =>
+            {
+                await EnterAsync(CancellationToken.None);
+                try
+                {
+                    // Se il token salvato è già un altro, l'ha rinnovato intanto la sincronizzazione: basta quello.
+                    if (PasswordProtector.TryUnprotect(State.ProtectedToken, out var saved) && saved is not null && saved != refused)
+                        return (State.ServerUrl, saved);
+                    return await CredentialsAsync(true, _lifetime.Token);
+                }
+                finally
+                {
+                    _gate.Release();
+                }
+            });
         }
     }
 
