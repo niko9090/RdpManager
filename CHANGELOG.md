@@ -1,6 +1,6 @@
 # Novità di RdpManager
 
-## Non pubblicata
+## 1.26.0 (15/12/2026)
 
 **«Amministrazione» nella Plancia: la plancia web del server con l'accesso già fatto**
 - Nella Plancia, accanto ad «Aggiorna», c'è il pulsante «Amministrazione». Apre nel browser la plancia web del server con lo stesso account del programma, senza scrivere utente e password: lì si modificano ed eliminano i PC e si imposta l'IP fisso; gli amministratori cambiano anche l'account di un PC e i giorni della scadenza, e reimpostano le password.
