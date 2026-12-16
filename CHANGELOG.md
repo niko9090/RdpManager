@@ -1,6 +1,6 @@
 # Novità di RdpManager
 
-## Non pubblicata
+## 1.26.1 (16/12/2026)
 
 **Linux: un DNS che non risponde non tiene giù la VPN**
 - Il nome del server della VPN lo cerca RdpManager, sulla rete del PC, e a WireGuard passa l'indirizzo IP: NetworkManager e wg-quick non lo cercano più da soli, magari col DNS di un tunnel che non porta niente.
