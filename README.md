@@ -579,9 +579,12 @@ ritorno all'UDP. Nella finestra marshmelloVPN c'è «Collegamento: Automatico / 
 sezione «Linux» di `docs/superpowers/specs/2026-12-09-vpn-via-https-design.md`.
 
 **Il nome del server su Linux (dopo la 1.26.0).** RdpManager cerca da sé l'indirizzo del nome dell'endpoint e a WireGuard
-passa `IP:porta`, prima di toccare il tunnel: prima il DNS del sistema (al massimo 5 s), poi DNS-over-HTTPS
-(`https://1.1.1.1/dns-query` e `https://8.8.8.8/resolve`, insieme, al massimo 3 s, solo record A), poi l'ultimo indirizzo
-con cui il tunnel ha risposto, salvato in `vpn/indirizzi-server.txt` nella cartella dei dati. Se non trova niente il tunnel
+passa `IP:porta`, prima di toccare il tunnel: prima il DNS del sistema (al massimo 3 s; un indirizzo privato vale per
+quella volta, 0.0.0.0 e 127.x come «non trovato»), poi DNS-over-HTTPS (`https://1.1.1.1/dns-query` e
+`https://8.8.8.8/resolve`, insieme, al massimo 3 s, solo record A pubblici, risposta fino a 64 KB, nessun reindirizzamento),
+poi l'ultimo indirizzo pubblico con cui il tunnel ha risposto, salvato in `vpn/indirizzi-server.txt` nella cartella dei dati
+(scritto in un colpo solo, permessi 0600). I nomi per l'UDP e per il collegamento via HTTPS si cercano insieme, al massimo
+7 s in tutto. Se non trova niente il tunnel
 resta com'è e si riprova ogni 30 s e a ogni cambio di rete; senza indirizzo per l'UDP si prova il collegamento via HTTPS
 (con un proxy il nome lo cerca il proxy). Nel registro: «VPN: indirizzo del server … (fonte: rete)», «DNS-over-HTTPS» o
 «IP salvato».

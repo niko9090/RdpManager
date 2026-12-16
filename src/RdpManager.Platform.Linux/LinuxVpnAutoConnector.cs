@@ -72,6 +72,7 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
     private bool _udpAnswered;                        // il tunnel in UDP di adesso ha risposto (ha avuto un handshake)
     private bool _nameUnresolved;                     // l'ultimo cambio di modo non ha trovato l'indirizzo del server
     private bool _unresolvedTold;                     // l'avviso «non trovo l'indirizzo» c'è già (fino a un tunnel nuovo)
+    private LinuxServerLookups? _lookups;             // le ricerche degli indirizzi di questo controllo: insieme, una volta sola
     private LinuxLocalNetwork _startNetwork = LinuxLocalNetwork.None;
     private DateTime? _networkChangedSince;
     private DateTime? _lastNetworkRestart;
@@ -107,11 +108,14 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
 
         var config = profile.ToConfig();
         var now = _now();
+        // Un solo giro di ricerche per controllo: se si provano più modi, l'UDP e il relay cercano i loro indirizzi insieme e
+        // tutto il controllo non aspetta il DNS più di LinuxWireGuard.LookupBudget.
+        _lookups = vpn.NewLookups(ct);
         if (!await vpn.IsConnectedAsync(ct).ConfigureAwait(false))
         {
             var dropped = _wasConnected;
             _wasConnected = false;
-            var result = await vpn.EnsureConnectedAsync(config, ct).ConfigureAwait(false);
+            var result = await vpn.EnsureConnectedAsync(config, ct, _lookups).ConfigureAwait(false);
             if (result.NameUnresolved)
             {
                 // Il DNS non risponde: non è un tentativo fallito (non si smette dopo tre), si riprova fra 30 s e quando la
@@ -352,7 +356,7 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
     private async Task<string> SwitchAsync(WireGuardConfig config, LinuxVpnPath mode, bool nm, DateTime now, CancellationToken ct)
     {
         NextCheck = FastCheck;
-        var r = await vpn.SwitchAsync(config, mode, ct).ConfigureAwait(false);
+        var r = await vpn.SwitchAsync(config, mode, ct, _lookups).ConfigureAwait(false);
         if (r.RelayUnusable)
         {
             // Il profilo non permette il relay. Il tunnel non è stato toccato: al prossimo giro si va avanti senza.

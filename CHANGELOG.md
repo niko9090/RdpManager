@@ -7,6 +7,7 @@
 - Se il DNS non risponde, per esempio al lavoro con un DNS che filtra il nome, RdpManager chiede l'indirizzo con DNS-over-HTTPS a 1.1.1.1 e a 8.8.8.8, tutti e due insieme, per 3 secondi al massimo. Se non risponde neanche quello usa l'ultimo indirizzo con cui la VPN ha funzionato, salvato per quel nome.
 - Se non trova niente la VPN resta com'è: un tunnel acceso non si tocca, e RdpManager riprova ogni 30 secondi e a ogni cambio di rete, anche col collegamento via HTTPS. Prima, con wg-quick, dopo tre accensioni non riuscite smetteva di provare.
 - Nel registro c'è una riga con la fonte dell'indirizzo: «rete», «DNS-over-HTTPS» o «IP salvato». Come marshmelloVPN per Windows e Android.
+- Come nella revisione di Windows e Android: da DNS-over-HTTPS e nel file salvato valgono solo indirizzi pubblici (un indirizzo privato del DNS di casa o del portale di un albergo si usa una volta e non si salva), 0.0.0.0 e 127.x valgono come «non trovato» anche per il collegamento via HTTPS, nessun errore fa saltare l'IP salvato, il file si scrive in un colpo solo e lo legge solo l'utente, e tutta la ricerca, nomi insieme e collegamento via HTTPS compreso, dura al massimo 7 secondi.
 
 ## 1.26.0 (15/12/2026)
 

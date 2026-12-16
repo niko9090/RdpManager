@@ -13,18 +13,25 @@ internal sealed class FakeEndpointResolver : IVpnEndpointResolver
 
     public Func<string, bool, VpnResolvedAddress?> Answer { get; set; } =
         (host, _) => new VpnResolvedAddress(host, Home, VpnAddressSource.Network);
+    /// <summary>Se c'è vale questa (risposte che arrivano dopo, o mai).</summary>
+    public Func<string, bool, CancellationToken, Task<VpnResolvedAddress?>>? AnswerAsync { get; set; }
     public List<(string Host, bool Network)> Asked { get; } = [];
     public List<(string Host, IPAddress Address)> Confirmed { get; } = [];
     public Action? OnAsk { get; set; }
 
     public Task<VpnResolvedAddress?> ResolveAsync(string host, bool tryNetwork, CancellationToken ct = default)
     {
-        Asked.Add((host, tryNetwork));
+        lock (Asked)
+            Asked.Add((host, tryNetwork));
         OnAsk?.Invoke();
-        return Task.FromResult(Answer(host, tryNetwork));
+        return AnswerAsync is { } later ? later(host, tryNetwork, ct) : Task.FromResult(Answer(host, tryNetwork));
     }
 
-    public void Confirm(string host, IPAddress address) => Confirmed.Add((host, address));
+    public void Confirm(string host, IPAddress address)
+    {
+        lock (Confirmed)
+            Confirmed.Add((host, address));
+    }
 
     public static VpnResolvedAddress From(string host, string ip, VpnAddressSource source) => new(host, IPAddress.Parse(ip), source);
 }
@@ -273,9 +280,11 @@ public class IndirizzoServerLinuxTests
         Assert.Contains("Non trovo l'indirizzo del server vpn.example.org", r.Message);
 
         // Anche dal pannello: l'UDP senza indirizzo, il relay senza indirizzo (e senza proxy): niente ponte, tunnel com'è.
+        // Lo stesso nome per l'UDP e per il relay si cerca una volta sola per giro.
+        var asked = resolver.Asked.Count;
         var restart = await w.Vpn.RestartAsync(cfg);
         Assert.True(restart.NameUnresolved);
-        Assert.Contains((Name, false), resolver.Asked);
+        Assert.Equal([(Name, true)], resolver.Asked.Skip(asked));
         Assert.Empty(w.Bridges);
         Assert.DoesNotContain(w.Runner.Calls.Skip(calls), TouchesTunnel);
         Assert.True(w.Active);
@@ -288,13 +297,27 @@ public class IndirizzoServerLinuxTests
     {
         var (w, resolver) = World();
         w.Route = NoDns;
-        resolver.Answer = (h, network) => network ? null : FakeEndpointResolver.From(h, "203.0.113.8", VpnAddressSource.DnsOverHttps);
+        resolver.Answer = (h, _) => FakeEndpointResolver.From(h, "203.0.113.8", VpnAddressSource.DnsOverHttps);
 
         var r = await w.Vpn.ConnectAsync(FakeLinuxVpnWorld.Profile(alwaysHttps: true).ToConfig());
         Assert.True(r.Success);
-        Assert.Equal([(Name, false)], resolver.Asked);   // il DNS del sistema l'ha già provato la ricerca del percorso
+        Assert.Equal([(Name, true)], resolver.Asked);    // lo stesso nome dell'UDP: una ricerca sola per tutti e due
         Assert.Equal(IPAddress.Parse("203.0.113.8"), Assert.Single(w.Bridges).ServerIp);
         Assert.Contains("VPN: indirizzo del server vpn.example.org: 203.0.113.8 (fonte: DNS-over-HTTPS).", w.Log);
+    }
+
+    [Fact]
+    public async Task RelayConUnAltroNome_LoCercaSenzaRifareIlDnsDelSistema()
+    {
+        var (w, resolver) = World();
+        w.Route = NoDns;                                   // la ricerca del percorso ha già provato il DNS del sistema
+        resolver.Answer = (h, network) => h == "sync.example.com" && !network
+            ? FakeEndpointResolver.From(h, "203.0.113.30", VpnAddressSource.DnsOverHttps) : null;
+        var cfg = FakeLinuxVpnWorld.Profile(alwaysHttps: true).ToConfig() with { Relay = "wss://sync.example.com:8443/v1/vpn/relay" };
+
+        Assert.True((await w.Vpn.ConnectAsync(cfg)).Success);
+        Assert.Contains(("sync.example.com", false), resolver.Asked);
+        Assert.Equal(IPAddress.Parse("203.0.113.30"), Assert.Single(w.Bridges).ServerIp);
     }
 
     [Fact]
@@ -302,7 +325,7 @@ public class IndirizzoServerLinuxTests
     {
         var (w, resolver) = World();
         w.Route = new VpnRelayRoute(IPAddress.Any);       // il DNS aziendale risponde 0.0.0.0
-        resolver.Answer = (h, network) => network ? null : FakeEndpointResolver.From(h, "203.0.113.8", VpnAddressSource.DnsOverHttps);
+        resolver.Answer = (h, _) => FakeEndpointResolver.From(h, "203.0.113.8", VpnAddressSource.DnsOverHttps);
 
         Assert.True((await w.Vpn.ConnectAsync(FakeLinuxVpnWorld.Profile(alwaysHttps: true).ToConfig())).Success);
         Assert.Equal(IPAddress.Parse("203.0.113.8"), Assert.Single(w.Bridges).ServerIp);

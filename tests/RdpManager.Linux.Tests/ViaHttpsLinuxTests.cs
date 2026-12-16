@@ -61,8 +61,9 @@ internal sealed class FakeLinuxVpnWorld
 
     /// <param name="bridgeWait">Quanto aspettare che il ponte si apra (di solito niente: il finto risponde subito).</param>
     /// <param name="resolver">Chi trova l'indirizzo del server; null = il nome va a WireGuard così com'è.</param>
+    /// <param name="lookupBudget">Il tempo massimo delle ricerche di un giro (predefinito quello vero, 7 s).</param>
     public FakeLinuxVpnWorld(LinuxVpnBackend backend = LinuxVpnBackend.NetworkManager, TimeSpan? bridgeWait = null,
-        IVpnEndpointResolver? resolver = null)
+        IVpnEndpointResolver? resolver = null, TimeSpan? lookupBudget = null)
     {
         // Nella cartella delle prove, tolta a fine esecuzione: con wg-quick il .conf resta finché il tunnel è acceso.
         var conf = Path.Combine(AppPaths.TestRoot!, "via-https", Guid.NewGuid().ToString("N") + ".conf");
@@ -123,7 +124,7 @@ internal sealed class FakeLinuxVpnWorld
                 Pings++;
                 return Task.FromResult<bool?>(Active && Works(Endpoint));
             },
-            log: Log.Add, bridgeWait: bridgeWait ?? TimeSpan.Zero, resolver: resolver);
+            log: Log.Add, bridgeWait: bridgeWait ?? TimeSpan.Zero, resolver: resolver, lookupBudget: lookupBudget);
     }
 
     private static string EndpointIn(string conf) =>

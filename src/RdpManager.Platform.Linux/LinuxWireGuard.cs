@@ -142,6 +142,12 @@ public sealed class LinuxWireGuard
     /// <summary>Prima di toccare il tunnel il ponte deve aprire il WebSocket entro questo tempo.</summary>
     public static readonly TimeSpan BridgeOpenTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// Tutta la ricerca degli indirizzi di un giro (UDP e relay insieme) al massimo così: anche un'accensione o un controllo
+    /// del supervisore che prova più modi non tiene occupato il tunnel, né l'arresto del programma, più di tanto.
+    /// </summary>
+    public static readonly TimeSpan LookupBudget = VpnEndpointResolver.LookupBudget;
+
     private static readonly TimeSpan BridgePoll = TimeSpan.FromMilliseconds(100);
 
     private readonly IProcessRunner _runner;
@@ -155,6 +161,7 @@ public sealed class LinuxWireGuard
     private readonly TimeSpan _bridgeWait;
     private readonly Action<string> _log;
     private readonly IVpnEndpointResolver? _resolver;
+    private readonly TimeSpan _lookupBudget;
     private IVpnRelayBridge? _bridge;
     private volatile VpnResolvedAddress? _inUse;   // nome e indirizzo del server che usa il tunnel acceso da qui
     private readonly Dictionary<string, string> _lastAddressLog = new(StringComparer.OrdinalIgnoreCase); // per nome
@@ -169,13 +176,15 @@ public sealed class LinuxWireGuard
     /// Chi trova l'indirizzo del server (<see cref="LinuxPlatformInit.CreateResolver"/>). Null: il nome va a WireGuard così
     /// com'è e lo risolve lui (solo nelle prove che non riguardano il nome).
     /// </param>
+    /// <param name="lookupBudget">Il tempo massimo di tutta la ricerca di un giro (predefinito <see cref="LookupBudget"/>; prove: meno).</param>
     public LinuxWireGuard(IProcessRunner? runner = null, string? confPath = null, LinuxVpnBackend? backend = null,
         Func<IReadOnlyList<IPAddress>>? localAddresses = null, Func<IVpnRelayBridge>? newBridge = null,
         Func<Uri, CancellationToken, Task<VpnRelayRoute>>? findRoute = null,
         Func<IPAddress, TimeSpan, CancellationToken, Task<bool?>>? ping = null, Action<string>? log = null, TimeSpan? bridgeWait = null,
-        IVpnEndpointResolver? resolver = null)
+        IVpnEndpointResolver? resolver = null, TimeSpan? lookupBudget = null)
     {
         _resolver = resolver;
+        _lookupBudget = lookupBudget ?? LookupBudget;
         _runner = runner ?? new SystemProcessRunner();
         _confPath = confPath ?? LinuxWireGuardCommands.DefaultConfPath();
         _backend = backend;
@@ -229,6 +238,15 @@ public sealed class LinuxWireGuard
 
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    /// <summary>
+    /// Un giro di ricerche degli indirizzi: le operazioni che lo ricevono (il supervisore in un controllo) cercano ogni nome una
+    /// volta sola, tutti insieme, e in tutto al massimo <see cref="LookupBudget"/>. Le ricerche si fermano con <paramref name="ct"/>.
+    /// </summary>
+    public LinuxServerLookups NewLookups(CancellationToken ct = default) => new(this, _lookupBudget, ct);
+
+    private LinuxServerLookups Lookups(LinuxServerLookups? given, CancellationToken ct)
+        => given is not null && ReferenceEquals(given.Owner, this) ? given : NewLookups(ct);
+
     /// <summary>Accende la VPN (un solo comando alla volta su questa istanza).</summary>
     public async Task<LinuxVpnResult> ConnectAsync(WireGuardConfig config, CancellationToken ct = default)
     {
@@ -236,7 +254,7 @@ public sealed class LinuxWireGuard
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await ConnectCoreAsync(config, false, ct).ConfigureAwait(false);
+            return await ConnectCoreAsync(config, false, NewLookups(ct), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -248,7 +266,8 @@ public sealed class LinuxWireGuard
     /// Accende la VPN solo se è spenta: il controllo è dentro il semaforo, così più richieste insieme
     /// (sessioni, VPN automatica, pannello) non la accendono due volte.
     /// </summary>
-    public async Task<LinuxVpnResult> EnsureConnectedAsync(WireGuardConfig config, CancellationToken ct = default)
+    public async Task<LinuxVpnResult> EnsureConnectedAsync(WireGuardConfig config, CancellationToken ct = default,
+        LinuxServerLookups? lookups = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
@@ -256,7 +275,7 @@ public sealed class LinuxWireGuard
         {
             if (await IsConnectedAsync(ct).ConfigureAwait(false))
                 return new LinuxVpnResult(true, "VPN già connessa.");
-            return await ConnectCoreAsync(config, false, ct).ConfigureAwait(false);
+            return await ConnectCoreAsync(config, false, Lookups(lookups, ct), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -277,7 +296,7 @@ public sealed class LinuxWireGuard
         {
             if (!await IsConnectedAsync(ct).ConfigureAwait(false))
                 return new LinuxVpnResult(true, "VPN spenta: il collegamento scelto vale dalla prossima accensione.");
-            return await ConnectCoreAsync(config, true, ct).ConfigureAwait(false);
+            return await ConnectCoreAsync(config, true, NewLookups(ct), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -289,7 +308,8 @@ public sealed class LinuxWireGuard
     /// Il supervisore cambia il modo del tunnel acceso: NetworkManager lo reimporta (niente password), wg-quick cambia solo
     /// l'endpoint del peer (pkexec: una richiesta della password). Non conta come accensione chiesta.
     /// </summary>
-    public async Task<LinuxVpnResult> SwitchAsync(WireGuardConfig config, LinuxVpnPath path, CancellationToken ct = default)
+    public async Task<LinuxVpnResult> SwitchAsync(WireGuardConfig config, LinuxVpnPath path, CancellationToken ct = default,
+        LinuxServerLookups? lookups = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
@@ -298,7 +318,7 @@ public sealed class LinuxWireGuard
             if (StoppedByUser)
                 return new LinuxVpnResult(false, "VPN spenta dall'utente.");
             var up = await IsConnectedAsync(ct).ConfigureAwait(false);
-            return await UpAsync(config, path, up, ct).ConfigureAwait(false);
+            return await UpAsync(config, path, up, Lookups(lookups, ct), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -325,12 +345,13 @@ public sealed class LinuxWireGuard
             if (await GetBackendAsync(ct).ConfigureAwait(false) != LinuxVpnBackend.NetworkManager)
                 return new LinuxVpnResult(false, "Con wg-quick il profilo nuovo vale dalla prossima accensione.");
             var path = PathKnown ? CurrentPath : config.AlwaysRelay ? LinuxVpnPath.Relay : LinuxVpnPath.Udp;
-            var r = await UpAsync(config, path, true, ct).ConfigureAwait(false);
+            var lookups = NewLookups(ct);
+            var r = await UpAsync(config, path, true, lookups, ct).ConfigureAwait(false);
             if (r.TunnelUntouched && path == LinuxVpnPath.Relay)
             {
                 // Il tunnel di prima ha l'indirizzo vecchio, che il server non accetta più: meglio l'UDP col profilo nuovo.
                 _log(r.Message + " Uso WireGuard in UDP.");
-                r = await UpAsync(config, LinuxVpnPath.Udp, true, ct).ConfigureAwait(false);
+                r = await UpAsync(config, LinuxVpnPath.Udp, true, lookups, ct).ConfigureAwait(false);
             }
             if (r.Success)
             {
@@ -352,11 +373,12 @@ public sealed class LinuxWireGuard
     /// Accensione chiesta: nel primo modo del profilo (via HTTPS con «sempre via HTTPS», se no UDP). Se per l'UDP non si
     /// trova l'indirizzo del server si prova il collegamento via HTTPS: con un proxy il nome lo risolve il proxy.
     /// </summary>
-    private async Task<LinuxVpnResult> ConnectCoreAsync(WireGuardConfig config, bool tunnelUp, CancellationToken ct)
+    private async Task<LinuxVpnResult> ConnectCoreAsync(WireGuardConfig config, bool tunnelUp, LinuxServerLookups lookups,
+        CancellationToken ct)
     {
         StoppedByUser = false;
         var first = config.AlwaysRelay ? LinuxVpnPath.Relay : LinuxVpnPath.Udp;
-        var r = await UpAsync(config, first, tunnelUp, ct).ConfigureAwait(false);
+        var r = await UpAsync(config, first, tunnelUp, lookups, ct).ConfigureAwait(false);
         if (r.TunnelUntouched && first == LinuxVpnPath.Relay)
         {
             // «Sempre via HTTPS» ma adesso non si può (profilo, ponte che non si apre, server senza relay): meglio l'UDP che
@@ -364,12 +386,12 @@ public sealed class LinuxWireGuard
             _log(r.Message + " Uso WireGuard in UDP.");
             r = tunnelUp && PathKnown && CurrentPath == LinuxVpnPath.Udp
                 ? new LinuxVpnResult(true, "VPN connessa.")
-                : await UpAsync(config, LinuxVpnPath.Udp, tunnelUp, ct).ConfigureAwait(false);
+                : await UpAsync(config, LinuxVpnPath.Udp, tunnelUp, lookups, ct).ConfigureAwait(false);
         }
         else if (r.NameUnresolved && VpnRelay.AddressFor(config) is not null)
         {
             // Il risultato resta quello dell'UDP se neanche via HTTPS si può e il tunnel non è stato toccato.
-            var viaHttps = await UpAsync(config, LinuxVpnPath.Relay, tunnelUp, ct).ConfigureAwait(false);
+            var viaHttps = await UpAsync(config, LinuxVpnPath.Relay, tunnelUp, lookups, ct).ConfigureAwait(false);
             if (viaHttps.Success || !viaHttps.TunnelUntouched)
                 r = viaHttps;
         }
@@ -381,12 +403,17 @@ public sealed class LinuxWireGuard
         return r;
     }
 
-    /// <summary>Porta su il tunnel nel modo dato (anche se è già acceso: allora lo cambia).</summary>
-    private async Task<LinuxVpnResult> UpAsync(WireGuardConfig config, LinuxVpnPath path, bool tunnelUp, CancellationToken ct)
+    /// <summary>
+    /// Porta su il tunnel nel modo dato (anche se è già acceso: allora lo cambia). Gli indirizzi li cerca nel giro
+    /// <paramref name="lookups"/>: al primo uso partono insieme quello per l'UDP e quello per il relay.
+    /// </summary>
+    private async Task<LinuxVpnResult> UpAsync(WireGuardConfig config, LinuxVpnPath path, bool tunnelUp, LinuxServerLookups lookups,
+        CancellationToken ct)
     {
         var errors = config.Validate();
         if (errors.Count > 0)
             return new LinuxVpnResult(false, string.Join(" ", errors));
+        StartLookups(lookups, config);
         var relayAddress = path == LinuxVpnPath.Relay ? VpnRelay.AddressFor(config) : null; // regola 3: dall'endpoint pubblico
         // Nella LAN del server il nome pubblico non risponde (niente hairpin NAT sul router): si usa l'indirizzo LAN.
         config = VpnEndpointChoice.Apply(config, VpnEndpointChoice.OnServerLan(config.LanEndpoint, _localAddresses()));
@@ -398,20 +425,20 @@ public sealed class LinuxWireGuard
         {
             if (relayAddress is null)
                 return new LinuxVpnResult(false, "Collegamento via HTTPS non possibile: l'indirizzo del server non si ricava dal profilo.", true);
-            var route = await _findRoute(relayAddress, ct).ConfigureAwait(false);
+            var relay = await WithinBudget(LookupRelay(lookups, relayAddress), lookups, new RelayTarget(VpnRelayRoute.Unknown, null), ct)
+                .ConfigureAwait(false);
+            var route = relay.Route;
             if (_resolver is not null && route.Proxy is null && relayAddress.HostNameType == UriHostNameType.Dns)
             {
-                // Connessione diretta al server: se il DNS del sistema non ha dato l'indirizzo, DNS-over-HTTPS o l'IP salvato,
-                // e il ponte va a quell'IP (col nome del server nel TLS). Con un proxy il nome lo risolve il proxy.
-                var name = relayAddress.IdnHost;
-                target = route.ServerIp is { } fromNetwork && VpnEndpointResolver.IsUsable(fromNetwork)
-                    ? new VpnResolvedAddress(name, fromNetwork, VpnAddressSource.Network)
-                    : await _resolver.ResolveAsync(name, tryNetwork: false, ct).ConfigureAwait(false);
-                if (target is null)
-                    return Unresolved(name);
+                // Connessione diretta al server: l'IP l'ha dato il DNS del sistema, o DNS-over-HTTPS o l'IP salvato, e il ponte
+                // va a quell'IP (col nome del server nel TLS), mai a 0.0.0.0. Con un proxy il nome lo risolve il proxy.
+                if (relay.Target is null)
+                    return Unresolved(relayAddress.IdnHost);
+                target = relay.Target;
                 LogAddress(target);
-                route = route with { ServerIp = target.Address };
             }
+            else if (route.Proxy is null && route.ServerIp is null && relayAddress.HostNameType == UriHostNameType.IPv4)
+                return new LinuxVpnResult(false, $"Collegamento via HTTPS non possibile: l'indirizzo del relay {relayAddress.Host} non porta da nessuna parte.", true);
             if (route.OutsideTunnel is { } outside ? VpnRelay.AllowedIpsCover(config.AllowedIPs, outside) : VpnRelay.HasAllTraffic(config.AllowedIPs))
                 return new LinuxVpnResult(false, "Collegamento via HTTPS saltato: le reti del profilo (AllowedIPs) comprendono il server "
                     + (route.OutsideTunnel?.ToString() ?? relayAddress.Host) + ", quindi la sua connessione entrerebbe nel tunnel stesso.", true);
@@ -449,7 +476,7 @@ public sealed class LinuxWireGuard
         {
             // Il nome si risolve qui, prima di toccare il tunnel: con NetworkManager la reimportazione toglie quello di
             // adesso, e senza un indirizzo è meglio lasciarlo com'è.
-            target = await _resolver.ResolveAsync(name, tryNetwork: true, ct).ConfigureAwait(false);
+            target = await WithinBudget(LookupName(lookups, name, tryNetwork: true), lookups, null, ct).ConfigureAwait(false);
             if (target is null)
                 return Unresolved(name);
             LogAddress(target);
@@ -493,6 +520,81 @@ public sealed class LinuxWireGuard
 
     /// <summary>La riga con la fonte dell'indirizzo, solo quando cambia (indirizzo o fonte) per quel nome.</summary>
     private void LogAddress(VpnResolvedAddress found) => LogFor(found.Host, found.LogLine);
+
+    /// <summary>
+    /// Al primo uso di un giro partono insieme la ricerca del nome per l'UDP (rete, DNS-over-HTTPS, IP salvato) e quella del
+    /// relay (percorso, e senza proxy l'indirizzo del server): il modo che si prova dopo trova la sua già pronta.
+    /// </summary>
+    private void StartLookups(LinuxServerLookups lookups, WireGuardConfig config)
+    {
+        if (!lookups.MarkStarted() || _resolver is null)
+            return;
+        var udp = VpnEndpointChoice.Apply(config, VpnEndpointChoice.OnServerLan(config.LanEndpoint, _localAddresses())).Endpoint;
+        if (VpnEndpointResolver.NameIn(udp) is { } name)
+            _ = LookupName(lookups, name, tryNetwork: true);
+        if (VpnRelay.AddressFor(config) is { } relay)
+            _ = LookupRelay(lookups, relay);
+    }
+
+    /// <summary>L'indirizzo per un nome, cercato una volta sola nel giro. Non lancia mai (annullato: null).</summary>
+    private Task<VpnResolvedAddress?> LookupName(LinuxServerLookups lookups, string host, bool tryNetwork)
+        => lookups.Name(host, async () =>
+        {
+            try
+            {
+                return await _resolver!.ResolveAsync(host, tryNetwork, lookups.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                return null;
+            }
+        });
+
+    /// <summary>
+    /// Il percorso del ponte e l'indirizzo del server del relay, cercati una volta sola nel giro. Un 0.0.0.0 o 127.x dal DNS
+    /// del sistema vale come non risolto: senza proxy si chiede l'indirizzo come per l'UDP (lo stesso nome si cerca una volta
+    /// sola). Non lancia mai.
+    /// </summary>
+    private Task<RelayTarget> LookupRelay(LinuxServerLookups lookups, Uri address)
+        => lookups.Relay(address, async () =>
+        {
+            VpnRelayRoute route;
+            try
+            {
+                route = await _findRoute(address, lookups.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                route = VpnRelayRoute.Unknown;
+            }
+            if (route.Proxy is null && route.ServerIp is { } given && !VpnEndpointResolver.IsUsable(given))
+                route = route with { ServerIp = null };
+            if (route.Proxy is null && address.HostNameType == UriHostNameType.IPv4 && IPAddress.TryParse(address.Host, out var literal))
+                route = route with { ServerIp = VpnEndpointResolver.IsUsable(literal) ? literal : null }; // un IP nel profilo: quello
+            if (_resolver is null || route.Proxy is not null || address.HostNameType != UriHostNameType.Dns)
+                return new RelayTarget(route, null);
+            var name = address.IdnHost;
+            if (route.ServerIp is { } fromNetwork)
+                return new RelayTarget(route, new VpnResolvedAddress(name, fromNetwork, VpnAddressSource.Network));
+            var found = await LookupName(lookups, name, tryNetwork: false).ConfigureAwait(false);
+            return new RelayTarget(found is null ? route : route with { ServerIp = found.Address }, found);
+        });
+
+    /// <summary>Il risultato di una ricerca, aspettato al massimo per il tempo che resta al giro (poi <paramref name="late"/>).</summary>
+    private static async Task<T> WithinBudget<T>(Task<T> lookup, LinuxServerLookups lookups, T late, CancellationToken ct)
+    {
+        T result;
+        try
+        {
+            result = await lookup.WaitAsync(lookups.Remaining, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            result = late;
+        }
+        ct.ThrowIfCancellationRequested(); // all'arresto non si va avanti con una ricerca interrotta
+        return result;
+    }
 
     private void LogFor(string host, string line)
     {
@@ -667,7 +769,7 @@ public sealed class LinuxWireGuard
     private static async Task<VpnRelayRoute> FindRouteAsync(Uri address, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromSeconds(5));
+        limit.CancelAfter(VpnEndpointResolver.NetworkTimeout);
         return await VpnRelayRoute.FindAsync(address, HttpClient.DefaultProxy, null, limit.Token).ConfigureAwait(false);
     }
 
@@ -710,5 +812,73 @@ public sealed class LinuxWireGuard
     {
         var detail = (r.StdErr.Length > 0 ? r.StdErr : r.StdOut).Trim();
         return new LinuxVpnResult(false, detail.Length > 0 ? $"{what}: {detail}" : $"{what} (codice {r.ExitCode}).");
+    }
+}
+
+/// <summary>Il percorso del ponte e, con una connessione diretta a un nome, l'indirizzo del server trovato (null se nessuno).</summary>
+internal sealed record RelayTarget(VpnRelayRoute Route, VpnResolvedAddress? Target);
+
+/// <summary>
+/// Le ricerche degli indirizzi del server per un giro (un'accensione, o un controllo del supervisore che prova più modi):
+/// partono insieme, ogni nome si cerca una volta sola e tutto il giro ha un solo tempo massimo
+/// (<see cref="LinuxWireGuard.LookupBudget"/>). Si crea con <see cref="LinuxWireGuard.NewLookups"/>.
+/// </summary>
+public sealed class LinuxServerLookups
+{
+    private readonly Stopwatch _watch = new(); // parte con le ricerche: il controllo del tunnel prima non conta
+    private readonly TimeSpan _budget;
+    private readonly object _gate = new();
+    private readonly Dictionary<string, Task<VpnResolvedAddress?>> _names = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Task<RelayTarget>> _relays = new(StringComparer.Ordinal);
+    private bool _started;
+
+    internal LinuxServerLookups(LinuxWireGuard owner, TimeSpan budget, CancellationToken ct)
+    {
+        Owner = owner;
+        _budget = budget;
+        Token = ct;
+    }
+
+    internal LinuxWireGuard Owner { get; }
+
+    /// <summary>Ferma le ricerche (l'arresto del programma).</summary>
+    internal CancellationToken Token { get; }
+
+    /// <summary>Il tempo che resta al giro (mai negativo).</summary>
+    public TimeSpan Remaining => _watch.Elapsed < _budget ? _budget - _watch.Elapsed : TimeSpan.Zero;
+
+    /// <summary>Vero la prima volta sola: le ricerche del giro partono insieme una volta, e da qui conta il tempo.</summary>
+    internal bool MarkStarted()
+    {
+        lock (_gate)
+        {
+            if (_started)
+                return false;
+            _started = true;
+            _watch.Start();
+            return true;
+        }
+    }
+
+    internal Task<VpnResolvedAddress?> Name(string host, Func<Task<VpnResolvedAddress?>> start)
+    {
+        var key = host.TrimEnd('.');
+        lock (_gate)
+        {
+            if (!_names.TryGetValue(key, out var lookup))
+                _names[key] = lookup = Task.Run(start);
+            return lookup;
+        }
+    }
+
+    internal Task<RelayTarget> Relay(Uri address, Func<Task<RelayTarget>> start)
+    {
+        var key = address.AbsoluteUri;
+        lock (_gate)
+        {
+            if (!_relays.TryGetValue(key, out var lookup))
+                _relays[key] = lookup = Task.Run(start);
+            return lookup;
+        }
     }
 }
