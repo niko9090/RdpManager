@@ -17,6 +17,7 @@ public sealed partial class VpnFileTransferClient : IDisposable
     private readonly HttpClient _http;
     private readonly string _device;
     private readonly TimeSpan _quick, _idle, _complete;
+    private readonly TimeProvider _time;
 
     /// <param name="timeout">Tempo massimo delle chiamate brevi (elenchi, stato, rifiuto…).</param>
     /// <param name="idleTimeout">
@@ -29,8 +30,9 @@ public sealed partial class VpnFileTransferClient : IDisposable
     /// server legge tutto il file per l'impronta, minuti per decine di GB, e il <c>DELETE</c> aspetta un <c>complete</c> in
     /// corso. Scaduto, lo si richiede: un <c>complete</c> ripetuto aspetta il primo.
     /// </param>
+    /// <param name="time">L'orologio del tempo senza byte (predefinito quello di sistema; prove: uno finto).</param>
     public VpnFileTransferClient(string baseUrl, string deviceName, HttpMessageHandler? handler = null,
-        TimeSpan? timeout = null, TimeSpan? idleTimeout = null, TimeSpan? completeTimeout = null)
+        TimeSpan? timeout = null, TimeSpan? idleTimeout = null, TimeSpan? completeTimeout = null, TimeProvider? time = null)
     {
         _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
         _http.BaseAddress = new Uri(SyncHttp.NormalizeUrl(baseUrl));
@@ -39,6 +41,7 @@ public sealed partial class VpnFileTransferClient : IDisposable
         _quick = timeout ?? TimeSpan.FromSeconds(15);
         _idle = idleTimeout ?? TimeSpan.FromMinutes(2);
         _complete = completeTimeout ?? CloseTimeout;
+        _time = time ?? TimeProvider.System;
     }
 
     /// <summary>Tempo massimo predefinito di <c>complete</c> e del <c>DELETE</c> di un caricamento (almeno 30 minuti).</summary>
@@ -89,7 +92,7 @@ public sealed partial class VpnFileTransferClient : IDisposable
         Action<long>? progress = null)
     {
         var path = $"v1/vpn/files?to={Uri.EscapeDataString(to)}&name={Uri.EscapeDataString(fileName)}";
-        using var limit = new IdleLimit(_idle, ct);
+        using var limit = new IdleLimit(_idle, _time, ct);
         using var req = Request(HttpMethod.Post, path, token);
         req.Content = new ProgressStreamContent(content, n =>
         {
@@ -119,7 +122,7 @@ public sealed partial class VpnFileTransferClient : IDisposable
         var temp = Path.Combine(folder, ".rdpm-" + Guid.NewGuid().ToString("N") + ".part");
         try
         {
-            using var limit = new IdleLimit(_idle, ct);
+            using var limit = new IdleLimit(_idle, _time, ct);
             using var req = Request(HttpMethod.Post, $"v1/vpn/files/{Uri.EscapeDataString(file.Id)}/accept", token);
             await CallIdleAsync(req, limit, async r =>
             {

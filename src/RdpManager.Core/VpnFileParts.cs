@@ -52,7 +52,7 @@ public sealed partial class VpnFileTransferClient
     public async Task PutPartAsync(string token, string id, long index, ReadOnlyMemory<byte> data, string sha256,
         Action<long>? progress = null, CancellationToken ct = default)
     {
-        using var limit = new IdleLimit(_idle, ct);
+        using var limit = new IdleLimit(_idle, _time, ct);
         using var req = Request(HttpMethod.Put,
             $"v1/vpn/files/uploads/{Uri.EscapeDataString(id)}/parts/{index.ToString(CultureInfo.InvariantCulture)}", token);
         req.Content = new ProgressMemoryContent(data, n =>
@@ -108,7 +108,7 @@ public sealed partial class VpnFileTransferClient
     public async Task<string?> ReadRangeAsync(string token, string fileId, long offset, Memory<byte> buffer,
         Action<long>? progress = null, CancellationToken ct = default)
     {
-        using var limit = new IdleLimit(_idle, ct);
+        using var limit = new IdleLimit(_idle, _time, ct);
         using var req = Request(HttpMethod.Get, $"v1/vpn/files/{Uri.EscapeDataString(fileId)}/content", token);
         req.Headers.Range = new RangeHeaderValue(offset, offset + buffer.Length - 1);
         return await CallIdleAsync(req, limit, async r =>
@@ -159,17 +159,22 @@ public sealed partial class VpnFileTransferClient
         }
     }
 
-    /// <summary>Un limite di tempo che riparte a ogni blocco di byte: un trasferimento lento ma vivo non scade, uno fermo sì.</summary>
+    /// <summary>
+    /// Un limite di tempo che riparte a ogni blocco di byte: un trasferimento lento ma vivo non scade, uno fermo sì. Il tempo
+    /// lo misura l'orologio del client (il timer di <c>CancelAfter</c> è il suo).
+    /// </summary>
     private sealed class IdleLimit : IDisposable
     {
         private readonly CancellationTokenSource _cts;
+        private readonly CancellationTokenRegistration _link;
         private readonly TimeSpan _idle;
 
-        public IdleLimit(TimeSpan idle, CancellationToken ct)
+        public IdleLimit(TimeSpan idle, TimeProvider time, CancellationToken ct)
         {
-            _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _cts = new CancellationTokenSource(idle, time);
             _idle = idle;
-            _cts.CancelAfter(idle);
+            // Come un CancellationTokenSource collegato: l'annullamento di chi chiama annulla anche il limite.
+            _link = ct.UnsafeRegister(static s => ((CancellationTokenSource)s!).Cancel(), _cts);
         }
 
         public CancellationToken Token => _cts.Token;
@@ -185,7 +190,11 @@ public sealed partial class VpnFileTransferClient
             }
         }
 
-        public void Dispose() => _cts.Dispose();
+        public void Dispose()
+        {
+            _link.Dispose(); // aspetta un annullamento in corso: dopo il CancellationTokenSource si può chiudere
+            _cts.Dispose();
+        }
     }
 
     /// <summary>Copia con l'avanzamento (byte copiati man mano).</summary>

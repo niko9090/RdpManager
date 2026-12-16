@@ -433,12 +433,16 @@ public class VpnRelayTests
     public async Task Chiude_dopo_il_tempo_senza_datagrammi()
     {
         using var wg = new UdpWireGuard();
-        await using var s = Server(wg, o => o.VpnRelayIdleTimeout = TimeSpan.FromMilliseconds(500));
+        var idle = TimeSpan.FromMilliseconds(500);
+        await using var s = Server(wg, o => o.VpnRelayIdleTimeout = idle);
+        // Il conto parte prima di aprire il collegamento: il server comincia a contare solo dopo averlo accettato, quindi
+        // anche col PC carico (la risposta di ConnectAsync che arriva tardi) il server non può aver chiuso prima di «idle».
+        var waited = System.Diagnostics.Stopwatch.StartNew();
         using var ws = await ConnectAsync(s);
-        var started = DateTime.UtcNow;
         var m = await ReceiveAsync(ws, seconds: 10);
+        waited.Stop();
         Assert.Equal(WebSocketCloseStatus.NormalClosure, m.Close);
-        Assert.True(DateTime.UtcNow - started >= TimeSpan.FromMilliseconds(400));
+        Assert.True(waited.Elapsed >= idle, $"chiuso dopo {waited.Elapsed.TotalMilliseconds:0} ms, prima dei {idle.TotalMilliseconds:0} ms");
         await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", Timeout());
     }
 

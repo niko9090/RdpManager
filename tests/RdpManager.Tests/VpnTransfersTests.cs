@@ -1304,8 +1304,93 @@ public sealed class VpnTransfersTests : IDisposable
 
     // --- Tempi: nessun limite di grandezza, solo il tempo senza byte ---
 
-    /// <summary>Dà un byte alla volta, aspettando fra uno e l'altro.</summary>
-    private sealed class SlowStream(byte[] data, TimeSpan pause) : Stream
+    /// <summary>
+    /// Orologio finto per il tempo senza byte: i timer (quello di <c>CancelAfter</c>) scattano solo con <see cref="Advance"/>,
+    /// così la prova non dipende da quanto è carico il PC.
+    /// </summary>
+    private sealed class ManualClock : TimeProvider
+    {
+        private readonly object _lock = new();
+        private readonly List<ClockTimer> _timers = [];
+        private TimeSpan _elapsed;
+
+        public TimeSpan Elapsed
+        {
+            get
+            {
+                lock (_lock)
+                    return _elapsed;
+            }
+        }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_lock)
+                return new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero) + _elapsed;
+        }
+
+        public override long GetTimestamp()
+        {
+            lock (_lock)
+                return _elapsed.Ticks;
+        }
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public void Advance(TimeSpan span)
+        {
+            List<ClockTimer> due;
+            lock (_lock)
+            {
+                _elapsed += span;
+                due = _timers.Where(t => t.Due is { } d && d <= _elapsed).ToList();
+                foreach (var t in due)
+                    t.Due = null; // solo timer a un colpo: CancelAfter non ne usa altri
+            }
+            foreach (var t in due)
+                t.Fire();
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var t = new ClockTimer(this, callback, state);
+            t.Change(dueTime, period);
+            return t;
+        }
+
+        private sealed class ClockTimer(ManualClock owner, TimerCallback callback, object? state) : ITimer
+        {
+            public TimeSpan? Due;
+
+            public void Fire() => callback(state);
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (owner._lock)
+                {
+                    Due = dueTime == Timeout.InfiniteTimeSpan ? null : owner._elapsed + dueTime;
+                    if (!owner._timers.Contains(this))
+                        owner._timers.Add(this);
+                }
+                return true;
+            }
+
+            public void Dispose()
+            {
+                lock (owner._lock)
+                    owner._timers.Remove(this);
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    /// <summary>Dà un byte alla volta; prima di ognuno passa il tempo che dice <paramref name="pause"/> (sull'orologio finto).</summary>
+    private sealed class SlowStream(byte[] data, ManualClock clock, Func<int, TimeSpan> pause) : Stream
     {
         private int _at;
         public override bool CanRead => true;
@@ -1315,39 +1400,60 @@ public sealed class VpnTransfersTests : IDisposable
         public override long Position { get => _at; set => throw new NotSupportedException(); }
         public override void Flush() { }
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
         {
             if (_at >= data.Length)
-                return 0;
-            await Task.Delay(pause, ct);
+                return ValueTask.FromResult(0);
+            clock.Advance(pause(_at));
+            ct.ThrowIfCancellationRequested(); // come una lettura di rete annullata mentre aspettava
             buffer.Span[0] = data[_at++];
-            return 1;
+            return ValueTask.FromResult(1);
         }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    private void SlowRange(byte[] data, ManualClock clock, Func<int, TimeSpan> pause) =>
+        _server.BeforeRange = (_, _) =>
+        {
+            var r = new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new StreamContent(new SlowStream(data, clock, pause)),
+            };
+            r.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, data.Length - 1, data.Length);
+            return Task.FromResult<HttpResponseMessage?>(r);
+        };
+
     [Fact]
     public async Task Pezzo_LentoMaVivo_NonScade_AncheOltreIlLimite()
     {
         var (file, data) = Offered(10);
-        _server.BeforeRange = (from, _) =>
-        {
-            var r = new HttpResponseMessage(HttpStatusCode.PartialContent)
-            {
-                Content = new StreamContent(new SlowStream(data, TimeSpan.FromMilliseconds(40))),
-            };
-            r.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, 9, 10);
-            return Task.FromResult<HttpResponseMessage?>(r);
-        };
+        var clock = new ManualClock();
+        SlowRange(data, clock, _ => TimeSpan.FromMilliseconds(240));
         using var client = new VpnFileTransferClient("https://server.example.com:8443", "Ufficio", _server,
-            idleTimeout: TimeSpan.FromMilliseconds(250));
+            idleTimeout: TimeSpan.FromMilliseconds(250), time: clock);
         var buffer = new byte[10];
 
-        await client.ReadRangeAsync("tok", file.Id, 0, buffer);   // 400 ms in tutto, mai 250 senza byte
+        await client.ReadRangeAsync("tok", file.Id, 0, buffer);
 
         Assert.Equal(data, buffer);
+        Assert.Equal(TimeSpan.FromMilliseconds(2400), clock.Elapsed); // quasi 10 volte il limite, mai 250 ms senza byte
+    }
+
+    [Fact]
+    public async Task Pezzo_CheSiFermaAMeta_ScadeColTempoSenzaByte()
+    {
+        var (file, data) = Offered(10);
+        var clock = new ManualClock();
+        SlowRange(data, clock, at => TimeSpan.FromMilliseconds(at == 5 ? 250 : 100)); // il sesto byte arriva tardi
+        using var client = new VpnFileTransferClient("https://server.example.com:8443", "Ufficio", _server,
+            idleTimeout: TimeSpan.FromMilliseconds(250), time: clock);
+
+        var ex = await Assert.ThrowsAsync<SyncUnreachableException>(() => client.ReadRangeAsync("tok", file.Id, 0, new byte[10]));
+
+        Assert.Contains("non manda più byte", ex.Message);
+        Assert.Equal(TimeSpan.FromMilliseconds(750), clock.Elapsed);
     }
 
     [Fact]
