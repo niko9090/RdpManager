@@ -1,6 +1,6 @@
 # Novità di RdpManager
 
-## Non pubblicata
+## 1.26.2 (16/12/2026)
 
 **Linux: la VPN automatica non si arrende più**
 - Con NetworkManager un'accensione non riuscita si riprova dopo 1, 2, 5 e 15 minuti, poi ogni 15 minuti, per sempre. Prima, dopo tre accensioni non riuscite di fila, RdpManager smetteva fino al riavvio. Se cambia la rete riprova subito, e una VPN riaccesa a mano dopo i fallimenti torna sorvegliata come prima.
