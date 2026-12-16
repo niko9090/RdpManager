@@ -544,7 +544,9 @@ più l'installer VPN: le note rimandano a quella pagina.
 stesso profilo e lo stesso indirizzo, senza domande:
 
 1. all'avvio (e ogni 4 ore) RdpManager controlla: c'è il vecchio servizio, c'è la sua configurazione
-   (`%ProgramData%\RdpManager\vpn\RdpManager.conf`), marshmelloVPN non c'è e non c'è un tentativo fallito nelle ultime 24 ore
+   (`%ProgramData%\RdpManager\vpn\RdpManager.conf`), marshmelloVPN non c'è (o c'è ma senza un tunnel suo: né
+   `migrato.txt` né `vpn.conf` in `%ProgramData%\RdpManagerVPN`), il tunnel integrato ha parlato col server negli ultimi
+   minuti (o è acceso ma non ci parla da più di 24 ore) e non c'è un tentativo fallito nelle ultime 24 ore
    → avvia il vecchio servizio con `--migra` (`sc start RdpManagerVpn --migra`, permesso che gli utenti hanno già; se il servizio
    era acceso prima lo ferma, perché Windows non passa argomenti a un servizio già avviato);
 2. il servizio, con esattamente `--migra`, lancia `RdpManager.exe --vpn-migra` come processo SYSTEM separato e continua a
@@ -561,6 +563,11 @@ stesso profilo e lo stesso indirizzo, senza domande:
 Nella vecchia finestra **marshmelloVPN (WireGuard)** (che resta solo sui PC non ancora passati) il pulsante **«Passa a
 marshmelloVPN»** fa lo stesso subito, con una sola richiesta di amministratore.
 
+Con il tunnel integrato che non parla col server da più di 24 ore il passaggio controlla prima la sua configurazione (si
+legge, ha le chiavi): se non va non scarica niente e riprova dopo 24 ore. Il servizio del tunnel integrato, quando
+RdpManager lo crea, ha le stesse azioni di ripristino di marshmelloVPN: se cade per un errore Windows lo riavvia dopo
+5 s, 30 s e poi ogni 60 s (il conto si azzera dopo 24 ore senza errori).
+
 **Menu Strumenti e Plancia:** con marshmelloVPN installata c'è **«Apri marshmelloVPN»** (avvia la sua icona) con lo stato
 letto dal suo `stato.txt` (collegata / non collegata); senza VPN c'è **«Scarica e installa marshmelloVPN…»**: RdpManager
 scarica installer e `SHA256SUMS.txt` dagli stessi indirizzi fissi in una cartella temporanea (barra di avanzamento e Annulla),
@@ -574,8 +581,21 @@ Su Linux non cambia niente: la VPN resta quella di RdpManager (NetworkManager o 
 RdpManager per Linux manda gli stessi pacchetti dentro un WebSocket HTTPS verso il server della sincronizzazione
 (`wss://<server>:8443/v1/vpn/relay`, serve rdpm-sync 1.3.0). Il ponte gira nell'app e il tunnel punta a `127.0.0.1:<porta>`.
 Il tunnel passa al ponte solo dopo che il ponte ha aperto il WebSocket (al massimo 5 s). Con NetworkManager non chiede
-niente; con `wg-quick` i cambi chiedono la password (`pkexec wg set`), al massimo due volte per accensione: il passaggio e il
-ritorno all'UDP. Nella finestra marshmelloVPN c'è «Collegamento: Automatico / Sempre via HTTPS». Regole complete nella
+niente; con `wg-quick` i cambi chiedono la password (`pkexec wg set`), al massimo due volte per «pacchetto»: il passaggio e il
+ritorno all'UDP. Il pacchetto si rinnova a ogni cambio di rete, un'ora dopo l'ultima richiesta e con **«Ricollega»** nella
+barra di stato (c'è quando la VPN si è fermata).
+
+**La VPN su Linux non si arrende (dalla 1.26.2).** Con «Collega da sola» un'accensione che non riesce si riprova dopo 1, 2,
+5 e 15 minuti, poi ogni 15 minuti per sempre (subito se cambia la rete); accesa a mano torna sorvegliata. Con `wg-quick`
+ogni prova è una richiesta della password e vale il pacchetto qui sopra; finito il pacchetto: «VPN ferma: premi
+Ricollega». Se l'UDP non risponde, con `wg-quick` si cerca di nuovo l'indirizzo del server e, solo se è cambiato, si
+cambia l'endpoint (un solo `pkexec wg set`). Una richiesta della password senza risposta si chiude dopo 2 minuti
+(`nmcli`, `ip` e `wg` dopo 30 s), e «Spegni» non aspetta una richiesta aperta. Se il ping al server nel tunnel non si può
+fare, dalla terza volta di fila si prova la porta TCP 8787 del server (10.66.0.1): una risposta o un rifiuto vogliono dire
+che il tunnel porta. Se nemmeno quella si sa, con NetworkManager dopo 5 minuti si prova il modo dopo (al massimo ogni 15
+minuti); con `wg-quick` no, per non chiedere la password alla cieca. Nelle impostazioni **«Avvia all'accesso,
+nell'area di notifica»** (accesa di base) mette una voce in `~/.config/autostart` quando la VPN si collega da sola (o
+col ruolo «Gestore marshmelloVPN»), così dopo un riavvio la VPN riparte; spenta, la voce si toglie. Nella finestra marshmelloVPN c'è «Collegamento: Automatico / Sempre via HTTPS». Regole complete nella
 sezione «Linux» di `docs/superpowers/specs/2026-12-09-vpn-via-https-design.md`.
 
 **Il nome del server su Linux (dopo la 1.26.0).** RdpManager cerca da sé l'indirizzo del nome dell'endpoint e a WireGuard
@@ -876,7 +896,8 @@ Per chi gestisce il server: `pwsh server/crea-config-client.ps1` legge `config/l
 - **Riconferma della VPN**: un minuto dopo l'avvio e poi ogni 15 minuti, finché sei nell'account, RdpManager richiede al
   server il profilo di questo PC (nome, chiave pubblica e indirizzo). Un PC tolto per inattività o eliminato dalla plancia
   rientra da solo, di solito con lo stesso indirizzo; un indirizzo o un nome cambiati dalla plancia arrivano entro 15
-  minuti (con un indirizzo nuovo la VPN si ricollega; su Linux con wg-quick si avvisa). Del profilo cambiano solo
+  minuti (con un indirizzo nuovo la VPN si ricollega; su Linux con wg-quick la riaccende il supervisore al giro dopo, con
+  due richieste della password, e avvisa solo se per ora non ne può chiedere altre). Del profilo cambiano solo
   indirizzo e nome: reti, DNS ed endpoint messi a mano restano. Gira anche quando il tunnel non porta niente, e se
   l'indirizzo dell'account è quello interno (dentro la VPN) usa l'indirizzo pubblico salvato, se c'è. Vale anche per un
   profilo fatto a mano verso il server dell'account; un profilo di un altro server non si tocca. Dove è installato

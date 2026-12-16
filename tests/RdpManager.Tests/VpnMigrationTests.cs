@@ -77,6 +77,7 @@ public sealed class VpnMigrationTests : IDisposable
         }
 
         public void GrantUserControl(string name) => Calls.Add("grant " + name);
+        public void SetRestartOnFailure(string name) => Calls.Add("failure " + name);
 
         public void Delete(string name)
         {
@@ -656,6 +657,7 @@ public sealed class VpnMigrationTests : IDisposable
     [Fact]
     public void DopoIlPassaggio_AccensioneAutomaticaNonRicreaMaiIlVecchioServizio()
     {
+        using var migrated = MarshmelloTunnelForTests.Migrated();
         var services = new FakeServices(client: true);
         var tunnel = new FakeTunnel();
         var profile = new VpnProfile { Address = "10.66.0.2/32", ServerPublicKey = Convert.ToBase64String(new byte[32]), PcName = "pc", Endpoint = "vpn.example.com:51820", AutoConnect = true };
@@ -679,6 +681,7 @@ public sealed class VpnMigrationTests : IDisposable
     [Fact]
     public void DopoIlPassaggio_LAssistenteElevatoNonRicreaIlServizio_ENonLasciaLaChiave()
     {
+        using var migrated = MarshmelloTunnelForTests.Migrated();
         var services = new FakeServices(client: true);
         var programData = Path.Combine(_dir, "pd");
         var staging = Path.Combine(_dir, "staging.conf");
@@ -747,6 +750,122 @@ public sealed class VpnMigrationTests : IDisposable
     public void Rilevamento_NelDubbio_MarshmelloSiConsideraInstallata()
     {
         Assert.True(MarshmelloVpnInstall.IsInstalled(new ThrowingControl()));
+        Assert.Null(MarshmelloVpnInstall.Detect(new ThrowingControl()));
+    }
+
+    [Fact]
+    public void GestoreDeiServiziCheNonRisponde_NienteSecondoTunnel_MaIlProfiloVecchioNonSiMetteDaParte()
+    {
+        var log = new List<string>();
+        // per accendere il tunnel integrato: nel dubbio gestisce marshmelloVPN (mai due tunnel)
+        Assert.True(MarshmelloVpnInstall.ManagesTunnel(new ThrowingControl(), log.Add, Common));
+        // per mettere da parte il profilo vecchio (MainForm): nel dubbio no, il profilo resta
+        Assert.False(MarshmelloVpnInstall.ManagesTunnel(new ThrowingControl(), log.Add, Common, whenUnknown: false));
+        Assert.All(log, l => Assert.Contains("Non riesco a capire se marshmelloVPN è installata", l));
+
+        var profile = Path.Combine(_dir, "vpn.json");
+        File.WriteAllText(profile, "{}");
+        var outcome = VpnClientTakeover.Apply(MarshmelloVpnInstall.ManagesTunnel(new ThrowingControl(), commonAppData: Common, whenUnknown: false),
+            profile, migratedMarkerExists: false);
+        Assert.Equal(VpnClientTakeover.Nothing, outcome);
+        Assert.True(File.Exists(profile));
+    }
+
+    [Fact]
+    public void Trigger_MarshmelloInstallataSenzaUnTunnelSuo_SiRifaIlPassaggio()
+    {
+        var programData = Path.Combine(Common, "RdpManager");
+        Directory.CreateDirectory(VpnPaths.Directory(programData));
+        File.WriteAllText(VpnPaths.Conf(programData, VpnDefaults.TunnelName), "[Interface]");
+        WriteOldTunnelStatus(Now.AddMinutes(-1));
+        var services = new FakeServices(oldTunnel: true, client: true);
+
+        var facts = VpnMigrationTrigger.Gather(services, programData, Common, Now);
+        Assert.True(facts.ClientImportFailed); // né migrato.txt né vpn.conf
+        Assert.True(VpnMigrationTrigger.ShouldTrigger(facts, Now));
+
+        WriteClientOutcome(true, "ok");
+        Assert.False(VpnMigrationTrigger.Gather(services, programData, Common, Now).ClientImportFailed);
+    }
+
+    [Fact]
+    public void Trigger_TunnelIntegratoAccesoMaNonSanoDa24Ore_SiPassaLoStesso()
+    {
+        Assert.False(VpnMigrationTrigger.ShouldTrigger(AllTrue() with { OldTunnelHealthy = false }, Now));
+        Assert.False(VpnMigrationTrigger.ShouldTrigger(AllTrue() with { OldTunnelHealthy = false, OldTunnelUnhealthySinceUtc = Now.AddHours(-23) }, Now));
+        Assert.True(VpnMigrationTrigger.ShouldTrigger(AllTrue() with { OldTunnelHealthy = false, OldTunnelUnhealthySinceUtc = Now.AddHours(-24) }, Now));
+
+        var programData = Path.Combine(Common, "RdpManager");
+        Directory.CreateDirectory(VpnPaths.Directory(programData));
+        File.WriteAllText(VpnPaths.Conf(programData, VpnDefaults.TunnelName), "[Interface]");
+        WriteOldTunnelStatus(Now.AddDays(-3)); // l'ultimo handshake di giorni fa non conta: si conta da quando lo si vede
+        var mark = Path.Combine(_dir, "utente", "vpn-vecchio-non-sano.txt");
+        var services = new FakeServices(oldTunnel: true, oldState: TunnelState.Acceso);
+        var log = new List<string>();
+
+        Assert.False(VpnMigrationTrigger.TryRun(services, programData, Common, Now, log.Add, unhealthyMarkPath: mark));
+        Assert.True(File.Exists(mark));
+        Assert.False(VpnMigrationTrigger.TryRun(services, programData, Common, Now.AddHours(23), log.Add, unhealthyMarkPath: mark));
+        Assert.Empty(services.Calls);
+        Assert.True(VpnMigrationTrigger.TryRun(services, programData, Common, Now.AddHours(24), log.Add, unhealthyMarkPath: mark));
+        Assert.Contains("start RdpManagerVpn --migra", services.Calls);
+        Assert.Contains(log, l => l.Contains("non parla col server da più di 24 ore"));
+    }
+
+    [Fact]
+    public void Trigger_TunnelIntegratoSpentoOTornatoSano_IlConto24OreNonParteONonResta()
+    {
+        var programData = Path.Combine(Common, "RdpManager");
+        Directory.CreateDirectory(VpnPaths.Directory(programData));
+        File.WriteAllText(VpnPaths.Conf(programData, VpnDefaults.TunnelName), "[Interface]");
+        var mark = Path.Combine(_dir, "utente", "vpn-vecchio-non-sano.txt");
+
+        // spento dall'utente: non è «non sano», non si conta e non si passa
+        var off = new FakeServices(oldTunnel: true, oldState: TunnelState.Spento);
+        Assert.Null(VpnMigrationTrigger.Gather(off, programData, Common, Now, mark).OldTunnelUnhealthySinceUtc);
+        Assert.False(File.Exists(mark));
+        Assert.False(VpnMigrationTrigger.TryRun(off, programData, Common, Now.AddDays(3), _ => { }, unhealthyMarkPath: mark));
+
+        // acceso e non sano: si conta da adesso; tornato sano il conto si cancella e riparte da capo
+        var on = new FakeServices(oldTunnel: true, oldState: TunnelState.Acceso);
+        Assert.Equal(Now, VpnMigrationTrigger.Gather(on, programData, Common, Now, mark).OldTunnelUnhealthySinceUtc);
+        Assert.Equal(Now, VpnMigrationTrigger.Gather(on, programData, Common, Now.AddHours(5), mark).OldTunnelUnhealthySinceUtc);
+        WriteOldTunnelStatus(Now.AddHours(10).AddMinutes(-1));
+        Assert.Null(VpnMigrationTrigger.Gather(on, programData, Common, Now.AddHours(10), mark).OldTunnelUnhealthySinceUtc);
+        Assert.False(File.Exists(mark));
+        Assert.Equal(Now.AddHours(11), VpnMigrationTrigger.Gather(on, programData, Common, Now.AddHours(11), mark).OldTunnelUnhealthySinceUtc);
+    }
+
+    [Fact]
+    public void ConfigurazioneDelTunnelIntegrato_SiControllaPrimaDelPassaggio()
+    {
+        var conf = Path.Combine(_dir, "RdpManager.conf");
+        Assert.Contains("non si legge", VpnMigrator.OldConfigProblem(conf));
+        File.WriteAllText(conf, VpnTestConf.Conf());
+        Assert.Null(VpnMigrator.OldConfigProblem(conf));
+        File.WriteAllText(conf, "[Interface]\nAddress = 10.66.0.2/32\n[Peer]\nEndpoint = vpn.example.com:51820\n");
+        var problem = VpnMigrator.OldConfigProblem(conf);
+        Assert.Contains("non è valida", problem);
+        Assert.DoesNotContain("PrivateKey =", problem);
+    }
+
+    [Fact]
+    public async Task Passaggio_ConfigurazioneNonValida_NonSiScaricaNiente_ESiRiprovaFra24Ore()
+    {
+        var downloader = new FakeDownloader([]);
+        var runner = new FakeRunner((_, _) => 0);
+        var migrator = new VpnMigrator(downloader, runner, Work, Common, _ => { })
+        {
+            MarkerPath = MarkerPath,
+            InstalledClientExe = () => null,
+            CheckOldConfig = () => "la configurazione del tunnel integrato non si legge: file mancante",
+        };
+        var result = await migrator.RunAsync();
+        Assert.False(result.Success);
+        Assert.Contains("non si legge", result.Message);
+        Assert.Empty(downloader.Requested);
+        Assert.Empty(runner.Runs);
+        Assert.Equal(VpnMigrationMarker.Failed, VpnMigrationMarker.Read(MarkerPath)!.State);
     }
 
     [Fact]
@@ -756,7 +875,11 @@ public sealed class VpnMigrationTests : IDisposable
         Directory.CreateDirectory(data);
         var installed = new OnlyClientControl();
 
-        Assert.True(MarshmelloVpnInstall.ManagesTunnel(installed, commonAppData: Common)); // installata, nessun esito: gestisce lei
+        // installata ma senza un tunnel suo (passaggio mai arrivato in fondo): il tunnel integrato resta, il passaggio si rifà
+        Assert.False(MarshmelloVpnInstall.ManagesTunnel(installed, commonAppData: Common));
+        File.WriteAllText(MarshmelloVpnInstall.ProfileFile(Common), "[Interface]"); // il suo profilo: gestisce lei
+        Assert.True(MarshmelloVpnInstall.ManagesTunnel(installed, commonAppData: Common));
+        File.Delete(MarshmelloVpnInstall.ProfileFile(Common));
 
         File.WriteAllText(MarshmelloVpnInstall.MigrationFailedFile(Common), "nessun handshake");
         Assert.True(MarshmelloVpnInstall.ImportFailedAndRolledBack(Common));

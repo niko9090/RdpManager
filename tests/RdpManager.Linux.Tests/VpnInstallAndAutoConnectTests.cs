@@ -199,16 +199,26 @@ public class VpnInstallAndAutoConnectTests
     }
 
     [Fact]
-    public async Task Auto_smette_dopo_tre_fallimenti_di_fila()
+    public async Task Auto_con_wg_quick_dopo_due_password_rifiutate_si_ferma_e_avvisa_una_volta()
     {
         var profile = CompleteProfile();
-        var runner = new RecordingRunner((file, args) => file == "pkexec" ? new ProcessResult(1, "", "errore") : new ProcessResult(1, "", ""));
-        var vpn = new LinuxWireGuard(runner, Path.Combine(Path.GetTempPath(), "rdpm-auto-" + Guid.NewGuid().ToString("N") + ".conf"), LinuxVpnBackend.WgQuick);
-        var auto = new LinuxVpnAutoConnector(vpn, () => profile, () => true);
-        for (var i = 0; i < LinuxVpnAutoConnector.MaxFailures; i++)
-            Assert.StartsWith("VPN non collegata", await auto.TickAsync());
-        var before = runner.Calls.Count;
-        Assert.Equal("", await auto.TickAsync());
-        Assert.Equal(before, runner.Calls.Count);
+        var now = new DateTime(2026, 12, 16, 8, 0, 0, DateTimeKind.Utc);
+        var runner = new RecordingRunner((file, args) => file == "pkexec" ? new ProcessResult(126, "", "Richiesta annullata") : new ProcessResult(1, "", ""));
+        var vpn = new LinuxWireGuard(runner, Path.Combine(AppPaths.TestRoot!, "auto-" + Guid.NewGuid().ToString("N") + ".conf"), LinuxVpnBackend.WgQuick);
+        var auto = new LinuxVpnAutoConnector(vpn, () => profile, () => true, () => now, () => LinuxLocalNetwork.None);
+        Assert.StartsWith("VPN non collegata", await auto.TickAsync());
+        now += LinuxVpnAutoConnector.RetryDelay(1);
+        var second = await auto.TickAsync();
+        Assert.StartsWith("VPN non collegata", second);
+        Assert.EndsWith(LinuxVpnAutoConnector.StoppedNotice, second);
+        Assert.True(auto.WaitingForUser);
+        var before = runner.Calls.Count(c => c.StartsWith("pkexec", StringComparison.Ordinal));
+        Assert.Equal(2, before);
+        for (var i = 0; i < 30; i++)
+        {
+            now += TimeSpan.FromMinutes(1);
+            Assert.Equal("", await auto.TickAsync()); // niente altre richieste della password, niente altri avvisi
+        }
+        Assert.Equal(before, runner.Calls.Count(c => c.StartsWith("pkexec", StringComparison.Ordinal)));
     }
 }

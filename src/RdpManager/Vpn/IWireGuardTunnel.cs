@@ -65,5 +65,10 @@ public interface IServiceManager : IVpnServiceControl
     void Create(string serviceName, string displayName, string binaryPathWithArgs);
     /// <summary>Permette agli utenti locali di avviare e fermare il servizio (e leggerne lo stato) senza UAC.</summary>
     void GrantUserControl(string serviceName);
+    /// <summary>
+    /// Se il servizio si ferma per un errore (processo finito senza dire «fermato»), Windows lo riavvia: dopo 5 s, 30 s, poi
+    /// ogni 60 s; il conto si azzera dopo 24 ore senza errori. Come il servizio di marshmelloVPN.
+    /// </summary>
+    void SetRestartOnFailure(string serviceName);
     void Delete(string serviceName);
 }

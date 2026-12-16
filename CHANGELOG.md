@@ -1,5 +1,28 @@
 # Novità di RdpManager
 
+## Non pubblicata
+
+**Linux: la VPN automatica non si arrende più**
+- Con NetworkManager un'accensione non riuscita si riprova dopo 1, 2, 5 e 15 minuti, poi ogni 15 minuti, per sempre. Prima, dopo tre accensioni non riuscite di fila, RdpManager smetteva fino al riavvio. Se cambia la rete riprova subito, e una VPN riaccesa a mano dopo i fallimenti torna sorvegliata come prima.
+- Con wg-quick ogni prova chiede la password, quindi RdpManager ne chiede al massimo due alla volta. Le due richieste tornano disponibili a ogni cambio di rete, un'ora dopo l'ultima richiesta, quando accendi la VPN a mano e con «Ricollega». Una password annullata o lasciata scadere conta, ma non ferma più la VPN per sempre.
+- Quando con wg-quick non può chiedere altre password, RdpManager lo dice una volta: «VPN ferma: premi Ricollega». Nella barra di stato compare il pulsante «Ricollega», che riprova subito.
+- Con wg-quick, se il server cambia indirizzo IP, RdpManager cerca di nuovo l'indirizzo e cambia solo quello nel tunnel, con una sola richiesta della password, invece di passare al collegamento via HTTPS.
+- Con wg-quick, quando la riconferma dà a questo PC un indirizzo nuovo, il tunnel si riaccende da solo al controllo dopo, con due richieste della password. L'avviso «spegni e riaccendi marshmelloVPN» resta solo se per ora non può chiederne altre.
+- Una richiesta della password lasciata aperta si chiude dopo 2 minuti; nmcli, ip e wg hanno al massimo 30 secondi. Prima una finestra della password ignorata poteva bloccare la VPN per sempre. «Spegni» non aspetta più una richiesta della password aperta: la chiude e spegne.
+- Dove il ping al server dentro la VPN non si può fare, dalla terza volta di fila RdpManager prova la porta 8787 del server dentro il tunnel (quella di rdpm-sync). Se il server risponde, anche solo rifiutando, il tunnel funziona. Se non si sa nemmeno così, con NetworkManager dopo 5 minuti prova l'altro modo di collegarsi, al massimo ogni 15 minuti. Con wg-quick no: non chiede la password alla cieca.
+- Nel controllo della VPN la riconferma, il supervisore, il recupero della chiave e la richiesta del profilo hanno ognuno il suo blocco: un errore inatteso in uno non salta gli altri. Finisce nel registro col tipo di errore, e lo stesso errore si scrive una volta ogni 15 minuti, non a ogni controllo.
+- Un PC senza profilo della VPN, con l'accesso all'account fatto, lo chiede al server ogni 15 minuti, non solo all'avvio.
+
+**Linux: «Avvia all'accesso»**
+- In Impostazioni › Generale c'è «Avvia all'accesso, nell'area di notifica», accesa di base. Se la VPN si collega da sola, o col ruolo «Gestore marshmelloVPN», RdpManager mette una voce in ~/.config/autostart: dopo un riavvio parte nascosto nell'area di notifica e la VPN riparte. Senza area di notifica parte ridotto a icona.
+- Spegnendo l'opzione, o la connessione automatica della VPN, la voce si toglie. Una voce con lo stesso nome fatta a mano non si tocca. Con l'AppImage la voce avvia l'AppImage.
+
+**Windows: il passaggio a marshmelloVPN non resta bloccato**
+- Se il tunnel integrato è acceso ma non parla col server da più di 24 ore, il passaggio a marshmelloVPN si fa lo stesso. Prima RdpManager aspettava per sempre un tunnel sano. Il conto parte dalla prima volta che RdpManager lo vede così, e un tunnel spento a mano non conta.
+- In quel caso il passaggio controlla prima la configurazione del tunnel integrato: se non si legge o non ha le chiavi, non scarica niente e riprova dopo 24 ore. L'importazione di marshmelloVPN vuole comunque una risposta del server entro 30 secondi; se non arriva torna indietro, il tunnel integrato resta com'era e si riprova dopo 24 ore.
+- marshmelloVPN installata ma senza un tunnel suo (passaggio mai arrivato in fondo: né migrato.txt né vpn.conf) non conta più come «la VPN la gestisce marshmelloVPN». Il tunnel integrato si riaccende ancora e il passaggio si rifà. Se il gestore dei servizi di Windows non risponde, il profilo della VPN integrata non si mette da parte.
+- Il servizio del tunnel integrato si riavvia da solo se cade per un errore: dopo 5 secondi, 30 secondi e poi ogni minuto, con il conto che si azzera dopo 24 ore. È la stessa regola del servizio di marshmelloVPN. Vale dalla prossima volta che RdpManager crea il servizio, cioè quando accende la VPN con una configurazione nuova.
+
 ## 1.26.1 (16/12/2026)
 
 **Linux: un DNS che non risponde non tiene giù la VPN**

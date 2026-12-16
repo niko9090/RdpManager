@@ -89,12 +89,20 @@ public sealed record VpnMigrationMarker(string State, DateTime WhenUtc, string R
 }
 
 /// <summary>Quello che serve sapere per decidere se avviare il passaggio.</summary>
+/// <param name="ClientImportFailed">
+/// marshmelloVPN è installata ma senza un tunnel suo: l'importazione è fallita ed è tornata indietro, o non è mai arrivata
+/// in fondo (né migrato.txt né vpn.conf). Il passaggio si rifà.
+/// </param>
 /// <param name="OldTunnelHealthy">
 /// Il tunnel integrato ha parlato col server da poco (handshake negli ultimi minuti, dal suo stato.txt): la configurazione che
 /// marshmelloVPN erediterà è quella buona. Subito dopo un aggiornamento o un cambio di chiave non lo è ancora: si aspetta.
 /// </param>
+/// <param name="OldTunnelUnhealthySinceUtc">
+/// Da quando il tunnel integrato è acceso ma non sano: la prima volta che lo si è visto così, ricordata in un file. Null se è
+/// sano, se è spento (spento dall'utente non è «non sano») o se non si sa.
+/// </param>
 public sealed record VpnMigrationFacts(bool OldServiceExists, bool ClientServiceExists, bool OldConfExists, VpnMigrationMarker? Marker,
-    bool ClientImportFailed = false, bool OldTunnelHealthy = true);
+    bool ClientImportFailed = false, bool OldTunnelHealthy = true, DateTime? OldTunnelUnhealthySinceUtc = null);
 
 /// <summary>Lato utente: decide se chiedere il passaggio e lo chiede al servizio (<c>sc start RdpManagerVpn --migra</c>). Nessuna domanda.</summary>
 public static class VpnMigrationTrigger
@@ -107,6 +115,11 @@ public static class VpnMigrationTrigger
     public static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(15);
     /// <summary>Handshake del tunnel integrato più recente di così = tunnel sano (WireGuard lo rinnova ogni 2 minuti).</summary>
     public static readonly TimeSpan HealthyWindow = TimeSpan.FromMinutes(5);
+    /// <summary>
+    /// Un tunnel integrato che non è sano da così tanto non migliora aspettando: il passaggio si fa lo stesso (la
+    /// configurazione la controlla il passaggio, <see cref="VpnMigrator.OldConfigProblem"/>).
+    /// </summary>
+    public static readonly TimeSpan UnhealthyWait = TimeSpan.FromHours(24);
 
     /// <summary>Il tunnel integrato ha fatto l'handshake da poco (dal suo stato.txt, leggibile da tutti).</summary>
     public static bool IsOldTunnelHealthy(string programData, DateTime nowUtc) =>
@@ -114,8 +127,8 @@ public static class VpnMigrationTrigger
 
     /// <summary>
     /// Vecchio servizio presente, marshmelloVPN assente, configurazione del vecchio tunnel presente e nessun tentativo
-    /// fallito nelle ultime 24 ore (né uno in corso). Unica eccezione per marshmelloVPN già installata: la sua importazione
-    /// era fallita e il vecchio tunnel è ancora lì (si riprova: l'importazione si può rifare).
+    /// fallito nelle ultime 24 ore (né uno in corso). Unica eccezione per marshmelloVPN già installata: senza un tunnel suo
+    /// (importazione fallita o mai fatta) e col vecchio tunnel ancora lì si riprova (l'importazione si può rifare).
     /// </summary>
     public static bool ShouldTrigger(VpnMigrationFacts f, DateTime nowUtc)
     {
@@ -123,8 +136,9 @@ public static class VpnMigrationTrigger
             return false;
         if (f.ClientServiceExists && !f.ClientImportFailed)
             return false;
-        // Solo con il tunnel integrato che funziona: marshmelloVPN eredita la sua configurazione (chiave e indirizzo).
-        if (!f.OldTunnelHealthy)
+        // Con il tunnel integrato che funziona: marshmelloVPN eredita la sua configurazione (chiave e indirizzo). Se non
+        // funziona da 24 ore si passa lo stesso: aspettare non serve più, e la configurazione la controlla il passaggio.
+        if (!f.OldTunnelHealthy && !(f.OldTunnelUnhealthySinceUtc is { } since && nowUtc - since >= UnhealthyWait))
             return false;
         if (f.Marker is { } m)
         {
@@ -139,13 +153,82 @@ public static class VpnMigrationTrigger
 
     /// <param name="programData">%ProgramData%\RdpManager.</param>
     /// <param name="commonAppData">%ProgramData%.</param>
-    public static VpnMigrationFacts Gather(IVpnServiceControl control, string programData, string commonAppData, DateTime? nowUtc = null) => new(
-        MarshmelloVpnInstall.OldTunnelExists(control),
-        MarshmelloVpnInstall.IsInstalled(control),
-        File.Exists(VpnPaths.Conf(programData, VpnDefaults.TunnelName)),
-        VpnMigrationMarker.Read(VpnMigrationPaths.Marker(programData)),
-        File.Exists(MarshmelloVpnInstall.MigrationFailedFile(commonAppData)) && !File.Exists(MarshmelloVpnInstall.MigratedFile(commonAppData)),
-        IsOldTunnelHealthy(programData, nowUtc ?? DateTime.UtcNow));
+    /// <param name="unhealthyMarkPath">
+    /// Dove ricordare la prima volta che il tunnel integrato era acceso ma non sano (un file dell'utente; null = non si
+    /// ricorda, e il passaggio aspetta sempre il tunnel sano).
+    /// </param>
+    public static VpnMigrationFacts Gather(IVpnServiceControl control, string programData, string commonAppData, DateTime? nowUtc = null,
+        string? unhealthyMarkPath = null)
+    {
+        var now = nowUtc ?? DateTime.UtcNow;
+        var installed = MarshmelloVpnInstall.IsInstalled(control);
+        var healthy = IsOldTunnelHealthy(programData, now);
+        return new(
+            MarshmelloVpnInstall.OldTunnelExists(control),
+            installed,
+            File.Exists(VpnPaths.Conf(programData, VpnDefaults.TunnelName)),
+            VpnMigrationMarker.Read(VpnMigrationPaths.Marker(programData)),
+            MarshmelloVpnInstall.ImportFailedAndRolledBack(commonAppData) || (installed && !MarshmelloVpnInstall.HasOwnTunnel(commonAppData)),
+            healthy,
+            healthy ? Healthy(unhealthyMarkPath)
+            : OldTunnelRunning(control) ? UnhealthySince(unhealthyMarkPath, now)
+            : null);
+    }
+
+    /// <summary>Il servizio del tunnel integrato è acceso, si sta accendendo o è in errore: è in uso, non spento dall'utente.</summary>
+    private static bool OldTunnelRunning(IVpnServiceControl control)
+    {
+        try
+        {
+            return control.Query(WireGuardNtTunnel.ServiceName) is TunnelState.Acceso or TunnelState.InAvvio or TunnelState.Errore;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Il tunnel integrato è sano: la prima volta «non sano» ricordata non vale più.</summary>
+    private static DateTime? Healthy(string? markPath)
+    {
+        if (markPath is not null)
+        {
+            try
+            {
+                File.Delete(markPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Da quando il tunnel integrato è acceso ma non sano: la prima volta che lo si è visto così, scritta in
+    /// <paramref name="markPath"/> (adesso, se non c'era). Non l'ultimo handshake di stato.txt: un tunnel appena riacceso
+    /// dopo giorni da spento non è «non sano da giorni». Null senza file o se non si scrive.
+    /// </summary>
+    internal static DateTime? UnhealthySince(string? markPath, DateTime nowUtc)
+    {
+        if (markPath is null)
+            return null;
+        try
+        {
+            if (File.Exists(markPath)
+                && DateTime.TryParse(File.ReadAllText(markPath).Trim(), CultureInfo.InvariantCulture,
+                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var read)
+                && read <= nowUtc)
+                return DateTime.SpecifyKind(read, DateTimeKind.Utc);
+            Directory.CreateDirectory(Path.GetDirectoryName(markPath)!);
+            File.WriteAllText(markPath, nowUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+            return nowUtc;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Avvia il vecchio servizio con <c>--migra</c>. Se è già acceso prima lo ferma (Windows non consegna gli argomenti a un
@@ -196,10 +279,14 @@ public static class VpnMigrationTrigger
 
     /// <summary>Controllo completo: raccoglie i fatti, decide e, se serve, chiede il passaggio.</summary>
     public static bool TryRun(IVpnServiceControl control, string programData, string commonAppData, DateTime nowUtc, Action<string> log,
-        Action<TimeSpan>? sleep = null)
+        Action<TimeSpan>? sleep = null, string? unhealthyMarkPath = null)
     {
-        var facts = Gather(control, programData, commonAppData, nowUtc);
-        return ShouldTrigger(facts, nowUtc) && Request(control, log, sleep: sleep);
+        var facts = Gather(control, programData, commonAppData, nowUtc, unhealthyMarkPath);
+        if (!ShouldTrigger(facts, nowUtc))
+            return false;
+        if (!facts.OldTunnelHealthy)
+            log("Il tunnel integrato non parla col server da più di 24 ore: chiedo lo stesso il passaggio a marshmelloVPN.");
+        return Request(control, log, sleep: sleep);
     }
 }
 
@@ -259,6 +346,28 @@ public sealed class VpnMigrator(IMigraDownloader downloader, IMigraRunner runner
     public Func<bool> ClientDetected { get; init; } = () => false;
     /// <summary>A che punto si è, per la finestra di avanzamento: testo e percentuale (null = indeterminato).</summary>
     public Action<string, int?>? Status { get; init; }
+    /// <summary>
+    /// Controllo della configurazione del tunnel integrato prima del passaggio: null se va bene, se no il motivo
+    /// (<see cref="OldConfigProblem"/>; nelle prove e predefinito: sempre bene).
+    /// </summary>
+    public Func<string?> CheckOldConfig { get; init; } = () => null;
+
+    /// <summary>
+    /// La configurazione del tunnel integrato, che marshmelloVPN erediterà, si legge ed è valida (chiavi comprese)? Null se
+    /// va bene, se no il motivo (senza segreti). Col tunnel che non parla col server da 24 ore è l'unica garanzia che resta.
+    /// </summary>
+    public static string? OldConfigProblem(string confPath)
+    {
+        try
+        {
+            var errors = WireGuardConfig.Parse(File.ReadAllText(confPath)).Validate();
+            return errors.Count == 0 ? null : "la configurazione del tunnel integrato non è valida: " + string.Join(" ", errors);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
+        {
+            return "la configurazione del tunnel integrato non si legge: " + ex.Message;
+        }
+    }
 
     public async Task<VpnMigrationResult> RunAsync(CancellationToken ct = default)
     {
@@ -290,6 +399,8 @@ public sealed class VpnMigrator(IMigraDownloader downloader, IMigraRunner runner
 
     private async Task<VpnMigrationResult> RunCoreAsync(DateTime started, CancellationToken ct)
     {
+        if (!InstallOnly && CheckOldConfig() is { } problem)
+            return new VpnMigrationResult(false, "Passaggio a marshmelloVPN non fatto: " + problem);
         int code;
         if (!InstallOnly && InstalledClientExe() is { } exe && File.Exists(exe))
         {
@@ -568,6 +679,7 @@ public static class VpnMigrateCommand
             PrepareFolder = VpnFiles.RecreateAdminOnlyDirectory,
             MarkerPath = VpnMigrationPaths.Marker(programData),
             InstalledClientExe = () => MarshmelloVpnInstall.InstallLocation() is { } dir ? Path.Combine(dir, MarshmelloVpnInstall.ExeName) : null,
+            CheckOldConfig = () => VpnMigrator.OldConfigProblem(VpnPaths.Conf(programData, VpnDefaults.TunnelName)),
         };
         var result = migrator.RunAsync().GetAwaiter().GetResult();
         return result.Success ? 0 : 1;

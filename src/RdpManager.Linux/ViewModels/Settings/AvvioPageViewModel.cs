@@ -7,7 +7,7 @@ namespace RdpManager.Linux.ViewModels.Settings;
 public sealed class AvvioPageViewModel : SettingsPageViewModel
 {
     private readonly AppSettings _settings;
-    private bool _reopen, _history, _verbose;
+    private bool _reopen, _history, _verbose, _startAtLogin;
 
     private readonly string _rolePath;
     private readonly AppRole _initialRole;
@@ -23,6 +23,7 @@ public sealed class AvvioPageViewModel : SettingsPageViewModel
         _reopen = settings.ReopenSessionsOnStartup;
         _history = settings.HistoryEnabled;
         _verbose = settings.VerboseLog;
+        _startAtLogin = settings.StartAtLogin;
         OpenLogFolderCommand = new RelayCommand(() => shell?.OpenFolder(AppLog.Default?.Directory ?? AppLog.DefaultDirectory));
         OpenDataFolderCommand = new RelayCommand(() => shell?.OpenFolder(Path.GetDirectoryName(Path.GetFullPath(dataFilePath))!));
     }
@@ -40,6 +41,13 @@ public sealed class AvvioPageViewModel : SettingsPageViewModel
     public bool HistoryEnabled { get => _history; set => Set(ref _history, value); }
 
     public bool VerboseLog { get => _verbose; set => Set(ref _verbose, value); }
+
+    /// <summary>«Avvia all'accesso» (nascosto nell'area di notifica), con la VPN automatica o il ruolo «Gestore marshmelloVPN».</summary>
+    public bool StartAtLogin { get => _startAtLogin; set => Set(ref _startAtLogin, value); }
+
+    public string StartAtLoginNote =>
+        "Con la connessione automatica della VPN attiva o col ruolo «Gestore marshmelloVPN»: dopo un riavvio RdpManager si apre "
+        + "da solo nell'area di notifica e la VPN si riaccende. Spento, la voce in ~/.config/autostart si toglie.";
 
     /// <summary>Ruolo dell'installazione (indice in <see cref="RoleChoices"/>): «Desktop remoto + VPN» o «Gestore VPN».</summary>
     public int RoleIndex
@@ -61,6 +69,7 @@ public sealed class AvvioPageViewModel : SettingsPageViewModel
         _settings.ReopenSessionsOnStartup = ReopenSessionsOnStartup;
         _settings.HistoryEnabled = HistoryEnabled;
         _settings.VerboseLog = VerboseLog;
+        _settings.StartAtLogin = StartAtLogin;
         // Si scrive solo se è cambiato (o se il file non c'era e si è scelto qualcosa di diverso dal predefinito).
         if (_role != _initialRole)
             AppRoleStore.Save(_role, _rolePath);

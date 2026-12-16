@@ -14,16 +14,28 @@ namespace RdpManager.Platform.Linux;
 /// risponde resta; se è il collegamento via HTTPS senza averlo scelto, dopo <see cref="UdpRetryAfter"/> riprova l'UDP una
 /// volta sola. Un cambio di rete stabile fa ripartire dal primo modo (solo NetworkManager). Il tunnel passa via HTTPS solo
 /// se il ponte apre il WebSocket (<see cref="LinuxWireGuard.BridgeOpenTimeout"/>); se no il relay conta come provato a
-/// vuoto e il tunnel resta com'è. Con wg-quick ogni cambio chiede la password: al massimo due per accensione chiesta, il
-/// passaggio via HTTPS e, se il ponte poi non risponde per 30 s, il ritorno all'UDP.
+/// vuoto e il tunnel resta com'è. Con wg-quick ogni cambio chiede la password: prima di lasciare l'UDP si cerca di nuovo
+/// l'indirizzo del server (se è cambiato basta cambiare l'endpoint), poi il passaggio via HTTPS e, se il ponte non
+/// risponde per 30 s, il ritorno all'UDP.
+/// </para>
+/// <para>
+/// Non si arrende: un'accensione fallita si riprova dopo <see cref="RetryDelays"/> (1, 2, 5 e 15 minuti, poi ogni 15
+/// minuti per sempre); il conto si azzera quando il tunnel risulta acceso, al cambio di rete e con <see cref="RetryNow"/>
+/// («Ricollega»). Con wg-quick ogni comando chiede la password: il supervisore ne chiede al massimo
+/// <see cref="PasswordPack"/> per «pacchetto», che si rinnova a ogni cambio di rete, dopo <see cref="PasswordPackRenewal"/>
+/// dall'ultima richiesta, con un'accensione fatta da altri e con «Ricollega». Una password annullata o scaduta conta. A
+/// pacchetto finito si avvisa una volta (<see cref="StoppedNotice"/>, <see cref="WaitingForUser"/>).
+/// </para>
+/// <para>
+/// Se il tunnel non si può verificare (<see cref="LinuxWireGuard.RespondsAsync"/> dà null: né ping né prova TCP) per
+/// <see cref="UnverifiedWait"/>, con NetworkManager si prova il modo dopo, al massimo ogni <see cref="UnverifiedRoundGap"/>;
+/// con wg-quick no (chiederebbe la password senza sapere se serve).
 /// </para>
 /// <para>
 /// Senza rete (nessun gateway IPv4) il tentativo non avanza. Si supervisiona solo un profilo della VPN di RdpManager
 /// (indirizzo in <see cref="VpnDefaults.Network"/>, AllowedIPs senza /0): con gli altri, come nella 1.23.0, si riaccende
 /// soltanto il tunnel caduto.
 /// </para>
-/// Non insiste: dopo <see cref="MaxFailures"/> tentativi falliti di fila smette (ogni tentativo con wg-quick chiede la
-/// password) finché la VPN non risulta di nuovo accesa o si chiama <see cref="Reset"/>.
 /// <para>
 /// Una risposta «senza relay» (404, 400, 426) toglie il relay dal giro per <see cref="VpnRelay.MissingRetryAfter"/>: 2
 /// minuti, o un'ora con «sempre via HTTPS» e l'UDP che risponde. Passati i 2 minuti, se il tunnel in UDP non risponde, si
@@ -38,8 +50,6 @@ namespace RdpManager.Platform.Linux;
 public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> loadProfile, Func<bool>? toolsPresent = null,
     Func<DateTime>? utcNow = null, Func<LinuxLocalNetwork>? localNetwork = null, Action<string>? log = null)
 {
-    public const int MaxFailures = 3;
-
     public static readonly TimeSpan FastCheck = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan SlowCheck = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan EmptyCyclePause = TimeSpan.FromMinutes(2);
@@ -49,6 +59,28 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
 
     /// <summary>Fuori da un tentativo basta un handshake più giovane di così (WireGuard lo rinnova ogni 2 minuti).</summary>
     public static readonly TimeSpan FreshHandshake = TimeSpan.FromSeconds(180);
+
+    /// <summary>Attese dopo un'accensione fallita: 1, 2, 5 e 15 minuti, poi 15 minuti per sempre.</summary>
+    public static readonly IReadOnlyList<TimeSpan> RetryDelays =
+        [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15)];
+
+    /// <summary>wg-quick: le richieste della password che il supervisore può fare in un pacchetto.</summary>
+    public const int PasswordPack = 2;
+
+    /// <summary>wg-quick: il pacchetto si rinnova dopo così dall'ultima richiesta (o dallo stop), oltre che al cambio di rete.</summary>
+    public static readonly TimeSpan PasswordPackRenewal = TimeSpan.FromHours(1);
+
+    /// <summary>Un tunnel che non si può verificare per così tanto è «da verificare» (vedi <see cref="UnverifiedRoundGap"/>).</summary>
+    public static readonly TimeSpan UnverifiedWait = TimeSpan.FromMinutes(5);
+
+    /// <summary>Con un tunnel da verificare (NetworkManager) si cambia modo al massimo così spesso.</summary>
+    public static readonly TimeSpan UnverifiedRoundGap = TimeSpan.FromMinutes(15);
+
+    /// <summary>wg-quick a pacchetto finito: l'avviso, una volta, con il pulsante «Ricollega».</summary>
+    public const string StoppedNotice = "VPN ferma: premi Ricollega.";
+
+    /// <summary>L'attesa dopo <paramref name="failures"/> accensioni fallite di fila (da 1).</summary>
+    public static TimeSpan RetryDelay(int failures) => RetryDelays[Math.Clamp(failures - 1, 0, RetryDelays.Count - 1)];
 
     private readonly Func<bool> _toolsPresent = toolsPresent ?? (() => LinuxWireGuardInstall.ToolsPresent(LinuxTools.Exists));
     private readonly Func<DateTime> _now = utcNow ?? (() => DateTime.UtcNow);
@@ -76,25 +108,73 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
     private LinuxLocalNetwork _startNetwork = LinuxLocalNetwork.None;
     private DateTime? _networkChangedSince;
     private DateTime? _lastNetworkRestart;
+    private DateTime? _retryAt;                       // tunnel spento: la prossima accensione non prima di così
+    private LinuxLocalNetwork? _downNetwork;          // la rete dell'ultima accensione fallita
+    private int _passwordsUsed;                       // wg-quick: richieste della password di questo pacchetto
+    private DateTime? _packMark;                      // l'ultima richiesta della password, o lo stop: da qui l'ora del rinnovo
+    private bool _stoppedTold;                        // l'avviso «VPN ferma» c'è già (fino a un pacchetto nuovo)
+    private volatile bool _waitingForUser;
+    private int _retryRequested;                      // «Ricollega», dal thread dell'interfaccia
+    private string? _reapplyAddress;                  // wg-quick: l'indirizzo nuovo dalla riconferma, da mettere nel tunnel
+    private bool _reapplyTold;
+    private DateTime? _endpointCheckedFor;            // il tentativo dell'UDP per cui si è già cercato di nuovo l'indirizzo
+    private DateTime? _unverifiedSince;               // da allora il tunnel non si può verificare
+    private DateTime? _blindRoundAt;                  // l'ultimo cambio di modo con il tunnel da verificare
+    private bool _blindTold;
 
+    /// <summary>Accensioni fallite di fila.</summary>
     public int Failures => _failures;
 
     /// <summary>Quando rifare il controllo: <see cref="FastCheck"/> finché il tunnel non risponde, se no <see cref="SlowCheck"/>.</summary>
     public TimeSpan NextCheck { get; private set; } = SlowCheck;
 
-    public void Reset()
+    /// <summary>wg-quick: il pacchetto delle password è finito e la VPN non va. L'app mostra il pulsante «Ricollega».</summary>
+    public bool WaitingForUser
     {
-        _failures = 0;
-        _warnedMissingTools = false;
+        get => _waitingForUser;
+        private set => _waitingForUser = value;
     }
+
+    /// <summary>
+    /// «Ricollega»: al prossimo giro si riprova subito, senza attese e con un pacchetto nuovo di richieste della password.
+    /// Si può chiamare da qualunque thread.
+    /// </summary>
+    public void RetryNow() => Interlocked.Exchange(ref _retryRequested, 1);
+
+    /// <summary>
+    /// La riconferma ha dato a questo PC un altro indirizzo e il tunnel acceso è di wg-quick: al prossimo giro lo si
+    /// riaccende col profilo nuovo (<see cref="LinuxWireGuard.RecycleAsync"/>: due richieste della password, dentro il
+    /// pacchetto). Se il pacchetto non basta resta da fare, con un avviso una volta.
+    /// </summary>
+    public void RequestReapply(string address)
+    {
+        _reapplyAddress = address;
+        _reapplyTold = false;
+    }
+
+    /// <summary>L'avviso per un indirizzo nuovo che con wg-quick per ora non si mette nel tunnel.</summary>
+    public static string ReapplyNotice(string address) =>
+        "Il server di marshmelloVPN ha dato a questo PC un nuovo indirizzo (" + address + "): spegni e riaccendi marshmelloVPN per usarlo.";
 
     /// <summary>Un giro di controllo. Restituisce una riga da mostrare ("" = niente da dire).</summary>
     public async Task<string> TickAsync(CancellationToken ct = default)
     {
         NextCheck = SlowCheck;
+        var now = _now();
+        if (Interlocked.Exchange(ref _retryRequested, 0) == 1)
+        {
+            _log("VPN: «Ricollega»: riprovo subito.");
+            _failures = 0;
+            _retryAt = null;
+            _warnedMissingTools = false;
+            RenewPack(null);
+        }
         var profile = loadProfile();
-        if (!VpnProvisioning.ShouldAutoConnect(profile) || vpn.StoppedByUser || _failures >= MaxFailures)
+        if (!VpnProvisioning.ShouldAutoConnect(profile) || vpn.StoppedByUser)
+        {
+            WaitingForUser = false;
             return "";
+        }
 
         var nm = await vpn.GetBackendAsync(ct).ConfigureAwait(false) == LinuxVpnBackend.NetworkManager;
         if (!nm && !_toolsPresent())
@@ -107,48 +187,140 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         _warnedMissingTools = false;
 
         var config = profile.ToConfig();
-        var now = _now();
+        if (!nm && _packMark is { } mark && now - mark >= PasswordPackRenewal)
+            RenewPack("è passata un'ora");
         // Un solo giro di ricerche per controllo: se si provano più modi, l'UDP e il relay cercano i loro indirizzi insieme e
         // tutto il controllo non aspetta il DNS più di LinuxWireGuard.LookupBudget.
         _lookups = vpn.NewLookups(ct);
         if (!await vpn.IsConnectedAsync(ct).ConfigureAwait(false))
-        {
-            var dropped = _wasConnected;
-            _wasConnected = false;
-            var result = await vpn.EnsureConnectedAsync(config, ct, _lookups).ConfigureAwait(false);
-            if (result.NameUnresolved)
-            {
-                // Il DNS non risponde: non è un tentativo fallito (non si smette dopo tre), si riprova fra 30 s e quando la
-                // rete cambia (l'app richiama subito). L'avviso una volta sola.
-                NextCheck = VpnEndpointResolver.RetryDelay;
-                if (_unresolvedTold)
-                    return "";
-                _unresolvedTold = true;
-                return "VPN non collegata: " + result.Message + " " + RetryText;
-            }
-            if (!result.Success)
-            {
-                _failures++;
-                return "VPN non collegata: " + result.Message;
-            }
-            _failures = 0;
-            _unresolvedTold = false;
-            _wasConnected = true;
-            Follow(now);
-            NextCheck = FastCheck;
-            return (dropped ? "VPN ricollegata" : "VPN collegata") + (vpn.CurrentPath == LinuxVpnPath.Relay ? " via HTTPS." : ".");
-        }
+            return await ReconnectAsync(config, nm, now, ct).ConfigureAwait(false);
 
+        // Acceso: il conto delle accensioni fallite si azzera.
         _failures = 0;
+        _retryAt = null;
+        _downNetwork = null;
         _wasConnected = true;
+        if (vpn.StartCount != _followed)
+        {
+            // Accesa da altri (pannello, sessione, importazione) o trovata accesa all'avvio (magari sul ponte morto con l'app
+            // di prima): si segue da capo, con un pacchetto nuovo di richieste della password, e il profilo è già quello nuovo.
+            Follow(now);
+            RenewPack(null);
+            _reapplyAddress = null;
+        }
+        if (_reapplyAddress is not null)
+        {
+            if (nm)
+                _reapplyAddress = null; // con NetworkManager l'ha già fatto la riconferma
+            else
+                return await ReapplyAsync(config, now, ct).ConfigureAwait(false);
+        }
         if (!Supervised(config))
             return ""; // un profilo non della VPN di RdpManager: come nella 1.23.0, solo riaccensione se cade
-        if (vpn.StartCount != _followed)
-            Follow(now); // accesa da altri, o trovata accesa all'avvio (magari sul ponte morto con l'app di prima)
         var notice = await SuperviseAsync(config, nm, now, ct).ConfigureAwait(false);
         if (_networkChangedSince is not null && NextCheck > NetworkChangeDelay)
             NextCheck = NetworkChangeDelay;
         return notice;
+    }
+
+    /// <summary>
+    /// Il tunnel è spento: lo si accende. Dopo un tentativo fallito si aspetta <see cref="RetryDelay"/>; un cambio di rete fa
+    /// riprovare subito. Con wg-quick ogni tentativo è una richiesta della password, nel pacchetto.
+    /// </summary>
+    private async Task<string> ReconnectAsync(WireGuardConfig config, bool nm, DateTime now, CancellationToken ct)
+    {
+        var dropped = _wasConnected;
+        _wasConnected = false;
+        var network = _network();
+        if (_retryAt is not null && _downNetwork is { } lastDown && LinuxLocalNetwork.IsChange(lastDown, network))
+        {
+            _log("VPN: la rete è cambiata: riprovo subito ad accenderla.");
+            _failures = 0;
+            _retryAt = null;
+            RenewPack(null);
+        }
+        if (_retryAt is { } at && now < at)
+        {
+            NextCheck = Clamp(at - now);
+            return "";
+        }
+        if (!nm && !HasPasswords(1))
+            return Stopped(now);
+        var asked = vpn.PkexecCount;
+        var result = await vpn.EnsureConnectedAsync(config, ct, _lookups).ConfigureAwait(false);
+        Spend(vpn.PkexecCount - asked, now);
+        if (result.NameUnresolved)
+        {
+            // Il DNS non risponde: non è un tentativo fallito (nessuna attesa più lunga), si riprova fra 30 s e quando la
+            // rete cambia (l'app richiama subito). L'avviso una volta sola.
+            NextCheck = VpnEndpointResolver.RetryDelay;
+            if (_unresolvedTold)
+                return "";
+            _unresolvedTold = true;
+            return "VPN non collegata: " + result.Message + " " + RetryText;
+        }
+        if (!result.Success)
+        {
+            _failures++;
+            var delay = RetryDelay(_failures);
+            _retryAt = now + delay;
+            _downNetwork = network;
+            NextCheck = Clamp(delay);
+            var line = "VPN non collegata: " + result.Message;
+            if (!nm && !HasPasswords(1))
+            {
+                _log(line);
+                var stop = Stopped(now);
+                return stop.Length > 0 ? line + " " + stop : line;
+            }
+            line += " Riprovo fra " + Minutes(delay) + ".";
+            _log(line);
+            return line;
+        }
+        _failures = 0;
+        _retryAt = null;
+        _downNetwork = null;
+        _unresolvedTold = false;
+        _wasConnected = true;
+        Follow(now);
+        NextCheck = FastCheck;
+        return (dropped ? "VPN ricollegata" : "VPN collegata") + (vpn.CurrentPath == LinuxVpnPath.Relay ? " via HTTPS." : ".");
+    }
+
+    /// <summary>
+    /// wg-quick, indirizzo nuovo dalla riconferma: il tunnel si riaccende col profilo nuovo, due richieste della password
+    /// dentro il pacchetto. Se il pacchetto non basta resta da fare (un avviso, una volta) e intanto non si cambia modo: col
+    /// vecchio indirizzo il server non risponde comunque.
+    /// </summary>
+    private async Task<string> ReapplyAsync(WireGuardConfig config, DateTime now, CancellationToken ct)
+    {
+        var address = _reapplyAddress!;
+        if (!HasPasswords(2))
+        {
+            if (_reapplyTold)
+                return "";
+            _reapplyTold = true;
+            _log("VPN: il server ha dato a questo PC l'indirizzo " + address + ": con wg-quick riaccendere il tunnel chiede la "
+                 + "password due volte e il pacchetto non basta: lo faccio al prossimo (fra un'ora, al cambio di rete o con «Ricollega»).");
+            return ReapplyNotice(address);
+        }
+        _reapplyAddress = null;
+        _log("VPN: il server ha dato a questo PC l'indirizzo " + address + ": riaccendo il tunnel col profilo nuovo "
+             + "(con wg-quick pkexec chiede la password due volte).");
+        var before = vpn.PkexecCount;
+        var r = await vpn.RecycleAsync(config, ct).ConfigureAwait(false);
+        Spend(vpn.PkexecCount - before, now);
+        _followed = vpn.StartCount; // la riaccensione è del supervisore: non rinnova il pacchetto
+        NextCheck = FastCheck;
+        if (r.Success)
+        {
+            Follow(now);
+            return "VPN aggiornata: il server ha dato a questo PC l'indirizzo " + address + ".";
+        }
+        if (await vpn.IsConnectedAsync(ct).ConfigureAwait(false))
+            _reapplyAddress = address; // lo spegnimento non è riuscito: il tunnel è quello di prima, resta da fare
+        _log("VPN: il nuovo indirizzo di questo PC non è stato applicato al tunnel: " + r.Message);
+        return "VPN non aggiornata col nuovo indirizzo: " + r.Message;
     }
 
     /// <summary>Un'accensione nuova: si ricomincia a seguirla da capo, con controlli ravvicinati finché il tunnel risponde.</summary>
@@ -171,6 +343,58 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         _unresolvedTold = false;
         _startNetwork = _network();
         _networkChangedSince = null;
+        _endpointCheckedFor = null;
+        _unverifiedSince = null;
+        _blindRoundAt = null;
+        _blindTold = false;
+        WaitingForUser = false;
+        _stoppedTold = false;
+    }
+
+    /// <summary>
+    /// Un pacchetto nuovo di richieste della password (wg-quick): i passaggi via HTTPS e il ritorno all'UDP tornano nel
+    /// giro, che riparte da capo. Una riga nel registro solo se il pacchetto di prima era servito.
+    /// </summary>
+    private void RenewPack(string? why)
+    {
+        var used = _passwordsUsed > 0 || _gaveUp || WaitingForUser;
+        _passwordsUsed = 0;
+        _packMark = null;
+        _stoppedTold = false;
+        WaitingForUser = false;
+        _relaySwitchUsed = false;
+        _udpRestoreUsed = false;
+        _gaveUp = false;
+        _tried.Clear();
+        _pauseUntil = null;
+        if (used && why is not null)
+            _log($"VPN: {why}: con wg-quick posso di nuovo chiedere la password (al massimo {PasswordPack} volte).");
+    }
+
+    private bool HasPasswords(int needed) => _passwordsUsed + needed <= PasswordPack;
+
+    /// <summary>Conta le richieste della password fatte (i comandi pkexec del supervisore).</summary>
+    private void Spend(int requests, DateTime now)
+    {
+        if (requests <= 0)
+            return;
+        _passwordsUsed += requests;
+        _packMark = now;
+    }
+
+    /// <summary>
+    /// wg-quick: servirebbe un'altra richiesta della password ma il pacchetto è finito, o non c'è altro da provare. Si
+    /// aspetta il rinnovo (un'ora, il cambio di rete) o «Ricollega»; l'avviso una volta per pacchetto.
+    /// </summary>
+    private string Stopped(DateTime now)
+    {
+        WaitingForUser = true;
+        _packMark ??= now;
+        if (_stoppedTold)
+            return "";
+        _stoppedTold = true;
+        _log("VPN: con wg-quick per ora non chiedo altre password: riprovo fra un'ora, al cambio di rete o con «Ricollega».");
+        return StoppedNotice;
     }
 
     /// <summary>
@@ -202,6 +426,22 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         }
 
         var responds = await vpn.RespondsAsync(config, _attemptStart ?? now - FreshHandshake, ct).ConfigureAwait(false);
+        if (responds is null)
+        {
+            _unverifiedSince ??= now;
+            if (await UnverifiedRoundAsync(config, nm, now, ct).ConfigureAwait(false) is { } blind)
+                return blind;
+        }
+        else
+        {
+            _unverifiedSince = null;
+            _blindTold = false;
+        }
+        if (responds == true)
+        {
+            WaitingForUser = false;
+            _stoppedTold = false;
+        }
         if (responds == true && mode == LinuxVpnPath.Udp)
             _udpAnswered = true;
         if (responds == true && mode == LinuxVpnPath.Relay)
@@ -292,7 +532,55 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         }
         if (now - _attemptStart.Value < AttemptTimeout(mode))
             return "";
+        if (!nm && mode == LinuxVpnPath.Udp && _endpointCheckedFor != _attemptStart
+            && await RefreshEndpointAsync(config, now, ct).ConfigureAwait(false) is { } refreshed)
+            return refreshed;
         return await NextModeAsync(config, nm, now, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// wg-quick, l'UDP non risponde: prima di cambiare modo si cerca di nuovo l'indirizzo del server. Se è cambiato si cambia
+    /// solo l'endpoint (una richiesta della password, nel pacchetto) e l'UDP ha di nuovo i suoi 20 s. Null: stesso
+    /// indirizzo, o niente da fare.
+    /// </summary>
+    private async Task<string?> RefreshEndpointAsync(WireGuardConfig config, DateTime now, CancellationToken ct)
+    {
+        _endpointCheckedFor = _attemptStart;
+        if (!HasPasswords(1))
+            return null;
+        var before = vpn.PkexecCount;
+        var r = await vpn.RefreshEndpointAsync(config, ct, _lookups).ConfigureAwait(false);
+        Spend(vpn.PkexecCount - before, now);
+        if (r is null)
+            return null;
+        _attemptStart = now;
+        _endpointCheckedFor = now;
+        NextCheck = FastCheck;
+        return r.Success ? "" : "VPN non collegata: " + r.Message;
+    }
+
+    /// <summary>
+    /// Il tunnel non si può verificare (né ping né prova TCP) da <see cref="UnverifiedWait"/>: con NetworkManager si prova il
+    /// modo dopo, al massimo ogni <see cref="UnverifiedRoundGap"/>. Con wg-quick no: cambiare modo alla cieca chiederebbe la
+    /// password senza sapere se serve (una riga nel registro). Null: niente da fare adesso.
+    /// </summary>
+    private async Task<string?> UnverifiedRoundAsync(WireGuardConfig config, bool nm, DateTime now, CancellationToken ct)
+    {
+        if (_unverifiedSince is not { } since || now - since < UnverifiedWait || _pauseUntil is not null || _gaveUp
+            || !_network().HasIpv4Gateway || (_blindRoundAt is { } last && now - last < UnverifiedRoundGap))
+            return null;
+        if (!nm)
+        {
+            if (!_blindTold)
+                _log("VPN: da 5 minuti non riesco a verificare che il tunnel risponda (né ping né prova TCP): con wg-quick non "
+                     + "cambio modo alla cieca, per non chiedere la password.");
+            _blindTold = true;
+            return null;
+        }
+        _blindRoundAt = now;
+        _log("VPN: da 5 minuti non riesco a verificare che il tunnel risponda (né ping né prova TCP): provo il modo dopo.");
+        _attemptStart ??= now;
+        return await NextModeAsync(config, nm, now, ct, relayFailed: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -309,6 +597,8 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
             .Select(m => (LinuxVpnPath?)m).FirstOrDefault();
         if (next is { } mode)
         {
+            if (!nm && !HasPasswords(1))
+                return GiveUp(current, now);
             if (!_unresolvedTold) // senza l'indirizzo del server il giro si ripete ogni 30 s: nel registro basta la prima volta
                 _log($"VPN: {why}provo {Name(mode)}.");
             return await SwitchAsync(config, mode, nm, now, ct).ConfigureAwait(false);
@@ -317,17 +607,13 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         var unresolved = _nameUnresolved;
         if (!nm && current == LinuxVpnPath.Relay && !_udpRestoreUsed && !unresolved)
         {
-            _log($"VPN: {why}rimetto WireGuard in UDP (con wg-quick pkexec chiede la password, l'ultima volta per questa accensione).");
+            if (!HasPasswords(1))
+                return GiveUp(current, now);
+            _log($"VPN: {why}rimetto WireGuard in UDP (con wg-quick pkexec chiede la password).");
             return await SwitchAsync(config, LinuxVpnPath.Udp, nm, now, ct).ConfigureAwait(false);
         }
         if (!nm && !unresolved && (current == LinuxVpnPath.Relay || _relaySwitchUsed || _relayUnusable))
-        {
-            _gaveUp = true;
-            NextCheck = SlowCheck;
-            _log($"VPN: nessuna risposta {Name(current)}: con wg-quick non provo altro fino alla prossima accensione o al cambio di rete "
-                 + "(al massimo due richieste della password per accensione).");
-            return "";
-        }
+            return GiveUp(current, now);
         if (unresolved)
         {
             _pauseUntil = now + VpnEndpointResolver.RetryDelay;
@@ -343,6 +629,15 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         return "";
     }
 
+    /// <summary>wg-quick: niente altro da provare con questo pacchetto di richieste della password.</summary>
+    private string GiveUp(LinuxVpnPath current, DateTime now)
+    {
+        _gaveUp = true;
+        NextCheck = SlowCheck;
+        _log($"VPN: nessuna risposta {Name(current)}: con wg-quick per ora non ho altro da provare.");
+        return Stopped(now);
+    }
+
     /// <summary>I modi possibili adesso, nell'ordine dei tentativi.</summary>
     private List<LinuxVpnPath> Modes(WireGuardConfig config, bool nm, DateTime now)
     {
@@ -356,7 +651,15 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
     private async Task<string> SwitchAsync(WireGuardConfig config, LinuxVpnPath mode, bool nm, DateTime now, CancellationToken ct)
     {
         NextCheck = FastCheck;
+        if (!nm && !HasPasswords(1))
+        {
+            _gaveUp = true;
+            NextCheck = SlowCheck;
+            return Stopped(now);
+        }
+        var before = vpn.PkexecCount;
         var r = await vpn.SwitchAsync(config, mode, ct, _lookups).ConfigureAwait(false);
+        Spend(vpn.PkexecCount - before, now);
         if (r.RelayUnusable)
         {
             // Il profilo non permette il relay. Il tunnel non è stato toccato: al prossimo giro si va avanti senza.
@@ -398,15 +701,14 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         _attemptStart = now;
         if (r.Success)
             return "";
-        _failures++;
         return "VPN non collegata: " + r.Message;
     }
 
     /// <summary>
     /// Cambio di rete: nessun IPv4 e nessun gateway in comune con la rete dell'accensione, stabile per
     /// <see cref="NetworkChangeDelay"/>, almeno <see cref="NetworkRestartGap"/> tra due riaccensioni. Con NetworkManager si
-    /// riparte dal primo modo; con wg-quick il tunnel resta com'è e si riparte da capo coi tentativi, ma le due richieste
-    /// della password restano quelle dell'accensione.
+    /// riparte dal primo modo; con wg-quick il tunnel resta com'è e si riparte da capo coi tentativi, con un pacchetto nuovo
+    /// di richieste della password.
     /// </summary>
     private async Task<string?> NetworkChangeAsync(WireGuardConfig config, bool nm, LinuxLocalNetwork current, DateTime now, CancellationToken ct)
     {
@@ -432,7 +734,8 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
         _nameUnresolved = false;
         if (!nm)
         {
-            _log("VPN: la rete è cambiata. Con wg-quick il tunnel resta com'è (riaccenderlo chiederebbe la password).");
+            RenewPack(null);
+            _log($"VPN: la rete è cambiata. Con wg-quick il tunnel resta com'è; se non risponde riprovo da capo (al massimo {PasswordPack} richieste della password).");
             return null;
         }
         _lastNetworkRestart = now;
@@ -458,6 +761,12 @@ public sealed class LinuxVpnAutoConnector(LinuxWireGuard vpn, Func<VpnProfile> l
 
     private static readonly string RetryText =
         $"Riprovo fra {(int)VpnEndpointResolver.RetryDelay.TotalSeconds} s e quando cambia la rete.";
+
+    /// <summary>Il prossimo controllo fra <paramref name="wait"/>, ma non oltre <see cref="SlowCheck"/> né prima di <see cref="FastCheck"/>.</summary>
+    private static TimeSpan Clamp(TimeSpan wait) => wait < FastCheck ? FastCheck : wait > SlowCheck ? SlowCheck : wait;
+
+    private static string Minutes(TimeSpan wait) =>
+        wait.TotalMinutes is var m && m == 1 ? "1 minuto" : m >= 1 ? $"{m:0} minuti" : $"{wait.TotalSeconds:0} s";
 
     private static TimeSpan AttemptTimeout(LinuxVpnPath mode) =>
         mode == LinuxVpnPath.Relay ? VpnRelay.AttemptTimeout : VpnEndpointChoice.SwitchTimeout;

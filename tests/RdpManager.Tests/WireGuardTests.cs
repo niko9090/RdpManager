@@ -213,7 +213,14 @@ public class WireGuardTunnelTests : IDisposable
             Calls.Add("stop");
             State = TunnelState.Spento;
         }
+        public bool FailureFails;
         public void GrantUserControl(string name) => Calls.Add("grant");
+        public void SetRestartOnFailure(string name)
+        {
+            if (FailureFails)
+                throw new InvalidOperationException("sc failure non riuscito");
+            Calls.Add("failure");
+        }
         public void Delete(string name) { Calls.Add("delete"); Present = false; }
     }
 
@@ -254,13 +261,26 @@ public class WireGuardTunnelTests : IDisposable
         Assert.Equal(TunnelState.Spento, t.Stato);
         t.Accendi(Config());
         Assert.Equal(TunnelState.Acceso, t.Stato);
-        Assert.Equal(["create", "grant", "start"], svc.Calls);
+        Assert.Equal(["create", "grant", "failure", "start"], svc.Calls);
         Assert.Contains("--vpn-service RdpManager", svc.BinPath);
         Assert.DoesNotContain("tunnel.dll", svc.BinPath);
         // la chiave in chiaro resta solo nella cartella protetta di ProgramData, mai nella cartella dell'utente
         Assert.Empty(Directory.GetFiles(Path.Combine(_dir, "stage"), "*.conf"));
         Assert.Single(Directory.GetFiles(Path.Combine(_dir, "pd"), "*.conf", SearchOption.AllDirectories));
         Assert.Equal(["--vpn-helper", "su"], el.Runs[0][..2]);
+    }
+
+    [Fact]
+    public void Accendi_AzioniDiRipristinoComeMarshmelloVpn_EUnErroreNonFermaLAccensione()
+    {
+        // Riavvio dopo 5 s, 30 s e 60 s, conto azzerato dopo 24 ore: gli stessi argomenti di «sc failure» di marshmelloVPN.
+        Assert.Equal(["reset=", "86400", "actions=", "restart/5000/restart/30000/restart/60000"], ScServiceManager.FailureArguments);
+
+        var (t, svc, _) = Make();
+        svc.FailureFails = true;
+        t.Accendi(Config());
+        Assert.Equal(TunnelState.Acceso, t.Stato);
+        Assert.Equal(["create", "grant", "start"], svc.Calls);
     }
 
     [Fact]
@@ -390,7 +410,7 @@ public class WireGuardTunnelTests : IDisposable
         t.Spegni();
         Assert.Equal(TunnelState.Spento, t.Stato);
         Assert.True(svc.Present);
-        Assert.Equal(["create", "grant", "start", "stop"], svc.Calls);
+        Assert.Equal(["create", "grant", "failure", "start", "stop"], svc.Calls);
         Assert.Single(el.Runs); // solo l'installazione ha chiesto UAC
     }
 
@@ -403,7 +423,7 @@ public class WireGuardTunnelTests : IDisposable
         t.Spegni();
         t.Accendi(cfg);
         Assert.Single(el.Runs);
-        Assert.Equal(["create", "grant", "start", "stop", "start"], svc.Calls);
+        Assert.Equal(["create", "grant", "failure", "start", "stop", "start"], svc.Calls);
         Assert.Equal(TunnelState.Acceso, t.Stato);
     }
 
@@ -416,7 +436,7 @@ public class WireGuardTunnelTests : IDisposable
         t.Accendi(Config());
         Assert.Equal(2, el.Runs.Count);
         // il tentativo dalla cartella d'ingresso (start) non cambia la configurazione: il servizio finto non la raccoglie
-        Assert.Equal(["create", "grant", "start", "stop", "start", "stop", "delete", "create", "grant", "start"], svc.Calls);
+        Assert.Equal(["create", "grant", "failure", "start", "stop", "start", "stop", "delete", "create", "grant", "failure", "start"], svc.Calls);
     }
 
     [Fact]

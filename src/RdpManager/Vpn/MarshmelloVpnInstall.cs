@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using Microsoft.Win32;
+using RdpManager.Core;
 
 namespace RdpManager.Vpn;
 
@@ -31,8 +32,33 @@ public static class MarshmelloVpnInstall
     /// <summary>Margine oltre il quale l'ultimo handshake non conta più (WireGuard lo rinnova circa ogni 2 minuti).</summary>
     public static readonly TimeSpan HandshakeFresh = TimeSpan.FromMinutes(5);
 
-    /// <summary>%ProgramData% (la radice comune, non la sottocartella di RdpManager).</summary>
-    public static string CommonAppData => Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+    private static readonly AsyncLocal<string?> TestCommonAppData = new();
+
+    /// <summary>
+    /// %ProgramData% (la radice comune, non la sottocartella di RdpManager). Nelle prove una cartella dentro
+    /// <see cref="AppPaths.TestRoot"/>: le prove non leggono mai lo stato di marshmelloVPN di questo PC.
+    /// </summary>
+    public static string CommonAppData =>
+        TestCommonAppData.Value
+        ?? (AppPaths.TestRoot is { } root
+            ? Path.Combine(root, "ProgramData")
+            : Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+
+    /// <summary>
+    /// Prove: una %ProgramData% finta per il flusso che chiama (AsyncLocal: le prove in parallelo non si vedono a vicenda),
+    /// finché non si chiude il valore restituito.
+    /// </summary>
+    internal static IDisposable UseCommonAppData(string path)
+    {
+        var before = TestCommonAppData.Value;
+        TestCommonAppData.Value = path;
+        return new Restore(() => TestCommonAppData.Value = before);
+    }
+
+    private sealed class Restore(Action undo) : IDisposable
+    {
+        public void Dispose() => undo();
+    }
 
     /// <summary>%ProgramData%\RdpManagerVPN: stato, esito dell'importazione, impostazioni.</summary>
     public static string DataFolder(string commonAppData) => Path.Combine(commonAppData, "RdpManagerVPN");
@@ -42,9 +68,11 @@ public static class MarshmelloVpnInstall
     public static string MigratedFile(string commonAppData) => Path.Combine(DataFolder(commonAppData), "migrato.txt");
     /// <summary>Esito dell'importazione: non riuscita, stato di prima ripristinato.</summary>
     public static string MigrationFailedFile(string commonAppData) => Path.Combine(DataFolder(commonAppData), "migrazione-fallita.txt");
+    /// <summary>Il profilo del tunnel di marshmelloVPN: lo leggono solo SYSTEM e amministratori, ma che ci sia si vede.</summary>
+    public static string ProfileFile(string commonAppData) => Path.Combine(DataFolder(commonAppData), "vpn.conf");
 
-    /// <summary>Vero se marshmelloVPN è installata (c'è il suo servizio). Nel dubbio sì: meglio non creare un secondo tunnel.</summary>
-    public static bool IsInstalled(IVpnServiceControl control, Action<string>? log = null)
+    /// <summary>Il servizio di marshmelloVPN c'è (vero), non c'è (falso) o il gestore dei servizi non risponde (null).</summary>
+    public static bool? Detect(IVpnServiceControl control, Action<string>? log = null)
     {
         try
         {
@@ -53,9 +81,16 @@ public static class MarshmelloVpnInstall
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
             log?.Invoke("Non riesco a capire se marshmelloVPN è installata: " + ex.Message);
-            return true;
+            return null;
         }
     }
+
+    /// <summary>Vero se marshmelloVPN è installata (c'è il suo servizio). Nel dubbio sì: meglio non creare un secondo tunnel.</summary>
+    public static bool IsInstalled(IVpnServiceControl control, Action<string>? log = null) => Detect(control, log) ?? true;
+
+    /// <summary>marshmelloVPN ha un tunnel suo: il passaggio è riuscito (migrato.txt) o ha il suo profilo (vpn.conf).</summary>
+    public static bool HasOwnTunnel(string commonAppData) =>
+        File.Exists(MigratedFile(commonAppData)) || File.Exists(ProfileFile(commonAppData));
 
     /// <summary>
     /// Il passaggio a marshmelloVPN è fallito ed è tornato indietro (c'è «migrazione-fallita.txt», non «migrato.txt»):
@@ -65,12 +100,20 @@ public static class MarshmelloVpnInstall
         File.Exists(MigrationFailedFile(commonAppData)) && !File.Exists(MigratedFile(commonAppData));
 
     /// <summary>
-    /// marshmelloVPN gestisce davvero la VPN: installata e non con un passaggio fallito. Dopo un passaggio fallito il tunnel
-    /// integrato si deve poter riaccendere (al riavvio del PC, o se cade) finché il nuovo tentativo, il giorno dopo, non riesce:
-    /// altrimenti il PC resterebbe senza VPN.
+    /// marshmelloVPN gestisce davvero la VPN: installata, con un tunnel suo (<see cref="HasOwnTunnel"/>) e non con un
+    /// passaggio fallito. Altrimenti (passaggio fallito, o mai arrivato in fondo) il tunnel integrato si deve poter
+    /// riaccendere (al riavvio del PC, o se cade) e il passaggio si rifà: il PC non deve restare senza VPN. Se il gestore
+    /// dei servizi non risponde vale <paramref name="whenUnknown"/>: sì per non creare un secondo tunnel, no per mettere da
+    /// parte il profilo vecchio (<see cref="VpnClientTakeover"/>).
     /// </summary>
-    public static bool ManagesTunnel(IVpnServiceControl control, Action<string>? log = null, string? commonAppData = null) =>
-        IsInstalled(control, log) && !ImportFailedAndRolledBack(commonAppData ?? CommonAppData);
+    public static bool ManagesTunnel(IVpnServiceControl control, Action<string>? log = null, string? commonAppData = null,
+        bool whenUnknown = true)
+    {
+        if (Detect(control, log) is not { } installed)
+            return whenUnknown;
+        var data = commonAppData ?? CommonAppData;
+        return installed && HasOwnTunnel(data) && !ImportFailedAndRolledBack(data);
+    }
 
     /// <summary>Vero se c'è ancora il servizio del tunnel integrato («RdpManagerVpn»).</summary>
     public static bool OldTunnelExists(IVpnServiceControl control)

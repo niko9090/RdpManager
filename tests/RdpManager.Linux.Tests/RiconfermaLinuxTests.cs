@@ -6,7 +6,8 @@ namespace RdpManager.Linux.Tests;
 
 /// <summary>
 /// La riconferma su Linux: con un indirizzo nuovo dal server, NetworkManager reimporta il tunnel acceso nello stesso modo di
-/// adesso (UDP o via HTTPS, senza password); wg-quick chiederebbe la password, quindi si avvisa e basta. Spento resta spento.
+/// adesso (UDP o via HTTPS, senza password); con wg-quick lo riaccende il supervisore al giro dopo (due richieste della
+/// password, dentro il suo pacchetto), e solo senza supervisore o col pacchetto finito si avvisa. Spento resta spento.
 /// </summary>
 public class RiconfermaLinuxTests
 {
@@ -203,12 +204,59 @@ public class RiconfermaLinuxTests
             }, () => path, () => w.Now, w.Log.Add);
         var broken = new LinuxVpnAutoConnector(w.Vpn, () => throw new IOException("profilo illeggibile"), () => true, () => w.Now);
         var log = new List<string>();
-        var round = new LinuxVpnWatchRound(broken, () => w.Vpn, reconfirm, null, _ => { }, log.Add);
+        var round = new LinuxVpnWatchRound(broken, () => w.Vpn, reconfirm, null, _ => { }, log.Add, utcNow: () => w.Now);
 
         while (w.Now <= FakeLinuxVpnWorld.Start.AddMinutes(17))
             w.Now += await round.RunAsync();
 
         Assert.Equal([FakeLinuxVpnWorld.Start.AddMinutes(1), FakeLinuxVpnWorld.Start.AddMinutes(16)], sent);
-        Assert.Equal(18, log.Count(l => l.Contains("profilo illeggibile")));
+        // Lo stesso errore a ogni giro: nel registro una volta ogni 15 minuti (al primo giro e al sedicesimo).
+        Assert.Equal(2, log.Count(l => l.Contains("profilo illeggibile")));
+    }
+
+    [Fact]
+    public async Task WgQuick_IndirizzoNuovo_IlSupervisoreRiaccendeIlTunnelAlGiroDopo()
+    {
+        var w = new FakeLinuxVpnWorld(LinuxVpnBackend.WgQuick);
+        var profile = FakeLinuxVpnWorld.Profile();
+        var auto = w.Auto(profile);
+        Assert.True((await w.Vpn.ConnectAsync(profile.ToConfig())).Success);
+        await w.RunUntilAsync(auto, 60);
+        var pkexec = w.Pkexec;
+
+        var moved = Moved(profile);
+        Assert.Equal("", await VpnViewModel.ApplyReconfirmAsync(moved, w.Vpn, default, auto)); // niente avviso: ci pensa il supervisore
+        Assert.Equal(pkexec, w.Pkexec);
+        profile.Address = NewAddress; // il profilo salvato dalla riconferma, letto dal supervisore
+        var notices = await w.RunUntilAsync(auto, (w.Now - FakeLinuxVpnWorld.Start).TotalSeconds);
+
+        Assert.Equal(["10.66.0.2/32", NewAddress], w.Addresses);
+        Assert.Equal(pkexec + 2, w.Pkexec);                        // wg-quick down e up
+        Assert.Equal(["VPN aggiornata: il server ha dato a questo PC l'indirizzo " + moved.PcAddress + "."], notices);
+        Assert.Contains("10.66.0.9", moved.PcAddress);
+        Assert.True(w.Active);
+    }
+
+    [Fact]
+    public async Task WgQuick_IndirizzoNuovo_ColPacchettoFinito_AvvisaUnaVolta_EPoiLoFaAlRinnovo()
+    {
+        // l'UDP non passa: il supervisore ha già speso una richiesta della password per il passaggio via HTTPS
+        var w = new FakeLinuxVpnWorld(LinuxVpnBackend.WgQuick) { Works = FakeLinuxVpnWorld.IsRelay };
+        var profile = FakeLinuxVpnWorld.Profile();
+        var auto = w.Auto(profile);
+        Assert.True((await w.Vpn.ConnectAsync(profile.ToConfig())).Success);
+        await w.RunUntilAsync(auto, 120);
+        Assert.Equal(2, w.Pkexec);
+
+        auto.RequestReapply(NewAddress);
+        profile.Address = NewAddress;
+        var notices = await w.RunUntilAsync(auto, 1800);
+        Assert.Equal([LinuxVpnAutoConnector.ReapplyNotice(NewAddress)], notices); // una volta sola
+        Assert.Equal(2, w.Pkexec);
+
+        // un'ora dopo l'ultima richiesta il pacchetto si rinnova: il tunnel si riaccende col profilo nuovo
+        notices = await w.RunUntilAsync(auto, 3800);
+        Assert.Contains(NewAddress, w.Addresses);
+        Assert.Contains("VPN aggiornata: il server ha dato a questo PC l'indirizzo 10.66.0.9/32.", notices);
     }
 }

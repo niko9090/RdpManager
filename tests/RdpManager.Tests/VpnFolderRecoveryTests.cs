@@ -149,15 +149,22 @@ public class VpnFolderRecoveryTests
     [Fact]
     public void Col_client_marshmellovpn_non_accende_niente()
     {
+        using var migrated = MarshmelloTunnelForTests.Migrated();
         var tunnel = new FakeTunnel();
         Assert.Equal("", new VpnAutoReconnect(tunnel, new FakeControl(false, clientInstalled: true)).Check(Profile(), _ => { }));
         Assert.Equal(0, tunnel.Attempts);
     }
 
     [Fact]
-    public void Guardia_client_vede_il_servizio_e_nel_dubbio_dice_si()
+    public void Guardia_client_vede_il_servizio_e_il_suo_tunnel_e_nel_dubbio_dice_si()
     {
-        Assert.True(VpnClientGuard.IsManagedByClient(new FakeControl(false, clientInstalled: true)));
+        // installata ma senza un tunnel suo (né migrato.txt né vpn.conf): il tunnel integrato si riaccende ancora
+        Assert.False(VpnClientGuard.IsManagedByClient(new FakeControl(false, clientInstalled: true)));
+        var tunnel = new FakeTunnel();
+        Assert.NotEqual("", new VpnAutoReconnect(tunnel, new FakeControl(false, clientInstalled: true)).Check(Profile(), _ => { }));
+        Assert.Equal(1, tunnel.Attempts);
+        using (MarshmelloTunnelForTests.Migrated())
+            Assert.True(VpnClientGuard.IsManagedByClient(new FakeControl(false, clientInstalled: true)));
         Assert.False(VpnClientGuard.IsManagedByClient(new FakeControl(true, clientInstalled: false)));
         Assert.True(VpnClientGuard.IsManagedByClient(new FakeControl(false, throws: true)));
     }

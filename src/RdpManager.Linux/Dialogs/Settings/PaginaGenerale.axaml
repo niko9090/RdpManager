@@ -47,6 +47,8 @@
       <StackPanel Classes="groupBody">
         <CheckBox Content="Riapri all'avvio le sessioni lasciate aperte" IsChecked="{Binding Startup.ReopenSessionsOnStartup}" />
         <TextBlock Classes="note" Text="Le sessioni aperte alla chiusura si riaprono da sole." />
+        <CheckBox Content="Avvia all'accesso, nell'area di notifica" IsChecked="{Binding Startup.StartAtLogin}" />
+        <TextBlock Classes="note" Text="{Binding Startup.StartAtLoginNote}" />
       </StackPanel>
     </StackPanel>
 

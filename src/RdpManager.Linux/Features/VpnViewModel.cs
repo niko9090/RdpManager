@@ -519,10 +519,12 @@ public sealed class VpnViewModel : ViewModelBase
     /// <summary>
     /// Dopo una riconferma (<see cref="VpnReconfirm"/>) con un indirizzo nuovo per questo PC: col tunnel acceso e
     /// NetworkManager lo si reimporta col profilo nuovo, nello stesso modo di adesso (UDP o via HTTPS), senza password. Con
-    /// wg-quick servirebbero due richieste della password: si avvisa invece di chiederle da soli. Spento resta spento (il
+    /// wg-quick servono due richieste della password: lo fa il supervisore <paramref name="auto"/> al suo prossimo giro,
+    /// dentro il suo pacchetto (avvisa lui se non basta); senza supervisore si avvisa soltanto. Spento resta spento (il
     /// profilo nuovo vale dalla prossima accensione). Restituisce una riga di stato ("" = niente da dire).
     /// </summary>
-    public static async Task<string> ApplyReconfirmAsync(VpnReconfirmResult result, LinuxWireGuard tunnel, CancellationToken ct = default)
+    public static async Task<string> ApplyReconfirmAsync(VpnReconfirmResult result, LinuxWireGuard tunnel, CancellationToken ct = default,
+        LinuxVpnAutoConnector? auto = null)
     {
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(tunnel);
@@ -533,8 +535,12 @@ public sealed class VpnViewModel : ViewModelBase
             if (!await tunnel.IsConnectedAsync(ct))
                 return "";
             if (await tunnel.GetBackendAsync(ct) != LinuxVpnBackend.NetworkManager)
-                return "Il server di marshmelloVPN ha dato a questo PC un nuovo indirizzo (" + result.PcAddress
-                       + "): spegni e riaccendi marshmelloVPN per usarlo.";
+            {
+                if (auto is null)
+                    return LinuxVpnAutoConnector.ReapplyNotice(result.PcAddress);
+                auto.RequestReapply(result.PcAddress);
+                return "";
+            }
             var again = await tunnel.ReapplyAsync(profile.ToConfig(), ct);
             if (again.Success)
                 return "VPN aggiornata: il server ha dato a questo PC l'indirizzo " + result.PcAddress + ".";

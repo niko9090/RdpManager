@@ -44,10 +44,13 @@
     <!-- Barra di stato -->
     <!-- Barra di stato (StatusStrip): a sinistra il riepilogo, poi l'ultimo avviso. -->
     <Border DockPanel.Dock="Bottom" Classes="bar" Padding="8,3" BorderThickness="0" IsVisible="{Binding ChromeVisible}">
-      <Grid ColumnDefinitions="Auto,*">
+      <Grid ColumnDefinitions="Auto,*,Auto">
         <TextBlock Text="{Binding StatusSummary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
         <TextBlock Grid.Column="1" Text="{Binding StatusMessage}" Margin="16,0,0,0" TextTrimming="CharacterEllipsis"
                    VerticalAlignment="Center" />
+        <!-- VPN ferma (wg-quick, pacchetto delle password finito): riprova subito. -->
+        <Button Grid.Column="2" Content="Ricollega" Command="{Binding VpnRetryCommand}" IsVisible="{Binding VpnRetryVisible}"
+                Margin="8,0,0,0" Padding="8,1" VerticalAlignment="Center" />
       </Grid>
     </Border>
 

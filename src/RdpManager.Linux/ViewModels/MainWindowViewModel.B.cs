@@ -96,6 +96,9 @@ public sealed partial class MainWindowViewModel
             });
         var vpn = VpnFactory();
         var auto = new LinuxVpnAutoConnector(vpn, () => VpnProfile.Load(VpnProfilePath));
+        _vpnAuto = auto;
+        ApplyStartAtLogin(force: true);
+        SettingsChanged += (_, _) => ApplyStartAtLogin();
         // Accensione dal pannello, da una sessione o da un'importazione, o rete cambiata: controllo ravvicinato.
         vpn.Started += PokeVpnWatch;
         _vpnStartedSource = vpn;
@@ -116,7 +119,7 @@ public sealed partial class MainWindowViewModel
             accountUrl: () => SyncService.State.ServerUrl, savedPublicUrl: () => ClientConfig.FindDefault()?.ServerUrl);
         vpn.Started += _vpnReconfirm.VpnStarted;
         _vpnRound = new LinuxVpnWatchRound(auto, () => VpnFactory(), _vpnReconfirm, _vpnRecovery, Notice,
-            line => AppLog.Default?.Info(line));
+            line => AppLog.Default?.Info(line), ProvisionVpnAsync);
         // Un colpo solo, ripianificato alla fine di ogni giro col tempo che chiede il supervisore (5 s finché il tunnel non
         // risponde, 60 s dopo). Il timer c'è prima del primo giro, così la sua ripianificazione non si perde.
         _vpnWatch = new Timer(_ => _ = AutoConnectVpnAsync(), null, LinuxVpnAutoConnector.SlowCheck, Timeout.InfiniteTimeSpan);
@@ -190,6 +193,71 @@ public sealed partial class MainWindowViewModel
     private LinuxVpnKeyRecovery? _vpnRecovery;
     private VpnReconfirm? _vpnReconfirm;
     private LinuxVpnWatchRound? _vpnRound;
+    private LinuxVpnAutoConnector? _vpnAuto;
+    private bool _vpnRetryVisible;
+    private bool? _autostartWanted;
+    private readonly object _autostartLock = new(); // dal timer della VPN e dalle impostazioni, su thread diversi
+
+    /// <summary>Il pulsante «Ricollega» nella barra di stato: c'è quando la VPN si è fermata (wg-quick, pacchetto delle password finito).</summary>
+    public bool VpnRetryVisible
+    {
+        get => _vpnRetryVisible;
+        private set => Set(ref _vpnRetryVisible, value);
+    }
+
+    /// <summary>«Ricollega»: la VPN automatica riprova subito, con un pacchetto nuovo di richieste della password.</summary>
+    public RelayCommand VpnRetryCommand => Cmd(() =>
+    {
+        _vpnAuto?.RetryNow();
+        VpnRetryVisible = false;
+        Notice("Riprovo a collegare la VPN…");
+        TryChangeVpnWatch(TimeSpan.FromSeconds(1));
+    });
+
+    /// <summary>Senza profilo della VPN e con l'accesso all'account fatto: lo chiede al server e accende il tunnel.</summary>
+    private Task<string> ProvisionVpnAsync(CancellationToken ct) =>
+        SyncService.SignedIn && VpnProvisioning.NeedsProvisioning(VpnProfile.Load(VpnProfilePath))
+            ? VpnViewModel.EnsureAsync(SyncService, VpnFactory(), VpnProfilePath, ct)
+            : Task.FromResult("");
+
+    /// <summary>Cartella delle voci di avvio all'accesso (null = ~/.config/autostart; prove: una temporanea).</summary>
+    internal string? AutostartFolder { get; set; }
+
+    /// <summary>
+    /// «Avvia all'accesso»: la voce in ~/.config/autostart c'è con l'impostazione accesa e la connessione automatica della
+    /// VPN attiva (o il ruolo «Gestore marshmelloVPN»), se no si toglie. Il file si guarda solo quando la scelta cambia
+    /// (o con <paramref name="force"/>, all'avvio: il programma può aver cambiato posto).
+    /// </summary>
+    internal void ApplyStartAtLogin(bool force = false)
+    {
+        if (!OperatingSystem.IsLinux() && AppPaths.TestRoot is null && AutostartFolder is null)
+            return; // l'app per Linux su un altro sistema (prove): niente ~/.config vero
+        lock (_autostartLock)
+        {
+            try
+            {
+                var wanted = LinuxAutostart.Wanted(Document.Settings.StartAtLogin, VpnProfile.Load(VpnProfilePath), AppRoleStore.Load(RolePath));
+                if (!force && _autostartWanted == wanted)
+                    return;
+                _autostartWanted = wanted;
+                var exec = LinuxAutostart.ExecPath(Environment.GetEnvironmentVariable, Environment.ProcessPath);
+                if (LinuxAutostart.Apply(wanted, AutostartFolder ?? LinuxAutostart.DefaultFolder(), exec) is { Length: > 0 } line)
+                    AppLog.Default?.Info(line);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                AppLog.Default?.Info("Avvio all'accesso non aggiornato: " + ex.Message);
+            }
+        }
+    }
+
+    /// <summary>Dopo ogni giro: il pulsante «Ricollega» segue il supervisore.</summary>
+    private void RefreshVpnRetry()
+    {
+        var waiting = _vpnAuto?.WaitingForUser == true;
+        if (waiting != VpnRetryVisible)
+            Ui.Invoke(() => { VpnRetryVisible = waiting; return 0; });
+    }
     private Timer? _vpnWatch;
     private int _vpnAutoRunning;
     private LinuxWireGuard? _vpnStartedSource;
@@ -245,6 +313,8 @@ public sealed partial class MainWindowViewModel
         try
         {
             next = await round.RunAsync(_shutdown.Token); // gli errori di ogni parte li tiene il giro, nel registro
+            RefreshVpnRetry();
+            ApplyStartAtLogin();
         }
         catch (OperationCanceledException)
         {

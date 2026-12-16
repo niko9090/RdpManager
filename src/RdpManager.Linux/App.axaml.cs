@@ -24,6 +24,7 @@ public sealed class App : Application
     private X11GlobalHotkey? _hotkey;
     private bool _trayHost;
     private bool _exiting;
+    private bool _hideWhenTrayKnown;
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
@@ -55,6 +56,12 @@ public sealed class App : Application
             };
             var window = new MainWindow { DataContext = viewModel };
             _window = window;
+            if (Program.StartHidden)
+            {
+                // Avvio all'accesso: ridotta a icona subito, nascosta appena si sa che c'è l'area di notifica.
+                window.WindowState = WindowState.Minimized;
+                _hideWhenTrayKnown = true;
+            }
             dialogs.Owner = window;
             shell.Owner = window;
             ApplyTheme(viewModel.Document.Settings.Theme);
@@ -116,7 +123,24 @@ public sealed class App : Application
         {
             _trayHost = false;
         }
-        Dispatcher.UIThread.Post(SetupTray);
+        Dispatcher.UIThread.Post(() =>
+        {
+            SetupTray();
+            HideIfStartedHidden();
+        });
+    }
+
+    /// <summary>
+    /// Avvio all'accesso (<see cref="LinuxAutostart.HiddenArgument"/>): con l'icona nell'area di notifica la finestra si
+    /// nasconde (il clic sull'icona la riapre); senza resta ridotta a icona, così non si perde.
+    /// </summary>
+    private void HideIfStartedHidden()
+    {
+        if (!_hideWhenTrayKnown)
+            return;
+        _hideWhenTrayKnown = false;
+        if (_trayHost && _tray is { IsVisible: true })
+            _window?.Hide();
     }
 
     private void SetupTray()

@@ -469,7 +469,10 @@ public class IndirizzoServerLinuxTests
         w.Works = e => FakeLinuxVpnWorld.IsRelay(e) ? !w.After(100) : e == "203.0.113.9:51820";
         resolver.Answer = (h, network) => w.After(50) && !w.After(400) ? null
             : FakeEndpointResolver.From(h, w.After(400) ? "203.0.113.9" : "203.0.113.7", VpnAddressSource.Network);
-        var auto = w.Auto(FakeLinuxVpnWorld.Profile());
+        var profile = FakeLinuxVpnWorld.Profile();
+        var auto = w.Auto(profile);
+        // Accesa a mano: il supervisore ha il suo pacchetto intero di due richieste della password.
+        Assert.True((await w.Vpn.ConnectAsync(profile.ToConfig())).Success);
 
         await w.RunUntilAsync(auto, 390);
         Assert.Equal(2, w.Pkexec);                            // accensione e passaggio via HTTPS: niente password per l'UDP

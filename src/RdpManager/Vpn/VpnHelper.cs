@@ -81,6 +81,14 @@ public sealed class VpnHelper(IServiceManager services, string programDataDirect
                 RemoveService(name); // ricreato ogni volta: il percorso dell'exe può essere cambiato con un aggiornamento
             services.Create(name, "marshmelloVPN (WireGuard)", $"\"{exePath}\" {VpnServiceArgs.Argument} {VpnDefaults.TunnelName}");
             services.GrantUserControl(name);
+            try
+            {
+                services.SetRestartOnFailure(name); // se il servizio cade per un errore Windows lo riavvia
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                AppLog.Default?.Error("VPN: azioni di ripristino del servizio non impostate", ex); // il tunnel parte lo stesso
+            }
             services.Start(name);
             if (!WaitFor(name, TunnelState.Acceso))
                 throw new InvalidOperationException("Il servizio della VPN non è partito.");

@@ -183,6 +183,11 @@ public sealed class ScServiceManager : IServiceManager
 
     public void GrantUserControl(string serviceName) => Require(Sc("sdset", serviceName, Sddl), "sdset");
 
+    /// <summary>Le azioni di ripristino: riavvio dopo 5 s, 30 s e 60 s, conto azzerato dopo 24 ore (86400 s).</summary>
+    public static readonly string[] FailureArguments = ["reset=", "86400", "actions=", "restart/5000/restart/30000/restart/60000"];
+
+    public void SetRestartOnFailure(string serviceName) => Require(Sc(["failure", serviceName, .. FailureArguments]), "failure");
+
     public void Start(string serviceName) => _control.Start(serviceName);
 
     public void Start(string serviceName, IReadOnlyList<string> args) => _control.Start(serviceName, args);

@@ -104,6 +104,12 @@ public sealed class AppSettings
     public bool CloseToTray { get; set; } = true;
 
     /// <summary>
+    /// Solo Linux: «Avvia all'accesso», nascosto nell'area di notifica, se la connessione automatica della VPN è attiva o il
+    /// ruolo è «Gestore marshmelloVPN». Vale per questo PC: non si copia con le impostazioni portabili.
+    /// </summary>
+    public bool StartAtLogin { get; set; } = true;
+
+    /// <summary>
     /// Scorciatoia globale (RegisterHotKey) che richiama l'app da qualunque programma; stringa vuota = disattivata.
     /// Serve Ctrl o Alt (vedi <see cref="HotkeyRules"/>).
     /// </summary>

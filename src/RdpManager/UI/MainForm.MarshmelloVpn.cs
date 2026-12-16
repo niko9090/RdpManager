@@ -19,6 +19,9 @@ public sealed partial class MainForm
 
     private static void VpnLog(string line) => AppLog.Default?.Info(line);
 
+    /// <summary>La prima volta che il tunnel integrato è stato visto non sano (file dell'utente: la cartella della VPN non è scrivibile).</summary>
+    private static string UnhealthyMarkPath => Path.Combine(AppPaths.DataFolder, "vpn-vecchio-non-sano.txt");
+
     /// <summary>Solo nel programma vero (non nelle prove): il controllo tocca i servizi di Windows.</summary>
     private void InitMarshmelloVpn()
     {
@@ -42,7 +45,7 @@ public sealed partial class MainForm
         {
             var control = new ScControl();
             var requested = await Task.Run(() => VpnMigrationTrigger.TryRun(control, RdpManagerProgramData, MarshmelloVpnInstall.CommonAppData,
-                DateTime.UtcNow, VpnLog));
+                DateTime.UtcNow, VpnLog, unhealthyMarkPath: UnhealthyMarkPath));
             if (requested)
                 _ = FollowUpVpnTakeoverAsync(control); // non si blocca l'avvio (sincronizzazione ecc.) mentre il passaggio lavora
             else
@@ -84,7 +87,8 @@ public sealed partial class MainForm
     {
         if (IsDisposed)
             return;
-        var outcome = VpnClientTakeover.Apply(MarshmelloVpnInstall.ManagesTunnel(control), VpnProfile.DefaultPath,
+        // Con il gestore dei servizi che non risponde il profilo vecchio non si mette da parte: nel dubbio resta.
+        var outcome = VpnClientTakeover.Apply(MarshmelloVpnInstall.ManagesTunnel(control, VpnLog, whenUnknown: false), VpnProfile.DefaultPath,
             File.Exists(MarshmelloVpnInstall.MigratedFile(MarshmelloVpnInstall.CommonAppData)), VpnLog);
         if (outcome.StartTray)
             MarshmelloVpnInstall.StartTray(VpnLog);

@@ -206,13 +206,17 @@ differenze.
   UDP, 30 s col relay. Un tunnel che risponde e poi smette ha ancora i suoi 20 o 30 s nel modo in uso prima di cambiare;
 - dopo un giro completo a vuoto, 2 minuti di pausa; intanto il tunnel resta nel modo in cui è;
 - relay conosciuto per caso: una sola riprova UDP dopo 15 minuti, come su Windows (solo NetworkManager);
-- restano i 3 fallimenti di fila (`MaxFailures`) e lo spegnimento voluto (`StoppedByUser`);
+- un'accensione fallita si riprova dopo 1, 2, 5 e 15 minuti, poi ogni 15 minuti, senza tetto (dalla 1.26.2; prima si
+  smetteva dopo 3 fallimenti di fila); resta lo spegnimento voluto (`StoppedByUser`);
 - il registro scrive «Tunnel acceso (…)» solo quando cambia il modo (o dopo una nuova accensione), non a ogni breve caduta;
 - la supervisione, come la riaccensione di prima, c'è solo con «Collega da sola all'avvio e se cade» attiva.
 
-**wg-quick:** non si gira in tondo, perché ogni cambio chiede la password. Al massimo due richieste per ogni accensione
-chiesta: il passaggio a HTTPS e, se col relay in uso il tunnel non risponde per 30 s, un solo
-`pkexec wg set … endpoint <endpoint UDP>` che rimette l'UDP. Poi si aspetta la prossima accensione. Un relay che non si
+**wg-quick:** non si gira in tondo, perché ogni cambio chiede la password. Al massimo due richieste per «pacchetto»: il
+passaggio a HTTPS e, se col relay in uso il tunnel non risponde per 30 s, un solo
+`pkexec wg set … endpoint <endpoint UDP>` che rimette l'UDP. Poi si aspetta (dalla 1.26.2) un pacchetto nuovo: a ogni
+cambio di rete, un'ora dopo l'ultima richiesta, con «Ricollega» o con un'accensione a mano; intanto «VPN ferma: premi
+Ricollega», una volta. Le riaccensioni del supervisore, il cambio dell'endpoint quando l'IP del server cambia e la
+riaccensione col profilo nuovo della riconferma contano nello stesso pacchetto. Un relay che non si
 apre non costa password: si riprova dopo la pausa di 2 minuti, senza rimettere l'UDP già in uso. Un tunnel trovato acceso
 all'avvio può essere sul ponte dell'app di prima: lì, dopo la pausa, si rimette l'UDP (una delle due richieste).
 
@@ -220,7 +224,8 @@ all'avvio può essere sul ponte dell'app di prima: lì, dopo la pausa, si rimett
 - nessun IPv4 e nessun gateway in comune con la rete dell'accensione. Contano solo le schede con un gateway, tunnel escluso;
 - stabile per 6 s, almeno 60 s tra due riaccensioni;
 - con NetworkManager si ricomincia dal primo modo. Con wg-quick il tunnel resta com'è (riaccenderlo chiederebbe la
-  password) e i tentativi ripartono da capo, ma le due richieste della password restano quelle dell'accensione;
+  password) e i tentativi ripartono da capo, con un pacchetto nuovo di due richieste della password (dalla 1.26.2: il
+  relay torna nel giro);
 - in tutti e due i casi si dimenticano la risposta «senza relay» e la riprova UDP già fatta.
 
 **Tutto il traffico nel tunnel:** Linux non ha «Uscita da casa». Con `AllowedIPs` /0 non c'è supervisione (sopra). Se le

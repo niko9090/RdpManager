@@ -542,6 +542,7 @@ public sealed class UiV12Tests : IDisposable
         doc.Settings.CloseToTray = true;
         doc.Settings.GlobalHotkey = "";
         var tunnel = new FakeTunnel(TunnelState.Acceso);
+        using var migrated = marshmelloInstalled ? MarshmelloTunnelForTests.Migrated() : null;
         OnStaThread(() =>
         {
             using var form = new MainForm(StoreWith(doc), systemIntegration: true)

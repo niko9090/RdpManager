@@ -139,6 +139,35 @@ public sealed class LinuxWireGuard
     /// <summary>Il ping al server nel tunnel aspetta al massimo così.</summary>
     public static readonly TimeSpan PingTimeout = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// Un comando con pkexec (la richiesta della password) aspetta al massimo così: poi si ferma, con tutti i suoi processi,
+    /// e la richiesta si chiude. Un dialogo lasciato aperto non tiene fermi il supervisore e il pannello.
+    /// </summary>
+    public static readonly TimeSpan PkexecTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary>nmcli, ip e wg aspettano al massimo così.</summary>
+    public static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Dopo tanti ping di fila che non si possono fare (niente permessi né comando) si prova la porta TCP del server nel
+    /// tunnel (<see cref="ProbePort"/>).
+    /// </summary>
+    public const int UnknownPingsBeforeProbe = 3;
+
+    /// <summary>
+    /// La porta del server di sincronizzazione nella VPN (http://10.66.0.1:8787, vedi server/rdpm-sync/LEGGIMI.md). Basta
+    /// una risposta qualsiasi: anche il rifiuto (porta chiusa) arriva dal server attraverso il tunnel.
+    /// </summary>
+    public const int ProbePort = 8787;
+
+    /// <summary>La prova TCP aspetta al massimo così (il primo SYN si ripete dopo un secondo).</summary>
+    public static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>Il risultato di un'operazione interrotta dallo spegnimento (<see cref="DisconnectAsync"/>).</summary>
+    public const string InterruptedMessage = "Interrotto: la VPN si sta spegnendo.";
+
+    private static readonly TimeSpan PreemptPoll = TimeSpan.FromMilliseconds(100);
+
     /// <summary>Prima di toccare il tunnel il ponte deve aprire il WebSocket entro questo tempo.</summary>
     public static readonly TimeSpan BridgeOpenTimeout = TimeSpan.FromSeconds(5);
 
@@ -162,6 +191,12 @@ public sealed class LinuxWireGuard
     private readonly Action<string> _log;
     private readonly IVpnEndpointResolver? _resolver;
     private readonly TimeSpan _lookupBudget;
+    private readonly TimeSpan _pkexecTimeout, _commandTimeout;
+    private readonly Func<IPAddress, int, TimeSpan, CancellationToken, Task<bool?>> _probe;
+    private int _pkexecCount;
+    private int _unknownPings;                     // ping di fila che non si sono potuti fare
+    private readonly object _holderLock = new();
+    private CancellationTokenSource? _holder;      // l'operazione che tiene il semaforo: lo spegnimento la interrompe
     private IVpnRelayBridge? _bridge;
     private volatile VpnResolvedAddress? _inUse;   // nome e indirizzo del server che usa il tunnel acceso da qui
     private readonly Dictionary<string, string> _lastAddressLog = new(StringComparer.OrdinalIgnoreCase); // per nome
@@ -177,14 +212,25 @@ public sealed class LinuxWireGuard
     /// com'è e lo risolve lui (solo nelle prove che non riguardano il nome).
     /// </param>
     /// <param name="lookupBudget">Il tempo massimo di tutta la ricerca di un giro (predefinito <see cref="LookupBudget"/>; prove: meno).</param>
+    /// <param name="pkexecTimeout">Il tempo massimo di un comando con pkexec (predefinito <see cref="PkexecTimeout"/>; prove: meno).</param>
+    /// <param name="commandTimeout">Il tempo massimo degli altri comandi (predefinito <see cref="CommandTimeout"/>; prove: meno).</param>
+    /// <param name="probe">
+    /// La prova TCP al server nel tunnel (indirizzo, porta, tempo): vero se il server risponde, anche rifiutando; falso se
+    /// non arriva niente in tempo; null se non si sa. Predefinita: <see cref="ProbeTcpAsync"/>, ma con un ping finto (prove)
+    /// sempre null, così le prove non toccano la rete.
+    /// </param>
     public LinuxWireGuard(IProcessRunner? runner = null, string? confPath = null, LinuxVpnBackend? backend = null,
         Func<IReadOnlyList<IPAddress>>? localAddresses = null, Func<IVpnRelayBridge>? newBridge = null,
         Func<Uri, CancellationToken, Task<VpnRelayRoute>>? findRoute = null,
         Func<IPAddress, TimeSpan, CancellationToken, Task<bool?>>? ping = null, Action<string>? log = null, TimeSpan? bridgeWait = null,
-        IVpnEndpointResolver? resolver = null, TimeSpan? lookupBudget = null)
+        IVpnEndpointResolver? resolver = null, TimeSpan? lookupBudget = null, TimeSpan? pkexecTimeout = null,
+        TimeSpan? commandTimeout = null, Func<IPAddress, int, TimeSpan, CancellationToken, Task<bool?>>? probe = null)
     {
         _resolver = resolver;
         _lookupBudget = lookupBudget ?? LookupBudget;
+        _pkexecTimeout = pkexecTimeout ?? PkexecTimeout;
+        _commandTimeout = commandTimeout ?? CommandTimeout;
+        _probe = probe ?? (ping is null ? ProbeTcpAsync : (_, _, _, _) => Task.FromResult<bool?>(null));
         _runner = runner ?? new SystemProcessRunner();
         _confPath = confPath ?? LinuxWireGuardCommands.DefaultConfPath();
         _backend = backend;
@@ -217,6 +263,12 @@ public sealed class LinuxWireGuard
     /// </summary>
     public int StartCount => Volatile.Read(ref _startCount);
 
+    /// <summary>
+    /// I comandi con pkexec lanciati finora (ognuno chiede la password): il supervisore conta così le richieste che fa lui
+    /// (<see cref="LinuxVpnAutoConnector.PasswordPack"/>).
+    /// </summary>
+    public int PkexecCount => Volatile.Read(ref _pkexecCount);
+
     /// <summary>Dopo ogni accensione chiesta: l'app ne approfitta per controllare il tunnel ogni 5 s finché risponde.</summary>
     public event Action? Started;
 
@@ -230,8 +282,7 @@ public sealed class LinuxWireGuard
     {
         if (_backend is { } known)
             return known;
-        var nm = LinuxWireGuardCommands.NmVersion();
-        var r = await _runner.RunAsync(nm.FileName, nm.Arguments, null, ct).ConfigureAwait(false);
+        var r = await RunAsync(LinuxWireGuardCommands.NmVersion(), ct).ConfigureAwait(false);
         _backend = r.Success ? LinuxVpnBackend.NetworkManager : LinuxVpnBackend.WgQuick;
         return _backend.Value;
     }
@@ -251,15 +302,7 @@ public sealed class LinuxWireGuard
     public async Task<LinuxVpnResult> ConnectAsync(WireGuardConfig config, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(config);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            return await ConnectCoreAsync(config, false, NewLookups(ct), ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        return await GatedAsync(token => ConnectCoreAsync(config, false, NewLookups(token), token), ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -270,17 +313,12 @@ public sealed class LinuxWireGuard
         LinuxServerLookups? lookups = null)
     {
         ArgumentNullException.ThrowIfNull(config);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        return await GatedAsync(async token =>
         {
-            if (await IsConnectedAsync(ct).ConfigureAwait(false))
+            if (await IsConnectedAsync(token).ConfigureAwait(false))
                 return new LinuxVpnResult(true, "VPN già connessa.");
-            return await ConnectCoreAsync(config, false, Lookups(lookups, ct), ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            return await ConnectCoreAsync(config, false, Lookups(lookups, token), token).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -291,17 +329,12 @@ public sealed class LinuxWireGuard
     public async Task<LinuxVpnResult> RestartAsync(WireGuardConfig config, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(config);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        return await GatedAsync(async token =>
         {
-            if (!await IsConnectedAsync(ct).ConfigureAwait(false))
+            if (!await IsConnectedAsync(token).ConfigureAwait(false))
                 return new LinuxVpnResult(true, "VPN spenta: il collegamento scelto vale dalla prossima accensione.");
-            return await ConnectCoreAsync(config, true, NewLookups(ct), ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            return await ConnectCoreAsync(config, true, NewLookups(token), token).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -312,18 +345,73 @@ public sealed class LinuxWireGuard
         LinuxServerLookups? lookups = null)
     {
         ArgumentNullException.ThrowIfNull(config);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        return await GatedAsync(async token =>
         {
             if (StoppedByUser)
                 return new LinuxVpnResult(false, "VPN spenta dall'utente.");
-            var up = await IsConnectedAsync(ct).ConfigureAwait(false);
-            return await UpAsync(config, path, up, Lookups(lookups, ct), ct).ConfigureAwait(false);
-        }
-        finally
+            var up = await IsConnectedAsync(token).ConfigureAwait(false);
+            return await UpAsync(config, path, up, Lookups(lookups, token), token).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// wg-quick, tunnel acceso da qui in UDP verso il nome del server, che non risponde: si cerca di nuovo l'indirizzo del
+    /// server e, solo se è cambiato, si cambia l'endpoint del peer (pkexec wg set: una richiesta della password). Null se
+    /// non c'era niente da fare: stesso indirizzo, nessun indirizzo trovato, endpoint senza nome, NetworkManager (che
+    /// risolve il nome a ogni reimportazione) o un tunnel non acceso da qui.
+    /// </summary>
+    public async Task<LinuxVpnResult?> RefreshEndpointAsync(WireGuardConfig config, CancellationToken ct = default,
+        LinuxServerLookups? lookups = null)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return await GatedAsync<LinuxVpnResult?>(async token =>
         {
-            _gate.Release();
-        }
+            if (StoppedByUser || _resolver is null || !PathKnown || CurrentPath != LinuxVpnPath.Udp || _inUse is not { } used
+                || await GetBackendAsync(token).ConfigureAwait(false) == LinuxVpnBackend.NetworkManager)
+                return null;
+            var udp = VpnEndpointChoice.Apply(config, VpnEndpointChoice.OnServerLan(config.LanEndpoint, _localAddresses())).Endpoint;
+            if (VpnEndpointResolver.NameIn(udp) is not { } name
+                || !string.Equals(name.TrimEnd('.'), used.Host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase))
+                return null;
+            var given = Lookups(lookups, token);
+            StartLookups(given, config);
+            var found = await WithinBudget(LookupName(given, name, tryNetwork: true), given, null, token).ConfigureAwait(false);
+            if (found is null || found.Address.Equals(used.Address) || !await IsConnectedAsync(token).ConfigureAwait(false))
+                return null;
+            _log($"VPN: il server {name} ha cambiato indirizzo ({used.Address} → {found.Address}): cambio l'endpoint del tunnel "
+                 + "(con wg-quick pkexec chiede la password).");
+            var endpoint = VpnEndpointResolver.WithAddress(udp, found.Address);
+            var set = await RunAsync(LinuxWireGuardCommands.WgSetEndpoint(config.PeerPublicKey, endpoint), token).ConfigureAwait(false);
+            if (!set.Success)
+                return Fail("Cambio dell'endpoint non riuscito", set);
+            _inUse = found;
+            LogAddress(found);
+            return new LinuxVpnResult(true, "VPN connessa.");
+        }, new LinuxVpnResult(false, InterruptedMessage), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// wg-quick: riaccende il tunnel acceso col profilo nuovo (la riconferma ha dato a questo PC un altro indirizzo, che
+    /// l'interfaccia prende solo spegnendo e riaccendendo): wg-quick down e up, due richieste della password. Non è uno
+    /// spegnimento voluto; l'accensione conta come chiesta. Se lo spegnimento non riesce il tunnel resta com'era.
+    /// </summary>
+    public async Task<LinuxVpnResult> RecycleAsync(WireGuardConfig config, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return await GatedAsync(async token =>
+        {
+            if (StoppedByUser || !await IsConnectedAsync(token).ConfigureAwait(false))
+                return new LinuxVpnResult(true, "VPN spenta: il profilo nuovo vale dalla prossima accensione.");
+            if (await GetBackendAsync(token).ConfigureAwait(false) == LinuxVpnBackend.NetworkManager)
+                return new LinuxVpnResult(false, "Con NetworkManager il profilo nuovo si applica senza spegnere la VPN.");
+            var wgPath = WgQuickConfPath();
+            var down = await RunAsync(LinuxWireGuardCommands.WgQuickDown(wgPath), token).ConfigureAwait(false);
+            if (!down.Success && await IsConnectedAsync(token).ConfigureAwait(false))
+                return Fail("Spegnimento per il profilo nuovo non riuscito", down);
+            TryDelete(wgPath);
+            DropBridge();
+            return await ConnectCoreAsync(config, false, NewLookups(token), token).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -332,26 +420,26 @@ public sealed class LinuxWireGuard
     /// collegamento via HTTPS in uso resta (se il ponte nuovo non si apre, UDP col profilo nuovo, poi ci pensa il
     /// supervisore). Conta come accensione chiesta, così il supervisore lo controlla ogni 5 s finché risponde. Con wg-quick
     /// non fa niente: l'indirizzo dell'interfaccia cambia solo spegnendo e riaccendendo (due richieste della password), e
-    /// lo decide l'utente. Con la VPN spenta non fa niente: il profilo nuovo vale dalla prossima accensione.
+    /// lo fa il supervisore col suo pacchetto di richieste (<see cref="RecycleAsync"/>). Con la VPN spenta non fa niente: il
+    /// profilo nuovo vale dalla prossima accensione.
     /// </summary>
     public async Task<LinuxVpnResult> ReapplyAsync(WireGuardConfig config, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(config);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        return await GatedAsync(async token =>
         {
-            if (StoppedByUser || !await IsConnectedAsync(ct).ConfigureAwait(false))
+            if (StoppedByUser || !await IsConnectedAsync(token).ConfigureAwait(false))
                 return new LinuxVpnResult(true, "VPN spenta: il profilo nuovo vale dalla prossima accensione.");
-            if (await GetBackendAsync(ct).ConfigureAwait(false) != LinuxVpnBackend.NetworkManager)
+            if (await GetBackendAsync(token).ConfigureAwait(false) != LinuxVpnBackend.NetworkManager)
                 return new LinuxVpnResult(false, "Con wg-quick il profilo nuovo vale dalla prossima accensione.");
             var path = PathKnown ? CurrentPath : config.AlwaysRelay ? LinuxVpnPath.Relay : LinuxVpnPath.Udp;
-            var lookups = NewLookups(ct);
-            var r = await UpAsync(config, path, true, lookups, ct).ConfigureAwait(false);
+            var lookups = NewLookups(token);
+            var r = await UpAsync(config, path, true, lookups, token).ConfigureAwait(false);
             if (r.TunnelUntouched && path == LinuxVpnPath.Relay)
             {
                 // Il tunnel di prima ha l'indirizzo vecchio, che il server non accetta più: meglio l'UDP col profilo nuovo.
                 _log(r.Message + " Uso WireGuard in UDP.");
-                r = await UpAsync(config, LinuxVpnPath.Udp, true, lookups, ct).ConfigureAwait(false);
+                r = await UpAsync(config, LinuxVpnPath.Udp, true, lookups, token).ConfigureAwait(false);
             }
             if (r.Success)
             {
@@ -359,11 +447,7 @@ public sealed class LinuxWireGuard
                 Started?.Invoke();
             }
             return r;
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        }, ct).ConfigureAwait(false);
     }
 
     /// <summary>Vero dopo uno spegnimento voluto in questa esecuzione: la ricollegazione automatica non deve riaccenderla.</summary>
@@ -484,15 +568,23 @@ public sealed class LinuxWireGuard
         }
 
         LinuxVpnResult r;
-        if (nm)
-            r = await NmUpAsync(config, ct).ConfigureAwait(false);
-        else if (tunnelUp)
+        try
         {
-            var set = await RunAsync(LinuxWireGuardCommands.WgSetEndpoint(config.PeerPublicKey, config.Endpoint), ct).ConfigureAwait(false);
-            r = set.Success ? new LinuxVpnResult(true, "VPN connessa.") : Fail("Cambio dell'endpoint non riuscito", set);
+            if (nm)
+                r = await NmUpAsync(config, ct).ConfigureAwait(false);
+            else if (tunnelUp)
+            {
+                var set = await RunAsync(LinuxWireGuardCommands.WgSetEndpoint(config.PeerPublicKey, config.Endpoint), ct).ConfigureAwait(false);
+                r = set.Success ? new LinuxVpnResult(true, "VPN connessa.") : Fail("Cambio dell'endpoint non riuscito", set);
+            }
+            else
+                r = await WgQuickUpAsync(config, ct).ConfigureAwait(false);
         }
-        else
-            r = await WgQuickUpAsync(config, ct).ConfigureAwait(false);
+        catch
+        {
+            bridge?.Dispose(); // interrotto (spegnimento, arresto): il ponte nuovo non serve
+            throw;
+        }
 
         if (!r.Success)
         {
@@ -663,9 +755,15 @@ public sealed class LinuxWireGuard
         PathKnown = true;
     }
 
+    /// <summary>
+    /// Spegne la VPN. Non aspetta un'operazione in corso (per esempio una richiesta della password del supervisore rimasta
+    /// aperta): la interrompe. Se il comando non riesce ma il tunnel risulta spento, la VPN è spenta lo stesso.
+    /// </summary>
     public async Task<LinuxVpnResult> DisconnectAsync(CancellationToken ct = default)
     {
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        Preempt();
+        while (!await _gate.WaitAsync(PreemptPoll, ct).ConfigureAwait(false))
+            Preempt(); // un'altra operazione è partita nel frattempo
         try
         {
             var nm = await GetBackendAsync(ct).ConfigureAwait(false) == LinuxVpnBackend.NetworkManager;
@@ -674,12 +772,13 @@ public sealed class LinuxWireGuard
             var r = await RunAsync(cmd, ct).ConfigureAwait(false);
             if (!nm)
                 TryDelete(wgPath);
-            if (r.Success)
+            var off = r.Success || !await IsConnectedAsync(ct).ConfigureAwait(false);
+            if (off)
             {
                 StoppedByUser = true;
                 DropBridge();
             }
-            return r.Success ? new LinuxVpnResult(true, "VPN disconnessa.") : Fail("Disconnessione non riuscita", r);
+            return off ? new LinuxVpnResult(true, "VPN disconnessa.") : Fail("Disconnessione non riuscita", r);
         }
         finally
         {
@@ -707,8 +806,10 @@ public sealed class LinuxWireGuard
     /// <summary>
     /// Vero se il tunnel risponde: un handshake da <paramref name="sinceUtc"/> in poi se «wg show» si legge, altrimenti il
     /// ping a <see cref="VpnDefaults.ServerAddress"/> (al massimo <see cref="PingTimeout"/>, senza root; il server risponde).
-    /// Null se non si può sapere: le reti del profilo non portano quell'indirizzo nel tunnel (un server diverso), o il ping
-    /// non si può fare (<see cref="PingAsync"/>).
+    /// Se il ping non si può fare per <see cref="UnknownPingsBeforeProbe"/> volte di fila, la prova TCP alla porta
+    /// <see cref="ProbePort"/> dello stesso indirizzo (<see cref="ProbeTcpAsync"/>: rdpm-sync ascolta lì dentro il tunnel).
+    /// Null se non si può sapere: le reti del profilo non portano quell'indirizzo nel tunnel (un server diverso), o né il
+    /// ping né la prova TCP si possono fare.
     /// <para>
     /// Se risponde, l'indirizzo del server usato dal tunnel acceso da qui è quello buono: si salva per il nome, per quando il
     /// DNS non risponderà (<see cref="IVpnEndpointResolver.Confirm"/>).
@@ -731,7 +832,50 @@ public sealed class LinuxWireGuard
         var server = IPAddress.Parse(VpnDefaults.ServerAddress);
         if (!VpnRelay.AllowedIpsCover(config.AllowedIPs, server))
             return null;
-        return await _ping(server, PingTimeout, ct).ConfigureAwait(false);
+        var ping = await _ping(server, PingTimeout, ct).ConfigureAwait(false);
+        if (ping is not null)
+        {
+            Interlocked.Exchange(ref _unknownPings, 0);
+            return ping;
+        }
+        // Il ping non si può fare: dalla terza volta di fila si prova la porta TCP del server nel tunnel.
+        if (Interlocked.Increment(ref _unknownPings) < UnknownPingsBeforeProbe)
+            return null;
+        return await _probe(server, ProbePort, ProbeTimeout, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// La prova TCP: vero se il server risponde, accettando la connessione o rifiutandola (il rifiuto arriva dal server
+    /// attraverso il tunnel: senza tunnel non torna niente); falso se il tempo scade senza risposta; null se è la rete del
+    /// PC a dire subito che non si arriva (rete o host irraggiungibile), come per il ping.
+    /// </summary>
+    internal static async Task<bool?> ProbeTcpAsync(IPAddress address, int port, TimeSpan timeout, CancellationToken ct)
+    {
+        using var socket = new System.Net.Sockets.Socket(address.AddressFamily, System.Net.Sockets.SocketType.Stream,
+            System.Net.Sockets.ProtocolType.Tcp);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout);
+        try
+        {
+            await socket.ConnectAsync(new IPEndPoint(address, port), limit.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (System.Net.Sockets.SocketException ex) when (ex.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionRefused)
+        {
+            return true;
+        }
+        catch (System.Net.Sockets.SocketException ex) when (ex.SocketErrorCode == System.Net.Sockets.SocketError.TimedOut)
+        {
+            return false;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -806,7 +950,77 @@ public sealed class LinuxWireGuard
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    private Task<ProcessResult> RunAsync(LinuxCommand c, CancellationToken ct) => _runner.RunAsync(c.FileName, c.Arguments, null, ct);
+    /// <summary>
+    /// Un comando, al massimo per <see cref="PkexecTimeout"/> con pkexec e <see cref="CommandTimeout"/> per gli altri: poi il
+    /// runner lo ferma con tutti i suoi processi (la richiesta della password si chiude) e il risultato è un errore.
+    /// </summary>
+    private async Task<ProcessResult> RunAsync(LinuxCommand c, CancellationToken ct)
+    {
+        var pkexec = c.FileName == "pkexec";
+        if (pkexec)
+            Interlocked.Increment(ref _pkexecCount);
+        var limit = pkexec ? _pkexecTimeout : _commandTimeout;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(limit);
+        try
+        {
+            return await _runner.RunAsync(c.FileName, c.Arguments, null, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            var wait = limit.TotalMinutes >= 1 ? $"{limit.TotalMinutes:0.#} minuti" : $"{limit.TotalSeconds:0.#} s";
+            var line = pkexec
+                ? $"la richiesta della password è rimasta senza risposta per {wait}: l'ho chiusa."
+                : $"«{c.FileName}» non ha risposto entro {wait}: l'ho fermato.";
+            _log("VPN: " + line);
+            return new ProcessResult(124, "", line);
+        }
+    }
+
+    /// <summary>
+    /// Un'operazione alla volta (il semaforo). Lo spegnimento (<see cref="DisconnectAsync"/>) la interrompe: allora il
+    /// risultato è <paramref name="interrupted"/>, e un pkexec in corso si chiude con la sua richiesta della password.
+    /// </summary>
+    private async Task<T> GatedAsync<T>(Func<CancellationToken, Task<T>> op, T interrupted, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        using var mine = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_holderLock)
+            _holder = mine;
+        try
+        {
+            return await op(mine.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && mine.IsCancellationRequested)
+        {
+            _log("VPN: operazione interrotta dallo spegnimento.");
+            return interrupted;
+        }
+        finally
+        {
+            lock (_holderLock)
+                _holder = null;
+            _gate.Release();
+        }
+    }
+
+    private Task<LinuxVpnResult> GatedAsync(Func<CancellationToken, Task<LinuxVpnResult>> op, CancellationToken ct) =>
+        GatedAsync(op, new LinuxVpnResult(false, InterruptedMessage), ct);
+
+    /// <summary>Interrompe l'operazione che tiene il semaforo, se c'è.</summary>
+    private void Preempt()
+    {
+        lock (_holderLock)
+        {
+            try
+            {
+                _holder?.Cancel();
+            }
+            catch (AggregateException)
+            {
+            }
+        }
+    }
 
     private static LinuxVpnResult Fail(string what, ProcessResult r)
     {
