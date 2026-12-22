@@ -210,7 +210,19 @@ public sealed class TestServer : IAsyncDisposable
         Http.Dispose();
         await _app.StopAsync();
         await _app.DisposeAsync();
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        // Con la suite intera, sotto carico, il giro di avvio (riallineamento della VPN, manutenzione) può tenere aperto il
+        // database un attimo dopo lo spegnimento: si riprova per due secondi, così nella cartella temporanea non resta niente.
+        for (var i = 0; ; i++)
+        {
+            try
+            {
+                Directory.Delete(_dir, true);
+                return;
+            }
+            catch (DirectoryNotFoundException) { return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && i < 40) { await Task.Delay(50); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+        }
     }
 }
 
