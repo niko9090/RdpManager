@@ -122,6 +122,12 @@ public sealed class Store
         AddColumnIfMissing(c, "accounts", "prev_hash", "BLOB");
         AddColumnIfMissing(c, "accounts", "prev_salt", "BLOB");
         AddColumnIfMissing(c, "accounts", "prev_iterations", "INTEGER");
+        if (AddColumnIfMissing(c, "accounts", "home_lan", "INTEGER NOT NULL DEFAULT 0"))
+        {
+            // Primo avvio della 1.6 su questo database (una volta sola): gli account che ci sono già tengono la rete di casa,
+            // come prima della separazione fra account; quelli creati da qui in poi partono senza.
+            Exec(c, "UPDATE accounts SET home_lan = 1");
+        }
         AddColumnIfMissing(c, "documents", "generation", "INTEGER NOT NULL DEFAULT 1");
         // File a pezzi (1.4): i file già in attesa sono pronti.
         AddColumnIfMissing(c, "transfers", "state", "TEXT NOT NULL DEFAULT 'ready'");
@@ -212,6 +218,43 @@ public sealed class Store
         while (r.Read())
             list.Add((r.GetString(0), DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(1)), r.GetInt64(2) != 0, r.GetInt64(3) != 0));
         return list;
+    }
+
+    /// <summary>Gli id degli account col permesso «rete di casa» (i loro PC raggiungono la LAN del server).</summary>
+    public IReadOnlySet<long> HomeLanAccountIds()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id FROM accounts WHERE home_lan = 1";
+        using var r = cmd.ExecuteReader();
+        var ids = new HashSet<long>();
+        while (r.Read())
+            ids.Add(r.GetInt64(0));
+        return ids;
+    }
+
+    /// <summary>I nomi degli account col permesso «rete di casa», in ordine.</summary>
+    public IReadOnlyList<string> HomeLanUsers()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT username FROM accounts WHERE home_lan = 1 ORDER BY username";
+        using var r = cmd.ExecuteReader();
+        var users = new List<string>();
+        while (r.Read())
+            users.Add(r.GetString(0));
+        return users;
+    }
+
+    /// <summary>Dà o toglie il permesso «rete di casa»; falso se l'account non c'è.</summary>
+    public bool SetHomeLan(string username, bool on)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE accounts SET home_lan = $v WHERE username = $u";
+        cmd.Parameters.AddWithValue("$v", on ? 1 : 0);
+        cmd.Parameters.AddWithValue("$u", username);
+        return cmd.ExecuteNonQuery() == 1;
     }
 
     /// <summary>Elimina l'account con token e documento.</summary>

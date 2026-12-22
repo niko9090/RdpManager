@@ -19,6 +19,14 @@
 - Ogni account vede solo i suoi PC: l'elenco per le app ha solo i PC dell'account con cui si è fatto l'accesso, anche per un amministratore, e niente peer messi a mano. Nella plancia web chi non è amministratore vede solo i suoi PC; gli amministratori li vedono tutti, per gestirli.
 - Accesso, registrazione, documento, i PC del proprio account, file, collegamento via HTTPS e `/health` restano uguali da fuori. Nessuna impostazione nuova. Prima vanno aggiornate le app, poi il server.
 
+**Server rdpm-sync 1.6.0: account separati anche nella rete**
+- I PC di account diversi non si raggiungono più fra loro dentro la VPN; quelli dello stesso account sì.
+- La rete di casa del server la raggiungono solo gli account col permesso «rete di casa». Lo cambia un amministratore dalla plancia web, nella tabella degli account. Gli account che c'erano già lo hanno acceso, così nessuno perde quello che aveva; quelli nuovi partono spenti.
+- Internet e l'uscita da casa restano come prima, e così i peer messi a mano in wg0.conf. Se il DNS dei profili sta nella rete di casa, resta raggiungibile per tutti.
+- Il server non tocca le regole della rete: le scrive in un file nella cartella condivisa col contenitore wireguard, che le applica. Per questo va ricostruita anche l'immagine di wireguard. Finché non è ricostruita tutto resta come prima, e `/health` lo dice («separazione non applicata»).
+- `/health` ha il campo `isolation`: dice se la separazione è applicata e se sono le ultime regole.
+- Impostazioni nuove, facoltative: `RDPM_VPN_HOME_NET` (le reti di casa, se non si leggono da wg0.conf) e `RDPM_VPN_ISOLATION=0` per spegnere la separazione.
+
 ## 1.26.2 (16/12/2026)
 
 **Linux: la VPN automatica non si arrende più**

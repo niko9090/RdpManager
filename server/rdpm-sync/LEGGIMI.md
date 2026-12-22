@@ -98,6 +98,14 @@ Da salvare nelle copie di riserva (Hyper Backup): `./data/rdpm-sync.db` e `/volu
 - **Ogni account vede solo i suoi PC (dalla 1.6):** l'elenco per le app dà solo i PC dell'account del token, anche a
   un amministratore; nella plancia web chi non è amministratore vede solo i suoi. Gli amministratori
   (`RDPM_SYNC_WEB_ADMINS`) li vedono tutti nella plancia web, per gestirli.
+- **Account separati anche nella rete (dalla 1.6):** i PC di account diversi non si raggiungono, e la rete di casa la
+  raggiungono solo gli account col permesso «rete di casa» (colonna «Rete di casa» nella tabella degli account della
+  plancia web, solo amministratori; gli account di prima della 1.6 lo hanno acceso, i nuovi spento). rdpm-sync resta
+  senza capability: scrive le regole in `/var/run/wireguard/rdpm-isola.regole` e le applica il contenitore `wireguard`
+  (servizio `svc-rdpm-isola`, vedi `server/wireguard-synology/LEGGIMI.md`, 6d). `/health` dice com'è andata nel campo
+  `isolation`: `"text": "separazione applicata"` quando il contenitore ha applicato le ultime regole, «separazione non
+  applicata: …» col motivo quando no. **Alla messa in opera della 1.6:** ricostruisci l'immagine di `wireguard`
+  (`docker-compose up -d --build` nella sua cartella), poi ricrea `rdpm-sync` e guarda `/health`.
 - Dopo 5 accessi sbagliati (stesso indirizzo e stesso utente) il login si blocca per 15 minuti; la registrazione
   dall'app è limitata a 10 tentativi ogni 15 minuti per indirizzo.
 - Il log non contiene password, token né documenti (solo nome utente e indirizzo di eventi come accesso
@@ -219,6 +227,9 @@ In RdpManager l'indirizzo del server va scritto (nessun valore predefinito); con
 | `RDPM_VPN_LAN_ENDPOINT` | vuota | endpoint del server dentro la LAN (es. `192.168.1.10:51820`), scritto nei profili: i PC in LAN lo usano al posto di quello pubblico (niente hairpin NAT). `docker-compose.yml` lo passa al contenitore; vuota = nessun endpoint LAN. Dalla 1.3.1 il server lo dà anche con l'elenco dei PC (`GET /v1/vpn/overview`, campo `lanEndpoint`): se il server cambia macchina basta cambiare questa variabile e ricreare il contenitore, e i PC già registrati lo seguono da soli (marshmelloVPN 2.4.1 e RdpManager per Linux più nuovo della 1.23.0); i client più vecchi tengono l'indirizzo ricevuto alla registrazione |
 | `RDPM_VPN_RELAY_TARGET` | `127.0.0.1:51820` | dove il collegamento via HTTPS (`/v1/vpn/relay`) consegna i pacchetti WireGuard, come IP:porta (un valore non valido lascia il predefinito, con un avviso nel log). `docker-compose.yml` lo passa al contenitore |
 | `RDPM_VPN_INTERFACE`, `RDPM_VPN_WG` | `wg0`, `wg` | interfaccia e comando `wg` |
+| `RDPM_VPN_RUN_DIR` | `/var/run/wireguard` se c'è `RDPM_VPN_CONF` | cartella condivisa col contenitore `wireguard` dove si scrivono le regole della separazione fra account (`rdpm-isola.regole`) e si legge se sono applicate (`rdpm-isola.applicato`) |
+| `RDPM_VPN_HOME_NET` | vuota | reti di casa (es. `192.0.2.0/24`, più reti separate da virgola) che raggiungono solo gli account col permesso «rete di casa»; vuota = quelle del NAT verso la LAN nelle righe `PostUp` di `wg0.conf`. `docker-compose.yml` la passa al contenitore |
+| `RDPM_VPN_ISOLATION` | accesa | `0` = separazione fra account spenta: la catena resta vuota e tutti i PC si vedono come prima della 1.6. `docker-compose.yml` la passa al contenitore |
 | `RDPM_VPN_MAX_DEVICES` | `20` | PC per account |
 | `RDPM_SYNC_VPN_EXPIRY_DAYS` | `30` | giorni senza contatto dopo cui un PC senza IP fisso si toglie dalla VPN (da 0 a 3650; 0 = mai). Il valore salvato dalla plancia vale di più. `docker-compose.yml` lo passa al contenitore |
 | `RDPM_SYNC_WEB_ADMINS` | vuoto | utenti (separati da virgola) che nella plancia web `/vpn` sono amministratori: modificano ed eliminano ogni PC, ne cambiano l'account, impostano i giorni della scadenza e reimpostano le password. `docker-compose.yml` la passa al contenitore: scrivila nel `.env` (es. `RDPM_SYNC_WEB_ADMINS=utente@example.com`); vuota = nella plancia nessuno è amministratore. Metti solo account che esistono già: con la registrazione aperta un nome libero potrebbe prenderlo chiunque |

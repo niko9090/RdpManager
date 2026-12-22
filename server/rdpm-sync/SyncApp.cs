@@ -72,7 +72,16 @@ public static class SyncApp
         }
 
         // relay: il server ha il collegamento della VPN via HTTPS (/v1/vpn/relay), per le prove e per vederlo a colpo d'occhio.
-        app.MapGet("/health", () => Results.Json(new { status = "ok", version = Version, relay = true }));
+        // «isolation» (dalla 1.6): la separazione di rete fra account è applicata dal contenitore wireguard? Sempre 200.
+        app.MapGet("/health", () =>
+        {
+            var i = vpn.IsolationStatus();
+            return Results.Json(new
+            {
+                status = "ok", version = Version, relay = true,
+                isolation = new { applied = i.Applied, current = i.Current, appliedUtc = i.AppliedUtc, text = i.Text },
+            });
+        });
 
         // ---------- VPN via HTTPS (relay WebSocket verso WireGuard, senza account: vedi VpnRelay) ----------
         new VpnRelay(options, () => vpn.Enabled, log).Map(app);

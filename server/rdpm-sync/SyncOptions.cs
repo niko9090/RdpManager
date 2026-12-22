@@ -50,6 +50,23 @@ public sealed class SyncOptions
     public int MaxDevicesPerAccount { get; set; } = 20;
 
     /// <summary>
+    /// Cartella condivisa col contenitore wireguard (quella del socket di wireguard-go) dove rdpm-sync scrive le regole della
+    /// separazione fra account (RDPM_VPN_RUN_DIR; vedi <see cref="VpnIsolationFiles"/>). Con RDPM_VPN_CONF impostata vale
+    /// /var/run/wireguard; vuota = nessun file.
+    /// </summary>
+    public string VpnRunDir { get; set; } = "";
+    /// <summary>
+    /// Reti di casa del server (RDPM_VPN_HOME_NET: «192.0.2.0/24», più reti separate da virgola): ci arrivano solo gli
+    /// account col permesso «rete di casa». Vuota = quelle del MASQUERADE verso la LAN in wg0.conf.
+    /// </summary>
+    public string VpnHomeNetworks { get; set; } = "";
+    /// <summary>
+    /// Separazione di rete fra account (RDPM_VPN_ISOLATION, accesa se non vale «0»). Spenta = la catena resta vuota e
+    /// tutti i PC si vedono come prima della 1.6: la via d'uscita se qualcosa non va.
+    /// </summary>
+    public bool VpnIsolation { get; set; } = true;
+
+    /// <summary>
     /// Giorni senza contatto dopo cui un PC senza IP fisso si toglie dalla VPN (RDPM_SYNC_VPN_EXPIRY_DAYS, da 0 a 3650;
     /// 0 = mai). Il valore impostato dalla plancia /vpn vale più di questo.
     /// </summary>
@@ -130,6 +147,9 @@ public sealed class SyncOptions
         o.VpnDns = V("RDPM_VPN_DNS") ?? "";
         o.VpnLanEndpoint = V("RDPM_VPN_LAN_ENDPOINT") ?? "";
         o.VpnRelayTarget = V("RDPM_VPN_RELAY_TARGET") ?? o.VpnRelayTarget;
+        o.VpnRunDir = V("RDPM_VPN_RUN_DIR") ?? (o.VpnConfigPath.Length > 0 ? "/var/run/wireguard" : "");
+        o.VpnHomeNetworks = V("RDPM_VPN_HOME_NET") ?? "";
+        o.VpnIsolation = V("RDPM_VPN_ISOLATION") is not ("0" or "false" or "no");
         o.WebAdmins = V("RDPM_SYNC_WEB_ADMINS") ?? "";
         if (int.TryParse(V("RDPM_VPN_MAX_DEVICES"), out var md) && md is > 0 and <= 250)
             o.MaxDevicesPerAccount = md;

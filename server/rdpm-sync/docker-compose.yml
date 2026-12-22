@@ -33,6 +33,10 @@ services:
       # VPN via HTTPS (/v1/vpn/relay): dove consegnare i pacchetti WireGuard. Con la rete del contenitore wireguard
       # wireguard-go risponde su 127.0.0.1:51820 (vedi LEGGIMI.md)
       RDPM_VPN_RELAY_TARGET: ${RDPM_VPN_RELAY_TARGET:-127.0.0.1:51820}
+      # Separazione fra account (dalla 1.6): reti di casa (vuota = quelle del NAT verso la LAN in wg0.conf) e
+      # interruttore (0 = spenta, tutti i PC si vedono come prima). Le regole le applica il contenitore wireguard.
+      RDPM_VPN_HOME_NET: ${RDPM_VPN_HOME_NET:-}
+      RDPM_VPN_ISOLATION: ${RDPM_VPN_ISOLATION:-}
     # root con la sola capability DAC_OVERRIDE: wg0.conf (0600) e i profili appartengono a un altro uid (1000,
     # creati dal contenitore wireguard) e senza DAC_OVERRIDE root non li legge. Tutte le altre capability sono tolte.
     # Il socket di wireguard-go e' di root: per "wg set" basta l'uid 0.
@@ -45,7 +49,8 @@ services:
       - ./data:/data
       # Config del server WireGuard (wg0.conf, server.pub): la stessa cartella del contenitore wireguard
       - ../wireguard/config:/vpn
-      # Socket di wireguard-go (creato dal contenitore wireguard in ./run): serve al comando "wg set"
+      # Socket di wireguard-go (creato dal contenitore wireguard in ./run): serve al comando "wg set". Dalla 1.6 qui
+      # rdpm-sync scrive anche le regole della separazione fra account (rdpm-isola.regole)
       - ../wireguard/run:/var/run/wireguard
     read_only: true
     tmpfs:

@@ -68,7 +68,10 @@ ultimi 16 byte: tag GCM
 
 ### `GET /health`
 Senza login. `200 {"status":"ok","version":"1.3.0","relay":true}`. `relay` (dalla 1.3): il server ha il collegamento della VPN
-via HTTPS (`GET /v1/vpn/relay`); un server più vecchio non ha il campo.
+via HTTPS (`GET /v1/vpn/relay`); un server più vecchio non ha il campo. `isolation` (dalla 1.6):
+`{"applied":true,"current":true,"appliedUtc":"…","text":"separazione applicata"}` dice se il contenitore wireguard ha
+applicato la separazione di rete fra account (`applied`) e se sono le ultime regole scritte dal server (`current`);
+`text` dice il motivo quando no («separazione non applicata: …», «separazione spenta …»). Sempre `200`.
 
 ### `POST /v1/login`
 Richiesta: `{"username":"mario","password":"<segretoAccesso>","deviceName":"PC-Ufficio"}` (`deviceName` facoltativo, max 64).

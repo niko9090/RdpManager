@@ -239,6 +239,28 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
             return Results.Redirect("/vpn?esito=impostazioni");
         });
 
+        // Permesso «rete di casa» di un account (solo amministratori): i suoi PC raggiungono la LAN del server.
+        app.MapPost("/vpn/account/retecasa", async (HttpContext ctx) =>
+        {
+            var (info, token) = Session(ctx);
+            if (info is null)
+                return Results.Redirect("/vpn/accesso");
+            if (!IsAdmin(info))
+                return Page(ctx, "VPN", "<p class=err>Solo gli amministratori possono cambiare la rete di casa di un account.</p>" + Back, 403);
+            if (!await FormOk(ctx, token))
+                return Page(ctx, "VPN", InvalidRequest, 400);
+            var form = await ctx.Request.ReadFormAsync();
+            var user = form["utente"].ToString().Trim();
+            var value = form["valore"].ToString();
+            if (value is not ("0" or "1"))
+                return Page(ctx, "VPN", InvalidRequest, 400);
+            if (!Store.ValidUsername(user) || !store.SetHomeLan(user, value == "1"))
+                return Page(ctx, "VPN", "<p class=err>Account non trovato.</p>" + Back, 404);
+            await vpn.RefreshIsolationAsync();
+            log.LogInformation("VPN: rete di casa {State} per {User} da {Admin}", value == "1" ? "data" : "tolta", user, info.Username);
+            return Results.Redirect("/vpn?esito=retecasa");
+        });
+
         app.MapPost("/vpn/account/reimposta", async (HttpContext ctx) =>
         {
             var (info, token) = Session(ctx);
@@ -319,6 +341,7 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
                 "indirizzo" => "<p class=ok>Modifiche salvate. Il PC prende l'indirizzo nuovo alla prossima riconferma (entro 15 minuti) " +
                                "o al riavvio della VPN.</p>",
                 "impostazioni" => "<p class=ok>Impostazione salvata.</p>",
+                "retecasa" => "<p class=ok>Rete di casa salvata: vale entro pochi secondi (le connessioni già aperte restano finché non si chiudono).</p>",
                 _ => "",
             });
 
@@ -380,18 +403,25 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
               : $"Impostato dalla plancia. Lascia vuoto e salva per tornare al valore del server ({options.VpnExpiryDays}).")
           .Append("</p><button>Salva</button></form>");
 
-        sb.Append("<h2>Account (").Append(accounts.Count).Append(")</h2><table><tr><th>Utente<th>Creato<th>Documento<th></tr>");
+        // Rete di casa (dalla 1.6): i PC dell'account raggiungono la LAN del server. Fra account diversi i PC non si vedono mai.
+        var homeLan = store.HomeLanUsers().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        sb.Append("<h2>Account (").Append(accounts.Count).Append(")</h2><table><tr><th>Utente<th>Creato<th>Documento<th>Rete di casa<th></tr>");
         foreach (var a in accounts)
         {
+            var on = homeLan.Contains(a.Username);
             sb.Append("<tr><td>").Append(H(a.Username)).Append("<td>").Append(H(Format(a.Created))).Append("<td>")
-              .Append(a.HasDocument ? "sì" : "no").Append("<td>");
+              .Append(a.HasDocument ? "sì" : "no").Append("<td>").Append(on ? "sì " : "no ")
+              .Append("<form method=post action=\"/vpn/account/retecasa\" style=\"display:inline\"><input type=hidden name=csrf value=\"").Append(csrf)
+              .Append("\"><input type=hidden name=utente value=\"").Append(H(a.Username)).Append("\"><input type=hidden name=valore value=\"")
+              .Append(on ? "0" : "1").Append("\"><button class=lnk>").Append(on ? "Togli" : "Dai").Append("</button></form><td>");
             if (ClientKeys.NormalizeUser(a.Username) != ClientKeys.NormalizeUser(info.Username))
                 sb.Append("<form method=post action=\"/vpn/account/reimposta\" onsubmit=\"return confirm('Reimpostare la password di ")
                   .Append(H(a.Username)).Append("?')\"><input type=hidden name=csrf value=\"").Append(csrf)
                   .Append("\"><input type=hidden name=utente value=\"").Append(H(a.Username)).Append("\"><button class=del>Reimposta password</button></form>");
             sb.Append("</tr>");
         }
-        sb.Append("</table>");
+        sb.Append("</table><p class=muted>Rete di casa: i PC dell'account raggiungono anche la rete locale del server. I PC di " +
+                  "account diversi non si vedono mai fra loro.</p>");
         return sb.ToString();
     }
 

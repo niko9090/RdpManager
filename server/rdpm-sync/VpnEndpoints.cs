@@ -171,13 +171,97 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
         store.ListDevices().Where(d => without is null || !without.Contains(d.Id))
             .Select(d => new WgPeer(d.PublicKey, d.Address + "/32", $"{d.AccountId}-{d.Name}")).ToList();
 
+    /// <summary>
+    /// Porta WireGuard ai peer del database (senza <paramref name="without"/>, che si stanno togliendo) e riscrive le regole
+    /// della separazione fra account per gli stessi PC. Se WireGuard non risponde, le regole si scrivono per tutti i PC del
+    /// database, che restano.
+    /// </summary>
+    private async Task ApplyPeersAsync(IReadOnlySet<long>? without = null)
+    {
+        try
+        {
+            await wg!.ApplyAsync(Desired(without));
+        }
+        catch
+        {
+            WriteIsolation(null);
+            throw;
+        }
+        WriteIsolation(without);
+    }
+
+    private readonly VpnIsolationFiles? _isolation =
+        wg is not null && options.VpnRunDir.Length > 0 ? new VpnIsolationFiles(options.VpnRunDir) : null;
+    private string _lastIsolation = "";
+    private int _lastHomeNetworks = -1;
+
+    /// <summary>Scrive le regole della separazione fra account (<see cref="VpnIsolation"/>) nella cartella condivisa.</summary>
+    private void WriteIsolation(IReadOnlySet<long>? without)
+    {
+        if (_isolation is null)
+            return;
+        try
+        {
+            var devices = store.ListDevices().Where(d => without is null || !without.Contains(d.Id))
+                .Select(d => new VpnIsolationDevice(d.AccountId, d.Address)).ToList();
+            var homeNetworks = HomeNetworks();
+            var rules = VpnIsolation.Build(devices, store.HomeLanAccountIds(), homeNetworks, wg!.ManualPeers().Select(p => p.Address),
+                options.VpnInterface, options.VpnIsolation,
+                options.VpnDns.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            var fingerprint = _isolation.Write(rules);
+            if (homeNetworks.Count == 0 && _lastHomeNetworks != 0)
+                log.LogWarning("VPN: rete di casa sconosciuta (né RDPM_VPN_HOME_NET né MASQUERADE verso la LAN in wg0.conf): " +
+                               "la separazione non ha regole per la LAN");
+            _lastHomeNetworks = homeNetworks.Count;
+            if (fingerprint != _lastIsolation)
+                log.LogInformation("VPN: regole della separazione fra account scritte ({Count} PC, impronta {Fingerprint})",
+                    devices.Count, fingerprint[..12]);
+            _lastIsolation = fingerprint;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            log.LogError(ex, "VPN: regole della separazione fra account non scritte in {Dir}", _isolation.Directory);
+        }
+    }
+
+    /// <summary>Le reti di casa: quelle di RDPM_VPN_HOME_NET, altrimenti quelle del MASQUERADE verso la LAN in wg0.conf.</summary>
+    private IReadOnlyList<string> HomeNetworks() =>
+        options.VpnHomeNetworks.Length > 0 ? VpnIsolation.ParseNetworks(options.VpnHomeNetworks)
+        : options.VpnConfigPath.Length > 0 ? VpnIsolation.HomeNetworksFromConf(File.ReadAllText(options.VpnConfigPath))
+        : [];
+
+    /// <summary>Riscrive le regole della separazione (dopo un cambio del permesso «rete di casa»).</summary>
+    public async Task RefreshIsolationAsync()
+    {
+        if (!Enabled)
+            return;
+        await _gate.WaitAsync();
+        try { WriteIsolation(null); }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>Come sta la separazione fra account, per /health: applicata dal contenitore wireguard e aggiornata?</summary>
+    public VpnIsolationStatus IsolationStatus()
+    {
+        if (!Enabled)
+            return new(false, false, null, VpnIsolationFiles.NotApplied + ": la VPN automatica è spenta su questo server");
+        if (_isolation is null)
+            return new(false, false, null, VpnIsolationFiles.NotApplied + ": manca la cartella condivisa col contenitore wireguard (RDPM_VPN_RUN_DIR)");
+        var status = _isolation.Status();
+        if (!options.VpnIsolation)
+            return status with { Text = "separazione spenta (RDPM_VPN_ISOLATION=0): i PC di account diversi si vedono come prima della 1.6" };
+        return status.Applied && _lastHomeNetworks == 0
+            ? status with { Text = status.Text + " (rete di casa sconosciuta: imposta RDPM_VPN_HOME_NET)" }
+            : status;
+    }
+
     /// <summary>Riporta wg0.conf e il tunnel allo stato del database (all'avvio: peer di account eliminati spariscono).</summary>
     public async Task ReconcileAsync()
     {
         if (!Enabled)
             return;
         await _gate.WaitAsync();
-        try { await wg!.ApplyAsync(Desired()); }
+        try { await ApplyPeersAsync(); }
         finally { _gate.Release(); }
     }
 
@@ -293,7 +377,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                     // Stesso nome, chiave nuova, nessun indirizzo (PC reinstallato): stesso indirizzo, chiave sostituita.
                     var old = existing;
                     store.ReplaceDeviceKey(existing.Id, key!);
-                    try { await wg!.ApplyAsync(Desired()); }
+                    try { await ApplyPeersAsync(); }
                     catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
                     {
                         store.ReplaceDeviceKey(existing.Id, old.PublicKey);
@@ -323,12 +407,12 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 store.InsertDevice(t.AccountId, name!, key!, ip);
                 var created = store.FindDevice(t.AccountId, name!)!;
                 store.TouchDevice(created.Id);
-                try { await wg.ApplyAsync(Desired()); }
+                try { await ApplyPeersAsync(); }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
                 {
                     store.DeleteDevice(created.Id);
                     log.LogError(ex, "VPN: peer non applicato per {User}/{Name}", t.Username, name);
-                    try { await wg.ApplyAsync(Desired()); } catch (Exception) { /* verrà riallineato all'avvio */ }
+                    try { await ApplyPeersAsync(); } catch (Exception) { /* verrà riallineato all'avvio */ }
                     return SyncApp.Err(503, "vpn_unavailable", "Il server WireGuard non risponde: riprova fra poco.");
                 }
                 if (taken is not null)
@@ -354,7 +438,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 if (store.FindDevice(t.AccountId, name) is not { } d)
                     return SyncApp.Err(404, "not_found", "Nessun PC con questo nome nel tuo account.");
                 store.DeleteDevice(d.Id);
-                try { await wg!.ApplyAsync(Desired()); }
+                try { await ApplyPeersAsync(); }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
                 {
                     log.LogError(ex, "VPN: peer {User}/{Name} tolto dal database ma non dal tunnel", t.Username, name);
@@ -393,7 +477,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 store.RenameDevice(d.Id, newName!);
                 // L'etichetta in wg0.conf è solo un commento: se non si riscrive ora, il rinomina vale lo stesso
                 // (si riallinea alla prossima modifica o all'avvio). Chiave e indirizzo non cambiano: nessun riavvio del tunnel.
-                try { await wg!.ApplyAsync(Desired()); }
+                try { await ApplyPeersAsync(); }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
                 {
                     log.LogError(ex, "VPN: {User}/{Name} rinominato nel database ma non in wg0.conf", t.Username, newName);
@@ -431,7 +515,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 if (!store.MoveDevice(d.Id, t.AccountId))
                     return SyncApp.Err(409, "name_taken", "C'è già un PC con questo nome nel tuo account.");
                 // L'etichetta «# PC: …» in wg0.conf porta l'id dell'account: si riallinea (chiave e indirizzo non cambiano).
-                try { await wg!.ApplyAsync(Desired()); }
+                try { await ApplyPeersAsync(); }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
                 {
                     log.LogError(ex, "VPN: {Name} spostato nel database ma non in wg0.conf", d.Name);
@@ -541,12 +625,12 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
             // L'IP fisso non tocca wg0.conf; nome e account cambiano l'etichetta, l'indirizzo il peer.
             if (target != d.AccountId || name != d.Name || ip != d.Address)
             {
-                try { await wg!.ApplyAsync(Desired()); }
+                try { await ApplyPeersAsync(); }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
                 {
                     store.UpdateDevice(d.Id, d.AccountId, d.Name, d.Address, d.FixedIp);
                     log.LogError(ex, "VPN: modifica di {User}/{Name} annullata, WireGuard non risponde", owner, d.Name);
-                    try { await wg!.ApplyAsync(Desired()); } catch (Exception) { /* verrà riallineato all'avvio */ }
+                    try { await ApplyPeersAsync(); } catch (Exception) { /* verrà riallineato all'avvio */ }
                     return new(VpnEditOutcome.WireGuardDown);
                 }
             }
@@ -576,11 +660,11 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
             var (d, owner) = found;
             if (!admin && d.AccountId != by.AccountId)
                 return new(VpnEditOutcome.Forbidden);
-            try { await wg!.ApplyAsync(Desired(new HashSet<long> { d.Id })); }
+            try { await ApplyPeersAsync(new HashSet<long> { d.Id }); }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
             {
                 log.LogError(ex, "VPN: {User}/{Name} non eliminato, WireGuard non risponde", owner, d.Name);
-                try { await wg!.ApplyAsync(Desired()); } catch (Exception) { /* verrà riallineato all'avvio */ }
+                try { await ApplyPeersAsync(); } catch (Exception) { /* verrà riallineato all'avvio */ }
                 return new(VpnEditOutcome.WireGuardDown);
             }
             store.DeleteDevice(d.Id);
@@ -631,11 +715,11 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 return new(true, saved, 0);
 
             // Prima WireGuard, poi il database: se WireGuard non risponde i PC restano e si riprova al giro dopo.
-            try { await wg.ApplyAsync(Desired(expired.Select(x => x.Device.Id).ToHashSet())); }
+            try { await ApplyPeersAsync(expired.Select(x => x.Device.Id).ToHashSet()); }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
             {
                 log.LogError(ex, "VPN: {Count} PC senza contatto non tolti, WireGuard non risponde: si riprova al prossimo giro", expired.Count);
-                try { await wg.ApplyAsync(Desired()); } catch (Exception) { /* verrà riallineato al prossimo giro o all'avvio */ }
+                try { await ApplyPeersAsync(); } catch (Exception) { /* verrà riallineato al prossimo giro o all'avvio */ }
                 return new(true, saved, 0);
             }
             foreach (var (d, owner) in expired)
@@ -693,7 +777,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
         {
             foreach (var d in store.ListDevices(a.Id))
                 store.DeleteDevice(d.Id);
-            try { await wg!.ApplyAsync(Desired()); }
+            try { await ApplyPeersAsync(); }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
             {
                 log.LogError(ex, "VPN: peer di {User} non tolti dal tunnel", username);
