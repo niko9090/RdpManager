@@ -10,7 +10,8 @@ namespace RdpmSync;
 /// cookie HttpOnly. Senza accesso ogni pagina rimanda a /vpn/accesso. Ogni utente modifica ed elimina i PC del proprio
 /// account; gli utenti in RDPM_SYNC_WEB_ADMINS ogni PC, e in più cambiano l'account dei PC, i giorni della scadenza e
 /// reimpostano le password. Dalla 1.5 le app aprono la stessa sessione senza password: POST /v1/web/link dà un codice
-/// monouso (vedi <see cref="WebLinks"/>) e GET /vpn/entra lo scambia con il cookie.
+/// monouso (vedi <see cref="WebLinks"/>) e GET /vpn/entra lo scambia con il cookie. Dalla 1.6 ogni rotta /vpn risponde
+/// solo a chi arriva dalla VPN (<see cref="VpnEndpoints.FromVpn(HttpContext)"/>); da fuori 403 con una pagina che lo dice.
 /// </summary>
 public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, TimeProvider time, ILogger log,
     Func<HttpContext, string> clientIp)
@@ -35,6 +36,18 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
     private static string Csrf(string token) => Store.HashToken("csrf|" + token);
 
     private const string LinkExpired = "Il collegamento è scaduto: accedi con utente e password, oppure riaprilo dall'app";
+
+    /// <summary>La pagina per chi apre la plancia da fuori dalla VPN.</summary>
+    public const string OnlyFromVpn = "La plancia si apre solo da un PC o da un telefono con la VPN accesa.";
+
+    /// <summary>
+    /// Vero per le richieste della plancia web: il percorso comincia con /vpn (maiuscole o minuscole, come le rotte) o la
+    /// rotta scelta è una delle sue. Le chiamate dell'app (/v1/...) non c'entrano.
+    /// </summary>
+    private static bool IsWebPath(HttpContext ctx) =>
+        ctx.Request.Path.StartsWithSegments("/vpn", StringComparison.OrdinalIgnoreCase)
+        || ctx.GetEndpoint() is Microsoft.AspNetCore.Routing.RouteEndpoint { RoutePattern.RawText: { } pattern }
+           && (pattern.Equals("/vpn", StringComparison.OrdinalIgnoreCase) || pattern.StartsWith("/vpn/", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Codici per aprire la plancia dall'app: solo in memoria, quindi un riavvio li annulla tutti.</summary>
     private readonly WebLinks _links = new(time);
@@ -65,6 +78,18 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
     public void Map(WebApplication app, Func<HttpContext, string, string, (Account? Account, IResult? Error)> checkCredentials,
         Func<HttpContext, TokenInfo?> authenticate, Func<HttpContext, IResult> unauthorized, FailureLimiter failuresByIp)
     {
+        // Prima di ogni rotta /vpn (dopo la scelta della rotta, che WebApplication fa all'inizio): da fuori dalla VPN niente
+        // modulo, niente elenco, niente modifiche, e non conta come tentativo sbagliato. Un codice dell'app non si consuma.
+        app.Use(async (ctx, next) =>
+        {
+            if (IsWebPath(ctx) && !vpn.FromVpn(ctx))
+            {
+                await Page(ctx, "VPN", "<p class=err>" + H(OnlyFromVpn) + "</p>", 403).ExecuteAsync(ctx);
+                return;
+            }
+            await next(ctx);
+        });
+
         // Dall'app: un codice monouso per aprire la plancia con l'accesso già fatto. Il percorso è relativo perché
         // dietro Caddy il server non sa il proprio nome pubblico: l'app ci mette davanti l'indirizzo che usa già.
         app.MapPost("/v1/web/link", (HttpContext ctx) =>

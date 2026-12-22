@@ -51,6 +51,8 @@ public sealed class VpnWebAdminTests : IAsyncLifetime
             AdminKey = AdminKey,
             ServerHashIterations = 1000,
             WebKdfIterations = 1000,
+            // Dalla 1.6.0 la plancia web si apre solo dalla VPN: qui l'app e il browser sono su un PC con la VPN accesa.
+            ConnectionAddress = _ => IPAddress.Parse("10.66.0.20"),
         };
         _app = RdpmSync.SyncApp.Build(options, null, "http://127.0.0.1:0");
         _app.Use(async (HttpContext ctx, RequestDelegate next) =>

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Text.RegularExpressions;
 
 namespace RdpmSync;
@@ -46,6 +47,26 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
 
     public const string Network = "10.66.0.0/24";
     public const int Keepalive = 25;
+
+    private static readonly System.Net.IPNetwork VpnNetwork = System.Net.IPNetwork.Parse(Network);
+
+    /// <summary>
+    /// Vero se <paramref name="remote"/> (l'indirizzo della connessione TCP) è nella rete della VPN, <see cref="Network"/>:
+    /// rdpm-sync sta nella rete del contenitore wireguard, quindi un PC che arriva da 10.66.0.1:8787 ha il suo 10.66.0.N
+    /// vero; chi passa da Caddy arriva da 127.0.0.1 o dalla rete di Docker. Un IPv4 scritto come IPv6 (::ffff:a.b.c.d) vale
+    /// come IPv4. Mai X-Forwarded-For: lo scrive chiunque.
+    /// </summary>
+    public static bool FromVpn(IPAddress? remote)
+    {
+        if (remote is null)
+            return false;
+        if (remote.IsIPv4MappedToIPv6)
+            remote = remote.MapToIPv4();
+        return VpnNetwork.Contains(remote);
+    }
+
+    /// <summary>La richiesta passa dalla VPN (vedi <see cref="FromVpn(IPAddress?)"/>).</summary>
+    public bool FromVpn(HttpContext ctx) => FromVpn(options.ConnectionAddress(ctx));
 
     /// <summary>Soglia massima dei giorni senza contatto (dieci anni).</summary>
     public const int MaxExpiryDays = 3650;
@@ -182,11 +203,21 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 name = d.Name, address = d.Address + "/32", publicKey = d.PublicKey, createdUtc = d.CreatedUtc,
             })));
 
-        // Plancia per l'app: gli stessi dati della pagina web /vpn (tutti i PC della VPN), con il token del client.
+        // Plancia per l'app: gli stessi dati della pagina web /vpn (tutti i PC della VPN), con il token del client. Dalla 1.6
+        // l'elenco solo a chi arriva dalla VPN: da fuori «devices» è vuoto e «vpnRequired» vero. Rete e indirizzo di casa
+        // restano per tutti, perché i client li leggono anche col tunnel giù.
         app.MapGet("/v1/vpn/overview", async (HttpContext ctx) =>
         {
             if (Gate(ctx, out _) is { } denied)
                 return denied;
+            if (!FromVpn(ctx))
+                return Results.Json(new
+                {
+                    network = Network,
+                    lanEndpoint = options.VpnLanEndpoint,
+                    vpnRequired = true,
+                    devices = Array.Empty<object>(),
+                });
             var ov = await OverviewAsync();
             var now = _time.GetUtcNow();
             return Results.Json(new
@@ -195,6 +226,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 // l'indirizzo del server nella sua rete ADESSO: i client già registrati lo rileggono da qui e seguono
                 // il server quando cambia macchina (nel profilo l'hanno salvato una volta sola, alla registrazione)
                 lanEndpoint = ov.LanEndpoint,
+                vpnRequired = false,
                 devices = ov.Devices.Select(d => new
                 {
                     name = d.Name,

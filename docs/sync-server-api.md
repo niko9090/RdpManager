@@ -212,12 +212,15 @@ dell'account con «Importa configurazione…»):
 ```json
 {
   "server": "https://vpn.example.com:8443",
+  "urlInterno": "http://10.66.0.1:8787",
   "codiceRegistrazione": "codice-lungo-e-casuale",
   "vpnEndpoint": "vpn.example.com:51820"
 }
 ```
 
 Campi tutti facoltativi (almeno uno); chiavi che cominciano con `_` = commenti; `server` senza schema vale `https://`.
+`urlInterno` (facoltativo) è l'indirizzo del server dentro la VPN, da cui l'app legge l'elenco dei PC e apre la
+plancia web; se manca vale `http://10.66.0.1:8787` (o l'indirizzo dell'account, se è già un `10.66.0.N` o su questo PC).
 `codiceRegistrazione` è il valore di `RDPM_SYNC_REGISTRATION_CODE`. Sul server di chi gestisce, `server/crea-config-client.ps1`
 lo genera da `config/locale.json`.
 
@@ -234,8 +237,11 @@ Il PC genera la coppia di chiavi WireGuard e manda **solo la chiave pubblica**. 
   come contatto: un PC senza contatto da più di `RDPM_SYNC_VPN_EXPIRY_DAYS` giorni (30 di base, 0 = mai; la plancia può
   cambiarlo) e senza IP fisso viene tolto dal server, quindi il client la ripete (riconferma) ogni 15 minuti.
 - `GET /v1/vpn/devices` → `200 [{"name","address","publicKey","createdUtc"}]`, solo i PC dell'account.
-- `GET /v1/vpn/overview` → `200 {"network","lanEndpoint","devices":[{"name","address","connected","lastContact","deviceId",
+- `GET /v1/vpn/overview` → `200 {"network","lanEndpoint","vpnRequired","devices":[{"name","address","connected","lastContact","deviceId",
   "owner","fixedIp","expiresUtc"}]}`: tutti i PC della VPN, anche quelli messi a mano in `wg0.conf` (con `owner` vuoto).
+  **Dalla 1.6 l'elenco lo vede solo chi arriva dalla VPN** (vedi «Solo dalla VPN» qui sotto): allora `"vpnRequired": false`
+  e tutto come prima. Da fuori `200` con `"devices": []` e `"vpnRequired": true`; `network` e `lanEndpoint` ci sono lo
+  stesso. Senza token valido `401`, come sempre. Un server più vecchio della 1.6 non manda `vpnRequired`.
   `fixedIp` (bool, dalla 1.4): IP fisso acceso dalla plancia, il PC non scade mai. `expiresUtc` (dalla 1.4): quando il PC
   si toglie dalla rete se non si collega prima (ultimo contatto più i giorni), `null` se non scade (IP fisso, scadenza
   spenta, peer messo a mano). Campi in più: i client che non li conoscono li ignorano.
@@ -254,6 +260,23 @@ Il PC genera la coppia di chiavi WireGuard e manda **solo la chiave pubblica**. 
   same_account` (stesso account del token), `401`/`429` dalle credenziali del vecchio account (stessi limiti del login),
   `404 not_found` (`{name}` non è un PC del vecchio account), `409 name_taken` (il nuovo account ha già un PC con quel nome:
   nulla si sposta).
+
+### Solo dalla VPN (dalla 1.6)
+Una richiesta arriva **dalla VPN** se l'indirizzo della connessione TCP (quello vero, con gli IPv4 scritti come IPv6
+`::ffff:a.b.c.d` riportati a IPv4) è dentro la rete della VPN che il server gestisce (`10.66.0.0/24`). Non si guardano mai
+`X-Forwarded-For` né altre intestazioni: chi passa dal proxy HTTPS arriva da `127.0.0.1` o dalla rete di Docker
+(`172.16.0.0/12`), quindi è sempre «da fuori», qualunque intestazione mandi.
+- Solo dalla VPN: l'elenco di `GET /v1/vpn/overview` e la plancia web, cioè ogni percorso `/vpn…` (accesso in GET e POST,
+  `/vpn/entra`, `/vpn`, tutte le POST di modifica, uscita). Da fuori la plancia risponde `403` con una pagina «La plancia
+  si apre solo da un PC o da un telefono con la VPN accesa.», senza modulo di accesso né elenco, e prima di guardare
+  cookie, codici o password: non conta fra i tentativi sbagliati, un codice di `/v1/web/link` non si consuma e una
+  sessione resta valida.
+- Uguale da dentro e da fuori: login, registrazione, sessione, uscita, password, documento, `GET`/`POST`/`DELETE` e
+  rinomina/sposta di `/v1/vpn/devices` (solo i PC dell'account), `POST /v1/web/link`, file, relay, `/health`.
+- L'app legge l'elenco sempre e solo da `http://10.66.0.1:8787` (o da `urlInterno` del file di configurazione), con lo
+  stesso token: se lì non risponde nessuno in pochi secondi la VPN di quel PC è spenta, e l'app non mostra l'elenco
+  («L'elenco dei PC si vede solo con la VPN accesa.»), senza mai ripiegare sull'indirizzo pubblico. Se risponde ma con
+  `vpnRequired: true` mostra lo stesso messaggio e scrive nel registro che il server non riconosce la VPN.
 
 ### VPN via HTTPS: `GET /v1/vpn/relay` (WebSocket, senza login; dalla 1.3)
 Collegamento di riserva per le reti che bloccano WireGuard in UDP (protocollo «relay» versione 1): il client manda gli stessi
@@ -286,12 +309,14 @@ Serve ad aprire la plancia web `/vpn` nel browser con l'accesso già fatto, con 
 - `200 {"path":"/vpn/entra?c=<codice>","expiresInSeconds":60}`, con `Cache-Control: no-store`. Il codice è fatto di 32 byte
   casuali in base64url (43 caratteri) e vale 60 secondi, una volta sola. Il server lo tiene solo in memoria e solo come
   SHA-256: dopo un riavvio non vale più. Al massimo 5 codici validi per account: il sesto butta il più vecchio.
-- Il percorso è relativo: l'app ci mette davanti l'indirizzo del server che usa già (dietro il proxy il server non sa il
-  proprio nome pubblico) e lo apre nel browser di sistema. Il codice non va mai nel registro dell'app.
+- Il percorso è relativo: l'app ci mette davanti l'indirizzo del server (dietro il proxy il server non sa il proprio nome
+  pubblico) e lo apre nel browser di sistema. Il codice non va mai nel registro dell'app. Dalla 1.6 la plancia si apre
+  solo dalla VPN: l'app chiede il codice all'indirizzo dell'account (la rotta è pubblica) e apre il percorso
+  sull'indirizzo interno, `http://10.66.0.1:8787/vpn/entra?c=…`; con la VPN spenta il pulsante dell'app è spento.
 - `401 unauthorized` senza token valido, come le altre rotte (vale il rinnovo del token su 401). Il cookie della plancia
   web non basta. Un server più vecchio della 1.5 risponde `404` o `405`: l'app apre `<server>/vpn`, la pagina di accesso.
 
-`GET /vpn/entra?c=<codice>` la apre il browser, non l'app:
+`GET /vpn/entra?c=<codice>` la apre il browser, non l'app (dalla 1.6 solo dalla VPN: da fuori `403`, codice non usato):
 - **codice valido:** crea la stessa sessione di un accesso con utente e password (cookie `rdpm_web`, HttpOnly,
   SameSite=Strict, Secure dietro HTTPS) e risponde `200` con una paginetta che va a `/vpn` da sola
   (`<meta http-equiv="refresh" content="0;url=/vpn">` e il link «Apri la plancia»). Niente `302`: con SameSite=Strict il

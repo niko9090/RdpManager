@@ -119,8 +119,21 @@ public sealed class TestServer : IAsyncDisposable
     /// <summary>Tutti i messaggi di registro dell'applicazione (per provare che non ci finiscono segreti).</summary>
     public System.Collections.Concurrent.ConcurrentQueue<string> Logs { get; } = new();
 
+    /// <summary>
+    /// Intestazione solo delle prove: l'indirizzo da cui il server vede arrivare la connessione, al posto di quello vero
+    /// (127.0.0.1). Vale solo con un <see cref="TestServer"/> fatto senza <c>realAddress</c>.
+    /// </summary>
+    public const string FromHeader = "X-Prova-Da";
+
+    /// <summary>Un PC nella VPN: da qui arrivano le richieste delle prove che non dicono altro.</summary>
+    public const string VpnPc = "10.66.0.250";
+
+    /// <param name="realAddress">
+    /// Vero = il server vede l'indirizzo vero della connessione (127.0.0.1, cioè fuori dalla VPN), come in produzione. Falso
+    /// (predefinito) = ogni richiesta arriva da <see cref="VpnPc"/>, o dall'indirizzo in <see cref="FromHeader"/>.
+    /// </param>
     public TestServer(Action<SyncOptions>? configure = null, string adminKey = AdminKey, IWireGuardPeers? wireGuard = null,
-        ManualTime? time = null)
+        ManualTime? time = null, bool realAddress = false)
     {
         Time = time ?? new ManualTime();
         Options = new SyncOptions
@@ -134,6 +147,9 @@ public sealed class TestServer : IAsyncDisposable
             // Il controllo di WireGuard all'avvio manda un byte alla porta del relay: solo le prove che lo guardano lo accendono.
             VpnRelayStartupCheck = false,
         };
+        if (!realAddress)
+            Options.ConnectionAddress = ctx =>
+                IPAddress.TryParse(ctx.Request.Headers[FromHeader].ToString(), out var from) ? from : IPAddress.Parse(VpnPc);
         configure?.Invoke(Options);
         _app = SyncApp.Build(Options, Time, "http://127.0.0.1:0", wireGuard, lb => lb.AddProvider(new CaptureLoggerProvider(Logs)));
         _app.Start();

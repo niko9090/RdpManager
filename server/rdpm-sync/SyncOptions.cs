@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 
 namespace RdpmSync;
 
@@ -90,6 +91,12 @@ public sealed class SyncOptions
     public int FilePartSize { get; set; } = 8 * 1024 * 1024;
     /// <summary>Byte liberi nella cartella dei file (null = non si sa); senza, quelli veri del disco. Solo per le prove.</summary>
     public Func<string, long?>? FreeSpaceProbe { get; set; }
+    /// <summary>
+    /// Da dove arriva la connessione TCP, per decidere se una richiesta passa dalla VPN (<see cref="VpnEndpoints.FromVpn(IPAddress?)"/>).
+    /// È sempre l'indirizzo vero della connessione, mai X-Forwarded-For (dietro Caddy si può falsificare); nessuna variabile
+    /// d'ambiente lo cambia. Solo le prove lo sostituiscono, per fingere un PC nella VPN.
+    /// </summary>
+    public Func<HttpContext, IPAddress?> ConnectionAddress { get; set; } = static ctx => ctx.Connection.RemoteIpAddress;
     /// <summary>
     /// RDPM_SYNC_MAX_FILE_MB è impostata: non esiste più (dalla 1.4 resta solo il controllo dello spazio libero), il server
     /// la ignora e lo scrive nel registro all'avvio.

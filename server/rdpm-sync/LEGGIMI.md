@@ -87,6 +87,14 @@ Da salvare nelle copie di riserva (Hyper Backup): `./data/rdpm-sync.db` e `/volu
   (8443). Mai aprire la 8787 sul router.
 - Il traffico dei PC senza VPN è HTTPS: serve per il token e per potersi fidare della chiave del server WireGuard che
   si riceve. Dalla VPN vale anche `http://10.66.0.1:8787`.
+- **Solo dalla VPN (dalla 1.6):** l'elenco di tutti i PC (`GET /v1/vpn/overview`) e la plancia web (`/vpn…`) li vede
+  solo chi arriva dal tunnel, cioè da un indirizzo di `10.66.0.0/24` (la rete della VPN che il server gestisce). Conta
+  l'indirizzo vero della connessione, mai `X-Forwarded-For`: chi passa da Caddy arriva da `127.0.0.1` o dalla rete di
+  Docker ed è sempre «da fuori». Da fuori l'elenco è vuoto con `"vpnRequired": true` e la plancia risponde `403` con
+  «La plancia si apre solo da un PC o da un telefono con la VPN accesa.». Login, registrazione, documento, i PC del
+  proprio account (`/v1/vpn/devices`), file, relay e `/health` restano uguali da fuori. Non serve nessuna impostazione:
+  basta che rdpm-sync sia nella rete del contenitore `wireguard` (`network_mode: "container:wireguard"`), così vede gli
+  indirizzi `10.66.0.N` dei PC.
 - Dopo 5 accessi sbagliati (stesso indirizzo e stesso utente) il login si blocca per 15 minuti; la registrazione
   dall'app è limitata a 10 tentativi ogni 15 minuti per indirizzo.
 - Il log non contiene password, token né documenti (solo nome utente e indirizzo di eventi come accesso
@@ -217,9 +225,11 @@ In RdpManager l'indirizzo del server va scritto (nessun valore predefinito); con
 
 `RDPM_SYNC_MAX_FILE_MB` non esiste più dalla 1.4: se è impostata il server la ignora e lo scrive nel registro all'avvio.
 
-Plancia web di marshmelloVPN: `https://<server>/vpn` (accesso con gli account esistenti, senza accesso rimanda a `/vpn/accesso`).
-Mostra dispositivi, IP VPN, connesso sì/no (ultimo handshake da `wg show`, altrimenti ultimo contatto salvato) e dati
-del server; mai chiavi. Usarla solo dietro HTTPS (la password viaggia nel modulo; il cookie è HttpOnly e Secure).
+Plancia web di marshmelloVPN: `http://10.66.0.1:8787/vpn`, **solo con la VPN accesa** (dalla 1.6; da fuori, anche
+da `https://<server>/vpn`, risponde `403` con «La plancia si apre solo da un PC o da un telefono con la VPN accesa.»).
+Accesso con gli account esistenti, senza accesso rimanda a `/vpn/accesso`. Mostra dispositivi, IP VPN, connesso sì/no
+(ultimo handshake da `wg show`, altrimenti ultimo contatto salvato) e dati del server; mai chiavi. La password viaggia
+nel modulo dentro il tunnel, che è cifrato; il cookie è HttpOnly (e Secure quando la pagina arriva in HTTPS).
 
 Dalla 1.4 ogni scheda di un PC mostra anche l'etichetta «IP fisso» e, se il PC può scadere, «Si toglie dalla rete il
 <data> se non si collega prima». Chi può fare cosa:
@@ -242,7 +252,9 @@ fa lo stesso), `/vpn/impostazioni` (`giorni`).
 
 **Dalle app (dalla 1.5).** Il pulsante «Amministrazione» nella plancia delle app apre questa pagina nel browser con
 l'accesso già fatto, con lo stesso account dell'app: l'app chiede `POST /v1/web/link` con il suo token e apre
-`https://<server>/vpn/entra?c=<codice>`. Il codice vale 60 secondi e una volta sola; il server lo tiene solo in memoria e
+`http://10.66.0.1:8787/vpn/entra?c=<codice>` (fino alla 1.5 era `https://<server>/vpn/entra?c=<codice>`; dalla 1.6 la
+plancia si apre solo dalla VPN, e con la VPN spenta il pulsante delle app è spento con «Si apre solo con la VPN accesa»).
+Il codice vale 60 secondi e una volta sola; il server lo tiene solo in memoria e
 solo come SHA-256 (un riavvio lo annulla), al massimo 5 per account (il sesto butta il più vecchio). Uno sbagliato,
 scaduto o già usato porta alla pagina di accesso (400) e conta nei tentativi per indirizzo, come una password sbagliata.
 La sessione è la stessa di un accesso con la password: cosa si può fare lo decide `RDPM_SYNC_WEB_ADMINS`, come sempre.
