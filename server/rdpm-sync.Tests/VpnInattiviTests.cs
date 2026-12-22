@@ -545,7 +545,8 @@ public class VpnPlanciaPcTests
         // non si è creato né cambiato niente
         Assert.Equal(applied, wg.Applications);
         Assert.Equal([key], wg.Peers.Select(p => p.PublicKey));
-        Assert.Equal(new[] { "Casa", "Telefono" }, (await Overview(s, t)).Select(d => d.GetProperty("name").GetString()).Order());
+        // (il peer messo a mano «Telefono» non è di nessun account: dalla 1.6 non compare nell'elenco dell'app)
+        Assert.Equal(new[] { "Casa" }, (await Overview(s, t)).Select(d => d.GetProperty("name").GetString()).Order());
 
         // wg0.conf che non si legge: 503 per una chiave nuova, la riconferma di un PC già registrato va avanti
         wg.ManualUnreadable = true;
@@ -614,9 +615,8 @@ public class VpnPlanciaPcTests
         var casa = await Device(s, t, "Casa");
         Assert.False(casa.GetProperty("fixedIp").GetBoolean());
         Assert.Equal(T0.AddDays(30), casa.GetProperty("expiresUtc").GetDateTimeOffset());
-        var manual = await Device(s, t, "Stampante");
-        Assert.False(manual.GetProperty("fixedIp").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, manual.GetProperty("expiresUtc").ValueKind);
+        // il peer messo a mano non è di nessun account: dalla 1.6 non compare nell'elenco dell'app
+        Assert.DoesNotContain(await Overview(s, t), d => d.GetProperty("name").GetString() == "Stampante");
 
         // un handshake più recente sposta la scadenza
         s.Time.Advance(TimeSpan.FromDays(2));
@@ -704,7 +704,7 @@ public class VpnPlanciaPcTests
         var luisa = await UserAsync(s, "luisa");
         await Register(s, mario, "PC", NewKey());
         await Register(s, luisa, "Suo", NewKey());
-        long marioPc = await IdOf(s, mario, "PC"), luisaPc = await IdOf(s, mario, "Suo");
+        long marioPc = await IdOf(s, mario, "PC"), luisaPc = await IdOf(s, luisa, "Suo");
 
         var w = await WebLoginAsync(s, "luisa");
         var raw = await RawPageAsync(w, "/vpn");
@@ -722,7 +722,7 @@ public class VpnPlanciaPcTests
         Assert.Contains("Solo gli amministratori", await TextOf(move));
 
         Assert.Equal("10.66.0.2", (await Device(s, mario, "PC")).GetProperty("address").GetString());
-        Assert.Equal("luisa", (await Device(s, mario, "Suo")).GetProperty("owner").GetString());
+        Assert.Equal("luisa", (await Device(s, luisa, "Suo")).GetProperty("owner").GetString());
         Assert.Equal(2, wg.Peers.Count);
     }
 
@@ -754,12 +754,15 @@ public class VpnPlanciaPcTests
         var nobody = await PostAsync(w, "/vpn/pc/modifica", Edit(id, "PC", "10.66.0.2", account: "nessuno"));
         Assert.Equal(HttpStatusCode.NotFound, nobody.StatusCode);
         Assert.Contains("Account non trovato", await TextOf(nobody));
-        Assert.Equal(2, (await Overview(s, mario)).Count(d => d.GetProperty("owner").GetString() is "mario" or "luisa"));
+        // non si è spostato niente: ognuno ha ancora il suo PC
+        Assert.Equal("mario", Assert.Single(await Overview(s, mario)).GetProperty("owner").GetString());
+        Assert.Equal("luisa", Assert.Single(await Overview(s, luisa)).GetProperty("owner").GetString());
 
         var ok = await PostAsync(w, "/vpn/pc/modifica", Edit(id, "PC di Mario", "10.66.0.2", account: "luisa"));
         Assert.Equal(HttpStatusCode.Redirect, ok.StatusCode);
-        var moved = await Device(s, mario, "PC di Mario");
+        var moved = await Device(s, luisa, "PC di Mario");
         Assert.Equal("luisa", moved.GetProperty("owner").GetString());
+        Assert.Empty(await Overview(s, mario)); // nell'elenco di mario non c'è più
         Assert.Equal("10.66.0.2", moved.GetProperty("address").GetString());
         var devices = new HttpRequestMessage(HttpMethod.Get, "/v1/vpn/devices");
         devices.Headers.Authorization = new AuthenticationHeaderValue("Bearer", mario);
@@ -883,8 +886,9 @@ public class VpnPlanciaPcTests
         Assert.Contains(s.Logs, l => l.Contains("eliminato") && l.Contains("mario/A"));
 
         var admin = await WebLoginAsync(s, "capo");
-        Assert.Equal(HttpStatusCode.Redirect, (await PostAsync(admin, "/vpn/pc/elimina", new() { ["id"] = (await IdOf(s, mario, "C")).ToString() })).StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, (await PostAsync(admin, "/vpn/pc/elimina", new() { ["id"] = (await IdOf(s, luisa, "C")).ToString() })).StatusCode);
         Assert.Empty(await Overview(s, mario));
+        Assert.Empty(await Overview(s, luisa));
         Assert.Empty(wg.Peers);
     }
 

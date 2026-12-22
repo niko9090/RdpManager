@@ -387,7 +387,8 @@ public class AccountPasswordTests
         var taken = await Move(s, newToken, "Cucina", "vecchio", Password);
         Assert.Equal(HttpStatusCode.Conflict, taken.StatusCode);
         Assert.Equal("name_taken", await Code(taken));
-        Assert.Contains(await Overview(s, newToken), d => d.GetProperty("name").GetString() == "Cucina" && d.GetProperty("owner").GetString() == "vecchio");
+        // (dalla 1.6 ogni account vede solo i suoi PC: il Cucina del vecchio account si vede col suo token)
+        Assert.Contains(await Overview(s, oldToken), d => d.GetProperty("name").GetString() == "Cucina" && d.GetProperty("owner").GetString() == "vecchio");
 
         var ok = await Move(s, newToken, "Studio", "vecchio", Password);
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);

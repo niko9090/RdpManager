@@ -242,7 +242,7 @@ public class VpnTests
     }
 
     [Fact]
-    public async Task Overview_senza_token_401_e_con_token_elenca_tutti_i_pc_con_stato()
+    public async Task Overview_senza_token_401_e_con_token_elenca_i_pc_dell_account_con_stato()
     {
         var wg = new FakeWireGuard();
         await using var s = Server(wg);
@@ -255,13 +255,13 @@ public class VpnTests
         s.Time.Advance(TimeSpan.FromMinutes(10)); // la registrazione di Ufficio è ormai vecchia
         wg.Handshakes[key] = s.Time.GetUtcNow().AddSeconds(-30);
 
-        var ov = await Json(await s.SendAsync(luisa, HttpMethod.Get, "/v1/vpn/overview"));
-        var devices = ov.GetProperty("devices");
-        Assert.Equal(2, devices.GetArrayLength());
-        var casa = devices.EnumerateArray().First(d => d.GetProperty("name").GetString() == "Casa");
+        // dalla 1.6 ogni account vede solo i suoi PC
+        var casa = Assert.Single((await Json(await s.SendAsync(mario, HttpMethod.Get, "/v1/vpn/overview"))).GetProperty("devices").EnumerateArray());
+        Assert.Equal("Casa", casa.GetProperty("name").GetString());
         Assert.Equal("10.66.0.2", casa.GetProperty("address").GetString());
         Assert.True(casa.GetProperty("connected").GetBoolean());
-        var uff = devices.EnumerateArray().First(d => d.GetProperty("name").GetString() == "Ufficio");
+        var uff = Assert.Single((await Json(await s.SendAsync(luisa, HttpMethod.Get, "/v1/vpn/overview"))).GetProperty("devices").EnumerateArray());
+        Assert.Equal("Ufficio", uff.GetProperty("name").GetString());
         Assert.False(uff.GetProperty("connected").GetBoolean());
     }
 
@@ -275,16 +275,18 @@ public class VpnTests
         await Request(s, mario, "Casa", NewKey());
         await Request(s, luisa, "Casa", NewKey()); // stesso nome, altro account
 
-        var first = (await Json(await s.SendAsync(mario, HttpMethod.Get, "/v1/vpn/overview"))).GetProperty("devices").EnumerateArray().ToList();
-        var second = (await Json(await s.SendAsync(mario, HttpMethod.Get, "/v1/vpn/overview"))).GetProperty("devices").EnumerateArray().ToList();
-        Assert.Equal(2, first.Count);
-        Assert.NotEqual(first[0].GetProperty("deviceId").GetString(), first[1].GetProperty("deviceId").GetString());
-        Assert.Equal(first.Select(d => d.GetProperty("deviceId").GetString()), second.Select(d => d.GetProperty("deviceId").GetString()));
-        Assert.Equal(["luisa", "mario"], first.Select(d => d.GetProperty("owner").GetString()!).Order().ToArray());
+        async Task<JsonElement> CasaOf(string token) =>
+            Assert.Single((await Json(await s.SendAsync(token, HttpMethod.Get, "/v1/vpn/overview"))).GetProperty("devices").EnumerateArray());
+        var ofMario = await CasaOf(mario);
+        var ofLuisa = await CasaOf(luisa);
+        Assert.NotEqual(ofMario.GetProperty("deviceId").GetString(), ofLuisa.GetProperty("deviceId").GetString());
+        Assert.Equal(ofMario.GetProperty("deviceId").GetString(), (await CasaOf(mario)).GetProperty("deviceId").GetString());
+        Assert.Equal("mario", ofMario.GetProperty("owner").GetString());
+        Assert.Equal("luisa", ofLuisa.GetProperty("owner").GetString());
     }
 
     [Fact]
-    public async Task Overview_include_i_peer_messi_a_mano_con_handshake_dalla_loro_chiave()
+    public async Task Overview_non_mostra_i_peer_messi_a_mano_che_non_sono_di_nessun_account()
     {
         var wg = new FakeWireGuard();
         var key = NewKey();
@@ -294,12 +296,9 @@ public class VpnTests
         var mario = await UserAsync(s, "mario");
         wg.Handshakes[key] = s.Time.GetUtcNow().AddSeconds(-20);
 
-        var devices = (await Json(await s.SendAsync(mario, HttpMethod.Get, "/v1/vpn/overview"))).GetProperty("devices").EnumerateArray().ToList();
-        Assert.Equal(2, devices.Count);
-        var nas = devices.Single(d => d.GetProperty("name").GetString() == "Server-NAS");
-        Assert.Equal("10.66.0.7", nas.GetProperty("address").GetString());
-        Assert.True(nas.GetProperty("connected").GetBoolean());
-        Assert.False(devices.Single(d => d.GetProperty("address").GetString() == "10.66.0.8").GetProperty("connected").GetBoolean());
+        // dalla 1.6 l'elenco dell'app ha solo i PC dell'account; i peer a mano li vedono gli amministratori nella plancia
+        // web, con lo stato dal loro handshake (VpnAccountSeparatiTests)
+        Assert.Equal(0, (await Json(await s.SendAsync(mario, HttpMethod.Get, "/v1/vpn/overview"))).GetProperty("devices").GetArrayLength());
     }
 
     [Theory]

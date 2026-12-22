@@ -87,7 +87,7 @@ Da salvare nelle copie di riserva (Hyper Backup): `./data/rdpm-sync.db` e `/volu
   (8443). Mai aprire la 8787 sul router.
 - Il traffico dei PC senza VPN è HTTPS: serve per il token e per potersi fidare della chiave del server WireGuard che
   si riceve. Dalla VPN vale anche `http://10.66.0.1:8787`.
-- **Solo dalla VPN (dalla 1.6):** l'elenco di tutti i PC (`GET /v1/vpn/overview`) e la plancia web (`/vpn…`) li vede
+- **Solo dalla VPN (dalla 1.6):** l'elenco dei PC (`GET /v1/vpn/overview`) e la plancia web (`/vpn…`) li vede
   solo chi arriva dal tunnel, cioè da un indirizzo di `10.66.0.0/24` (la rete della VPN che il server gestisce). Conta
   l'indirizzo vero della connessione, mai `X-Forwarded-For`: chi passa da Caddy arriva da `127.0.0.1` o dalla rete di
   Docker ed è sempre «da fuori». Da fuori l'elenco è vuoto con `"vpnRequired": true` e la plancia risponde `403` con
@@ -95,6 +95,9 @@ Da salvare nelle copie di riserva (Hyper Backup): `./data/rdpm-sync.db` e `/volu
   proprio account (`/v1/vpn/devices`), file, relay e `/health` restano uguali da fuori. Non serve nessuna impostazione:
   basta che rdpm-sync sia nella rete del contenitore `wireguard` (`network_mode: "container:wireguard"`), così vede gli
   indirizzi `10.66.0.N` dei PC.
+- **Ogni account vede solo i suoi PC (dalla 1.6):** l'elenco per le app dà solo i PC dell'account del token, anche a
+  un amministratore; nella plancia web chi non è amministratore vede solo i suoi. Gli amministratori
+  (`RDPM_SYNC_WEB_ADMINS`) li vedono tutti nella plancia web, per gestirli.
 - Dopo 5 accessi sbagliati (stesso indirizzo e stesso utente) il login si blocca per 15 minuti; la registrazione
   dall'app è limitata a 10 tentativi ogni 15 minuti per indirizzo.
 - Il log non contiene password, token né documenti (solo nome utente e indirizzo di eventi come accesso
@@ -228,7 +231,8 @@ In RdpManager l'indirizzo del server va scritto (nessun valore predefinito); con
 Plancia web di marshmelloVPN: `http://10.66.0.1:8787/vpn`, **solo con la VPN accesa** (dalla 1.6; da fuori, anche
 da `https://<server>/vpn`, risponde `403` con «La plancia si apre solo da un PC o da un telefono con la VPN accesa.»).
 Accesso con gli account esistenti, senza accesso rimanda a `/vpn/accesso`. Mostra dispositivi, IP VPN, connesso sì/no
-(ultimo handshake da `wg show`, altrimenti ultimo contatto salvato) e dati del server; mai chiavi. La password viaggia
+(ultimo handshake da `wg show`, altrimenti ultimo contatto salvato) e dati del server; mai chiavi. Dalla 1.6 chi non è
+amministratore vede solo i PC del suo account; gli amministratori tutti, compresi i peer messi a mano. La password viaggia
 nel modulo dentro il tunnel, che è cifrato; il cookie è HttpOnly (e Secure quando la pagina arriva in HTTPS).
 
 Dalla 1.4 ogni scheda di un PC mostra anche l'etichetta «IP fisso» e, se il PC può scadere, «Si toglie dalla rete il

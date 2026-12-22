@@ -238,9 +238,11 @@ Il PC genera la coppia di chiavi WireGuard e manda **solo la chiave pubblica**. 
   cambiarlo) e senza IP fisso viene tolto dal server, quindi il client la ripete (riconferma) ogni 15 minuti.
 - `GET /v1/vpn/devices` → `200 [{"name","address","publicKey","createdUtc"}]`, solo i PC dell'account.
 - `GET /v1/vpn/overview` → `200 {"network","lanEndpoint","vpnRequired","devices":[{"name","address","connected","lastContact","deviceId",
-  "owner","fixedIp","expiresUtc"}]}`: tutti i PC della VPN, anche quelli messi a mano in `wg0.conf` (con `owner` vuoto).
-  **Dalla 1.6 l'elenco lo vede solo chi arriva dalla VPN** (vedi «Solo dalla VPN» qui sotto): allora `"vpnRequired": false`
-  e tutto come prima. Da fuori `200` con `"devices": []` e `"vpnRequired": true`; `network` e `lanEndpoint` ci sono lo
+  "owner","fixedIp","expiresUtc"}]}`: fino alla 1.5 tutti i PC della VPN, anche quelli messi a mano in `wg0.conf` (con
+  `owner` vuoto); **dalla 1.6 solo i PC dell'account del token**, anche per un amministratore (tutti li vede solo nella
+  plancia web, per gestirli), e niente peer messi a mano, che non sono di nessun account. Gli account non si vedono fra
+  loro. **Dalla 1.6 l'elenco lo vede solo chi arriva dalla VPN** (vedi «Solo dalla VPN» qui sotto): allora
+  `"vpnRequired": false`. Da fuori `200` con `"devices": []` e `"vpnRequired": true`; `network` e `lanEndpoint` ci sono lo
   stesso. Senza token valido `401`, come sempre. Un server più vecchio della 1.6 non manda `vpnRequired`.
   `fixedIp` (bool, dalla 1.4): IP fisso acceso dalla plancia, il PC non scade mai. `expiresUtc` (dalla 1.4): quando il PC
   si toglie dalla rete se non si collega prima (ultimo contatto più i giorni), `null` se non scade (IP fisso, scadenza
@@ -328,8 +330,9 @@ Serve ad aprire la plancia web `/vpn` nel browser con l'accesso già fatto, con 
 - tutte e due le risposte portano `Cache-Control: no-store` e `Referrer-Policy: no-referrer`;
 - registro del server: una riga «Plancia web aperta dall'app» con utente, nome del PC e indirizzo; mai il codice.
 
-La sessione è quella di sempre: chi non è amministratore modifica ed elimina solo i PC del suo account (gli altri li vede
-soltanto); gli amministratori (`RDPM_SYNC_WEB_ADMINS`) fanno tutto il resto.
+La sessione è quella di sempre: chi non è amministratore vede, modifica ed elimina solo i PC del suo account (fino alla
+1.5 vedeva anche gli altri, senza poterli toccare); gli amministratori (`RDPM_SYNC_WEB_ADMINS`) vedono tutti i PC, anche
+quelli messi a mano, e fanno tutto il resto.
 
 ## 5. Cose volutamente non nella v1
 - Documenti multipli per account, cronologia delle versioni.

@@ -330,16 +330,19 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
             sb.Append("<dt>DNS</dt><dd>").Append(H(ov.Dns)).Append("</dd>");
         sb.Append("<dt>Registrazione automatica</dt><dd>").Append(ov.Enabled ? "attiva" : "non attiva").Append("</dd></dl>");
 
+        // Dalla 1.6 chi non è amministratore vede solo i PC del suo account (niente peer messi a mano): gli altri account
+        // non si vedono fra loro. Gli amministratori vedono tutto, per gestirlo.
+        var shown = admin ? ov.Devices : ov.Devices.Where(d => d.Id != 0 && d.AccountId == info.AccountId).ToList();
         var days = vpn.ExpiryDays;
-        sb.Append("<h2>Dispositivi (").Append(ov.Devices.Count).Append(")</h2>")
+        sb.Append("<h2>Dispositivi (").Append(shown.Count).Append(")</h2>")
           .Append("<p class=muted>").Append(days == 0
               ? "Nessun PC viene tolto dalla rete per inattività."
               : $"I PC senza contatto da {days} giorni si tolgono dalla rete da soli, tranne quelli con IP fisso.").Append("</p>");
-        if (ov.Devices.Count == 0)
+        if (shown.Count == 0)
             sb.Append("<p>Nessun dispositivo registrato.</p>");
         var accounts = admin ? store.ListAccounts() : [];
         var now = time.GetUtcNow();
-        foreach (var d in ov.Devices)
+        foreach (var d in shown)
         {
             bool connected = d.LastContact is { } lc && now - lc <= ConnectedWindow;
             bool managed = d.Id != 0; // i peer messi a mano in wg0.conf non hanno una riga nel database

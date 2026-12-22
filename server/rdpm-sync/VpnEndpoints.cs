@@ -203,12 +203,13 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 name = d.Name, address = d.Address + "/32", publicKey = d.PublicKey, createdUtc = d.CreatedUtc,
             })));
 
-        // Plancia per l'app: gli stessi dati della pagina web /vpn (tutti i PC della VPN), con il token del client. Dalla 1.6
-        // l'elenco solo a chi arriva dalla VPN: da fuori «devices» è vuoto e «vpnRequired» vero. Rete e indirizzo di casa
-        // restano per tutti, perché i client li leggono anche col tunnel giù.
+        // Plancia per l'app, con il token del client. Dalla 1.6 l'elenco solo a chi arriva dalla VPN: da fuori «devices» è
+        // vuoto e «vpnRequired» vero. Rete e indirizzo di casa restano per tutti, perché i client li leggono anche col tunnel
+        // giù. Sempre dalla 1.6 ogni account vede solo i suoi PC, anche un amministratore (tutti li vede solo nella plancia
+        // web, per gestirli); i peer messi a mano in wg0.conf non sono di nessun account e non compaiono.
         app.MapGet("/v1/vpn/overview", async (HttpContext ctx) =>
         {
-            if (Gate(ctx, out _) is { } denied)
+            if (Gate(ctx, out var t) is { } denied)
                 return denied;
             if (!FromVpn(ctx))
                 return Results.Json(new
@@ -227,7 +228,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                 // il server quando cambia macchina (nel profilo l'hanno salvato una volta sola, alla registrazione)
                 lanEndpoint = ov.LanEndpoint,
                 vpnRequired = false,
-                devices = ov.Devices.Select(d => new
+                devices = ov.Devices.Where(d => d.Id != 0 && d.AccountId == t.AccountId).Select(d => new
                 {
                     name = d.Name,
                     address = d.Address,
