@@ -95,7 +95,28 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
         await _app.StopAsync();
         await _app.DisposeAsync();
         SqliteConnection.ClearAllPools();
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        // il server appena chiuso può tenere aperto il database ancora un momento: si riprova, senza lasciare avanzi
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(_dir, true);
+                return;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return;
+            }
+            catch (IOException) when (attempt < 50)
+            {
+                await Task.Delay(100);
+                SqliteConnection.ClearAllPools();
+            }
+            catch (IOException)
+            {
+                return;
+            }
+        }
     }
 
     /// <summary>Un PC con l'accesso fatto e il PC «Ufficio» (10.66.0.2) registrato nella VPN dell'account.</summary>
@@ -266,7 +287,11 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
         Assert.Contains("VPN", result.Failure);
         Assert.Equal("Casa", Assert.Single(access.Doc.Connections).Name);
     }
+}
 
+/// <summary>Le parti dell'elenco solo con la VPN che non hanno bisogno del server: indirizzo interno, risposte, pulsante, file.</summary>
+public sealed class ElencoSoloConLaVpnSenzaServerTests
+{
     // ---------- quale indirizzo interno ----------
 
     [Theory]
