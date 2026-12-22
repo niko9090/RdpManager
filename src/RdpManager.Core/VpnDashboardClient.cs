@@ -13,7 +13,11 @@ public sealed record VpnDashboardDevice(string Name, string Address, bool Connec
 
 /// <summary>La risposta di <c>GET v1/vpn/overview</c>: i PC e l'indirizzo del server nella sua rete, se il server lo pubblica.</summary>
 /// <param name="LanEndpoint">IP:porta del server nella sua LAN adesso (vuoto con un server che non lo pubblica).</param>
-public sealed record VpnDashboardOverview(IReadOnlyList<VpnDashboardDevice> Devices, string LanEndpoint = "");
+/// <param name="VpnRequired">
+/// Il server (1.6.0 e più recenti) non ha visto arrivare la richiesta dalla VPN: <see cref="Devices"/> è vuoto anche se i PC
+/// ci sono. Falso con un server di prima, che non lo dice.
+/// </param>
+public sealed record VpnDashboardOverview(IReadOnlyList<VpnDashboardDevice> Devices, string LanEndpoint = "", bool VpnRequired = false);
 
 /// <summary>Risposta del server a «Rinomina…»: il nome nuovo e l'indirizzo VPN del PC (che non cambia), senza «/32».</summary>
 public sealed record VpnDeviceRenamed(string Name, string Address);
@@ -44,6 +48,31 @@ public sealed class VpnDashboardClient : IDisposable
         using var req = new HttpRequestMessage(HttpMethod.Get, "v1/vpn/overview");
         var (status, body) = await SendAsync(req, token, ct);
         return Parse(body, status);
+    }
+
+    /// <summary>
+    /// I PC di questo account (<c>GET v1/vpn/devices</c>): nome e indirizzo nella VPN, senza «/32». Il server lo dà anche a
+    /// chi non arriva dalla VPN, quindi serve col tunnel giù (per esempio a sapere come si chiama questo PC). Gli altri
+    /// campi non si leggono: qui non si sa chi è in linea.
+    /// </summary>
+    /// <exception cref="SyncServerException">401, 503 <c>vpn_disabled</c> o altro errore del server.</exception>
+    /// <exception cref="SyncUnreachableException">Il server non risponde.</exception>
+    public async Task<IReadOnlyList<VpnDashboardDevice>> GetAccountDevicesAsync(string token, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, "v1/vpn/devices");
+        var (status, body) = await SendAsync(req, token, ct);
+        try
+        {
+            var list = new List<VpnDashboardDevice>();
+            foreach (var d in JsonDocument.Parse(body).RootElement.EnumerateArray())
+                if (OptionalString(d, "name") is { } name)
+                    list.Add(new VpnDashboardDevice(name.Trim(), VpnDashboardModel.StripMask(OptionalString(d, "address") ?? ""), false, null));
+            return list;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            throw new SyncServerException(status, "invalid_response", "Risposta del server non valida.");
+        }
     }
 
     /// <summary>
@@ -165,7 +194,8 @@ public sealed class VpnDashboardClient : IDisposable
                     OptionalString(d, "deviceId"),
                     OptionalString(d, "owner")));
             }
-            return new VpnDashboardOverview(list, VpnServerLan.Normalize(OptionalString(root, "lanEndpoint")));
+            return new VpnDashboardOverview(list, VpnServerLan.Normalize(OptionalString(root, "lanEndpoint")),
+                root.TryGetProperty("vpnRequired", out var vr) && vr.ValueKind == JsonValueKind.True);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {
@@ -179,7 +209,8 @@ public sealed class VpnDashboardClient : IDisposable
     public void Dispose() => _http.Dispose();
 }
 
-public enum VpnDashboardStatus { NotSignedIn, Ok, Empty, Unauthorized, Unreachable, Disabled, Error }
+/// <summary><see cref="VpnOff"/>: l'elenco si vede solo con la VPN accesa (<see cref="VpnListNeedsVpnException"/>).</summary>
+public enum VpnDashboardStatus { NotSignedIn, Ok, Empty, Unauthorized, Unreachable, Disabled, Error, VpnOff }
 
 /// <summary>Una riga della plancia, già in testo italiano.</summary>
 /// <param name="Name">Nome mostrato: quello scelto dall'utente (il nome della connessione nella cartella marshmelloVPN, <see cref="VpnFolder.CustomNames"/>) o quello del PC.</param>
@@ -354,6 +385,7 @@ public static class VpnDashboardModel
 
     public static VpnDashboardView FromError(Exception ex) => ex switch
     {
+        VpnListNeedsVpnException => Fail(VpnDashboardStatus.VpnOff, VpnInsideServer.VpnOffMessage),
         SyncUnreachableException { ServerDown: true } => Fail(VpnDashboardStatus.Unreachable,
             "Il server di sincronizzazione è spento o si sta riavviando. Riprova tra poco."),
         SyncUnreachableException => Fail(VpnDashboardStatus.Unreachable,

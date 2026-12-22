@@ -125,6 +125,27 @@ public class ConfigFileImportTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task L_indirizzo_interno_del_file_si_salva_per_leggere_l_elenco_dei_PC()
+    {
+        // indirizzo interno chiuso su questo PC: la prova non tocca mai un server vero dentro la VPN
+        var file = RdpmConfigFile.Parse($$"""
+            {
+              "server": { "url": "{{_url}}", "urlInterno": "http://127.0.0.1:1", "codiceRegistrazione": "codice-di-prova" },
+              "account": { "utente": "mario", "password": "{{Password}}" },
+              "vpn": { "endpoint": "vpn.example.com:51820", "chiavePubblicaServer": "{{ServerKey}}", "richiediChiaveAlServer": true }
+            }
+            """);
+        using var sync = NewSync();
+
+        var report = await ConfigFileImporter.ImportAsync(file, sync, _tunnel.ConnectAsync, Options());
+
+        Assert.True(report.Complete, report.Text);
+        var saved = ClientConfig.Load(Path.Combine(Options().DataFolder!, ClientConfig.FileName));
+        Assert.Equal("http://127.0.0.1:1/", saved.InsideUrl);
+        Assert.Equal(SyncHttp.NormalizeUrl(_url), saved.ServerUrl);
+    }
+
+    [Fact]
     public async Task Rifare_l_import_tiene_lo_stesso_account_e_lo_stesso_indirizzo()
     {
         using var sync = NewSync();

@@ -27,6 +27,7 @@ public sealed record VpnDashboardItem(VpnDashboardRow Row)
 /// Menu «Plancia»: i PC della VPN (collegati per primi), gli stessi dati della pagina web /vpn del server.
 /// La finestra chiama <see cref="RefreshAsync"/> ogni <see cref="VpnDashboardModel.RefreshSeconds"/> secondi.
 /// «Amministrazione» apre nel browser la plancia web del server con l'accesso già fatto (<see cref="VpnWebAdmin"/>).
+/// L'elenco si vede solo con la VPN accesa: spenta, al suo posto c'è il messaggio e «Amministrazione» è spento.
 /// </summary>
 public sealed class VpnDashboardViewModel : ViewModelBase
 {
@@ -89,11 +90,11 @@ public sealed class VpnDashboardViewModel : ViewModelBase
     /// <summary>La Plancia ha il pulsante «Amministrazione».</summary>
     public bool HasAdminFeature => _openAdmin is not null;
 
-    /// <summary>Si può aprire l'amministrazione: c'è l'account e non si sta già aprendo.</summary>
-    public bool CanOpenAdmin => _openAdmin is not null && !_openingAdmin && _signedIn();
+    /// <summary>Si può aprire l'amministrazione: c'è l'account, la VPN non è spenta e non si sta già aprendo.</summary>
+    public bool CanOpenAdmin => _openAdmin is not null && !_openingAdmin && VpnWebAdmin.CanOpen(_signedIn(), _view.Status);
 
-    /// <summary>Il suggerimento del pulsante: senza account dice di accedere.</summary>
-    public string AdminHint => VpnWebAdmin.Hint(_signedIn());
+    /// <summary>Il suggerimento del pulsante: senza account dice di accedere, con la VPN spenta che serve la VPN.</summary>
+    public string AdminHint => VpnWebAdmin.Hint(_signedIn(), _view.Status);
 
     /// <summary>«Amministrazione»: apre la plancia web nel browser; l'esito (anche un errore) va nei messaggi della Plancia.</summary>
     public async Task OpenAdminAsync()
@@ -289,10 +290,12 @@ public sealed class VpnDashboardViewModel : ViewModelBase
     }
 
     /// <summary>Messaggio d'errore (account mancante, server che non risponde…); null se tutto bene.</summary>
-    public string? ErrorText => _view.Status is VpnDashboardStatus.Ok or VpnDashboardStatus.Empty ? null : _view.Message;
+    public string? ErrorText => _view.Status is VpnDashboardStatus.Ok or VpnDashboardStatus.Empty or VpnDashboardStatus.VpnOff
+        ? null
+        : _view.Message;
 
-    /// <summary>Messaggio non d'errore (elenco vuoto).</summary>
-    public string InfoText => _view.Status == VpnDashboardStatus.Empty ? _view.Message : "";
+    /// <summary>Messaggio non d'errore (elenco vuoto, o l'elenco che si vede solo con la VPN accesa).</summary>
+    public string InfoText => _view.Status is VpnDashboardStatus.Empty or VpnDashboardStatus.VpnOff ? _view.Message : "";
 
     public bool HasInfo => InfoText.Length > 0;
 
@@ -340,8 +343,8 @@ public sealed class VpnDashboardViewModel : ViewModelBase
                 {
                     return;
                 }
-                catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
-                                               or HttpRequestException or IOException)
+                catch (Exception ex) when (ex is VpnListNeedsVpnException or SyncServerException or SyncUnreachableException
+                                               or InvalidOperationException or HttpRequestException or IOException)
                 {
                     view = VpnDashboardModel.FromError(ex);
                 }

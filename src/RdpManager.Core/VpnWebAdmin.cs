@@ -39,6 +39,8 @@ public static class VpnWebAdmin
     public const string ButtonText = "Amministrazione";
     public const string SignedInHint = "Apre nel browser la plancia web del server, con l'accesso già fatto";
     public const string SignedOutHint = "Accedi all'account per aprire l'amministrazione";
+    /// <summary>Il suggerimento del pulsante spento perché la VPN è spenta: la plancia web si apre solo dalla VPN.</summary>
+    public const string VpnOffHint = "Si apre solo con la VPN accesa";
     public const string OpenedMessage = "Plancia web aperta nel browser.";
     public const string OldServerMessage = "Il server è vecchio: accedi con utente e password";
     public const string UnreachableMessage = "Non riesco a raggiungere il server: riprova fra poco";
@@ -47,6 +49,19 @@ public static class VpnWebAdmin
 
     /// <summary>Il suggerimento del pulsante: senza account spiega perché è spento.</summary>
     public static string Hint(bool signedIn) => signedIn ? SignedInHint : SignedOutHint;
+
+    /// <summary>
+    /// Il suggerimento del pulsante nella Plancia, che sa com'è andato l'ultimo elenco: senza account o senza VPN
+    /// (<see cref="VpnDashboardStatus.VpnOff"/>) dice perché è spento.
+    /// </summary>
+    public static string Hint(bool signedIn, VpnDashboardStatus status) =>
+        !signedIn ? SignedOutHint : status == VpnDashboardStatus.VpnOff ? VpnOffHint : SignedInHint;
+
+    /// <summary>
+    /// Il pulsante si usa con l'account e senza che l'ultimo elenco abbia detto «VPN spenta»: la pagina si apre
+    /// sull'indirizzo interno del server, che senza VPN non risponde.
+    /// </summary>
+    public static bool CanOpen(bool signedIn, VpnDashboardStatus status) => signedIn && status != VpnDashboardStatus.VpnOff;
 
     /// <summary>Indirizzo del server dell'account (normalizzato, senza barra finale) più il percorso, che comincia con «/».</summary>
     public static string PageUrl(string serverUrl, string path) => SyncHttp.NormalizeUrl(serverUrl).TrimEnd('/') + path;

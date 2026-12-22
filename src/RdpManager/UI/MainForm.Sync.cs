@@ -133,9 +133,10 @@ public sealed partial class MainForm
         {
             _folderRetry.OnSuccess();
             _folderRetryTimer.Stop();
-            // L'elenco appena letto porta anche l'indirizzo del server nella sua rete: se è cambiato, lo si segue.
-            await FollowServerLanAsync();
         }
+        // L'elenco letto porta anche l'indirizzo del server nella sua rete; con la VPN spenta lo si è letto lo stesso
+        // dall'indirizzo dell'account: se è cambiato, lo si segue.
+        await FollowServerLanAsync();
     }
 
     /// <summary>Dopo l'accensione della VPN: aspetta un po' l'handshake (al massimo 15 s), poi si può aggiornare la cartella.</summary>

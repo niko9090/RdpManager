@@ -1,5 +1,21 @@
 # Novità di RdpManager
 
+## Non pubblicata
+
+**L'elenco dei PC della VPN si vede solo con la VPN accesa**
+- La Plancia legge l'elenco dei PC sempre e solo dal server dentro la VPN (`http://10.66.0.1:8787`, oppure `urlInterno` del file di configurazione del client), con lo stesso account. Se lì non risponde nessuno entro 4 secondi, la VPN di questo PC è spenta: niente elenco e al suo posto «L'elenco dei PC si vede solo con la VPN accesa.». Su Windows, sotto, c'è la riga della VPN di questo PC con il pulsante per accenderla. L'elenco non si prende mai dall'indirizzo pubblico del server.
+- Se il server risponde dall'indirizzo interno ma dice che la richiesta non arriva dalla VPN, il messaggio è lo stesso e nel registro c'è una riga «il server non riconosce la VPN» (una volta, non a ogni lettura).
+- «Amministrazione» apre la plancia web sull'indirizzo interno del server. Con la VPN spenta il pulsante è spento, e il suggerimento dice «Si apre solo con la VPN accesa».
+- La cartella marshmelloVPN non cambia con la VPN spenta: nel registro c'è il motivo. L'indirizzo del server nella sua rete si legge lo stesso dall'indirizzo pubblico, così un PC nella stessa casa del server lo segue anche col tunnel giù.
+- Il nome di questo PC nella VPN, che serve per i file, non dipende più dall'elenco: si cerca fra i PC dell'account, riconoscendo questo PC dall'indirizzo del profilo della VPN o da quelli delle sue schede.
+- Va bene anche con il server 1.5.0, che dà l'elenco a tutti: con la VPN accesa tutto come prima.
+
+**Server rdpm-sync 1.6.0: elenco e plancia web solo dalla VPN**
+- L'elenco di tutti i PC (`GET /v1/vpn/overview`) lo vede solo chi arriva dal tunnel, cioè da un indirizzo `10.66.0.N`. Da fuori la risposta ha l'elenco vuoto e `"vpnRequired": true`; l'indirizzo del server nella sua rete c'è lo stesso.
+- La plancia web (`/vpn` e tutte le sue pagine) da fuori risponde «La plancia si apre solo da un PC o da un telefono con la VPN accesa.», senza modulo di accesso. Non conta come accesso sbagliato, e un codice dell'app non si consuma.
+- Conta l'indirizzo vero della connessione, mai l'intestazione X-Forwarded-For: chi passa dal proxy HTTPS è sempre «da fuori», qualunque cosa scriva.
+- Accesso, registrazione, documento, i PC del proprio account, file, collegamento via HTTPS e `/health` restano uguali da fuori. Nessuna impostazione nuova. Prima vanno aggiornate le app, poi il server.
+
 ## 1.26.2 (16/12/2026)
 
 **Linux: la VPN automatica non si arrende più**

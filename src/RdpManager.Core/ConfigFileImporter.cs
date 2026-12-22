@@ -280,6 +280,8 @@ public static class ConfigFileImporter
         var data = new Dictionary<string, string>();
         if (file.ServerCandidates().FirstOrDefault() is { } server)
             data["server"] = server;
+        if (file.ServerUrlInside.Length > 0)
+            data["urlInterno"] = file.ServerUrlInside; // da qui si legge l'elenco dei PC (VpnInsideServer)
         if (file.RegistrationCode.Length > 0)
             data["codiceRegistrazione"] = file.RegistrationCode;
         if (file.Vpn is { Endpoint.Length: > 0 } v)

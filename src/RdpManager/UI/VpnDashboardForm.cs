@@ -10,7 +10,9 @@ namespace RdpManager.UI;
 /// si sceglie il nome da mostrare, che è il nome della connessione nella cartella marshmelloVPN, sincronizzato con gli altri PC.
 /// Con il gestore dei trasferimenti, sotto l'elenco c'è «Trasferimenti» (<see cref="VpnTransfersPanel"/>): i file inviati e
 /// ricevuti, a pezzi, con pausa, ripresa e annulla. «Amministrazione» apre nel browser la plancia web del server con
-/// l'accesso già fatto (<see cref="VpnWebAdmin"/>); senza account è spento, e il suggerimento dice perché.
+/// l'accesso già fatto (<see cref="VpnWebAdmin"/>); senza account o con la VPN spenta è spento, e il suggerimento dice perché.
+/// L'elenco si vede solo con la VPN accesa: spenta, al suo posto c'è il messaggio, e sotto la riga della VPN di questo PC
+/// col pulsante per accenderla.
 /// </summary>
 internal sealed class VpnDashboardForm : TouchForm
 {
@@ -220,13 +222,16 @@ internal sealed class VpnDashboardForm : TouchForm
         UpdateAdmin();
     }
 
-    /// <summary>«Amministrazione»: c'è se MainForm la collega, si usa solo con l'account e non mentre si sta aprendo.</summary>
+    /// <summary>
+    /// «Amministrazione»: c'è se MainForm la collega, si usa solo con l'account, con la VPN accesa (l'ultimo elenco non ha
+    /// detto «VPN spenta») e non mentre si sta aprendo.
+    /// </summary>
     private void UpdateAdmin()
     {
         var signedIn = _signedIn();
         _admin.Visible = OpenAdmin is not null;
-        _admin.Enabled = OpenAdmin is not null && signedIn && !_openingAdmin;
-        _tips.SetToolTip(_admin, VpnWebAdmin.Hint(signedIn));
+        _admin.Enabled = OpenAdmin is not null && VpnWebAdmin.CanOpen(signedIn, Current.Status) && !_openingAdmin;
+        _tips.SetToolTip(_admin, VpnWebAdmin.Hint(signedIn, Current.Status));
     }
 
     private void ShowDisabledAdminHint(Control panel, Point at)
@@ -255,7 +260,7 @@ internal sealed class VpnDashboardForm : TouchForm
     /// <summary>«Amministrazione»: la plancia web si apre nel browser; l'esito (anche un errore) va sotto l'elenco.</summary>
     private async Task OpenAdminAsync()
     {
-        if (OpenAdmin is null || _openingAdmin || !_signedIn())
+        if (OpenAdmin is null || _openingAdmin || !VpnWebAdmin.CanOpen(_signedIn(), Current.Status))
             return;
         _openingAdmin = true;
         UpdateAdmin();
@@ -442,8 +447,8 @@ internal sealed class VpnDashboardForm : TouchForm
                 {
                     return;
                 }
-                catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
-                                               or HttpRequestException or IOException)
+                catch (Exception ex) when (ex is VpnListNeedsVpnException or SyncServerException or SyncUnreachableException
+                                               or InvalidOperationException or HttpRequestException or IOException)
                 {
                     view = VpnDashboardModel.FromError(ex);
                 }
@@ -465,7 +470,10 @@ internal sealed class VpnDashboardForm : TouchForm
         Fill();
         _message.Text = view.Message;
         _message.Visible = view.Message.Length > 0;
-        _message.ForeColor = view.Status is VpnDashboardStatus.Ok or VpnDashboardStatus.Empty ? SystemColors.ControlText : Color.Firebrick;
+        // «Solo con la VPN accesa» non è un errore: lo si accende col pulsante della VPN di questo PC, qui sotto.
+        _message.ForeColor = view.Status is VpnDashboardStatus.Ok or VpnDashboardStatus.Empty or VpnDashboardStatus.VpnOff
+            ? SystemColors.ControlText
+            : Color.Firebrick;
     }
 
     /// <summary>Riempie l'elenco con le righe che passano la ricerca, mantenendo la selezione.</summary>

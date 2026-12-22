@@ -9,6 +9,12 @@ namespace RdpManager.Core;
 /// </summary>
 public sealed record ClientConfig(string ServerUrl, string RegistrationCode, string VpnEndpoint)
 {
+    /// <summary>
+    /// Indirizzo del server dentro la VPN (<c>urlInterno</c>, facoltativo; normalizzato): da qui si legge l'elenco dei PC.
+    /// Vuoto = quello solito (<see cref="VpnInsideServer.Choose"/>).
+    /// </summary>
+    public string InsideUrl { get; init; } = "";
+
     public const string FileName = "rdpmanager-config.json";
 
     /// <summary>Cartella dei dati dell'app (<c>%APPDATA%\RdpManager</c>).</summary>
@@ -40,9 +46,20 @@ public sealed record ClientConfig(string ServerUrl, string RegistrationCode, str
             try { server = SyncHttp.NormalizeUrl(server); }
             catch (ArgumentException ex) { throw new FormatException("Indirizzo del server non valido: " + ex.Message, ex); }
         }
-        var cfg = new ClientConfig(server, Str("codiceRegistrazione"), Str("vpnEndpoint"));
-        if (cfg.ServerUrl.Length == 0 && cfg.RegistrationCode.Length == 0 && cfg.VpnEndpoint.Length == 0)
-            throw new FormatException("Il file non contiene nessun valore utile (server, codiceRegistrazione, vpnEndpoint).");
+        var inside = Str("urlInterno");
+        if (inside.Length > 0)
+        {
+            // facoltativo: uno sbagliato si ignora (vale quello solito) e non rende invalido il resto del file
+            try { inside = SyncHttp.NormalizeUrl(inside); }
+            catch (ArgumentException ex)
+            {
+                AppLog.Default?.Warning("Indirizzo interno del server ignorato (urlInterno): " + ex.Message);
+                inside = "";
+            }
+        }
+        var cfg = new ClientConfig(server, Str("codiceRegistrazione"), Str("vpnEndpoint")) { InsideUrl = inside };
+        if (cfg.ServerUrl.Length == 0 && cfg.RegistrationCode.Length == 0 && cfg.VpnEndpoint.Length == 0 && cfg.InsideUrl.Length == 0)
+            throw new FormatException("Il file non contiene nessun valore utile (server, urlInterno, codiceRegistrazione, vpnEndpoint).");
         return cfg;
     }
 

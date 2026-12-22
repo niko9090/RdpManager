@@ -259,19 +259,95 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
         }
     }
 
-    /// <summary>Legge i PC della VPN con l'account attuale (rifà il login se il token è scaduto). Senza account lancia
-    /// <see cref="InvalidOperationException"/>.</summary>
+    /// <summary>
+    /// Legge i PC della VPN con l'account attuale (rifà il login se il token è scaduto), sempre e solo dall'indirizzo
+    /// interno del server (<see cref="VpnInsideUrl"/>, con lo stesso token): rdpm-sync 1.6.0 dà l'elenco solo a chi arriva
+    /// dalla VPN. Se l'indirizzo interno non risponde entro <see cref="VpnInsideServer.Timeout"/>, o risponde
+    /// <c>vpnRequired</c>, lancia <see cref="VpnListNeedsVpnException"/>: niente elenco, mai quello dell'indirizzo pubblico.
+    /// Con la VPN spenta l'indirizzo del server nella sua rete si legge lo stesso dall'indirizzo dell'account (vedi
+    /// <see cref="VpnServerLanEndpoint"/>). Un server di prima, che non dice <c>vpnRequired</c>, va bene come sempre.
+    /// Senza account lancia <see cref="InvalidOperationException"/>.
+    /// </summary>
     public async Task<IReadOnlyList<VpnDashboardDevice>> GetVpnDevicesAsync(CancellationToken ct = default)
     {
-        var overview = await WithTokenAsync(async (url, token) =>
+        var inside = VpnInsideUrl;
+        VpnDashboardOverview overview;
+        try
         {
-            using var client = new VpnDashboardClient(url);
-            return await client.GetOverviewAsync(token, ct);
-        }, ct);
+            overview = await WithTokenAsync(async (_, token) =>
+            {
+                using var client = new VpnDashboardClient(inside, timeout: VpnInsideTimeout);
+                return await client.GetOverviewAsync(token, ct);
+            }, ct, holdGate: false);
+        }
+        catch (SyncUnreachableException ex)
+        {
+            await ReadLanEndpointOutsideAsync(inside, ct);
+            throw new VpnListNeedsVpnException(false, "l'indirizzo interno del server non risponde: " + ex.Message, ex);
+        }
         VpnServerLanEndpoint = overview.LanEndpoint;
+        if (overview.VpnRequired)
+        {
+            if (!_vpnRefusalLogged)
+                VpnListLog("Elenco dei PC: il server non riconosce la VPN (risponde dall'indirizzo interno " +
+                           new Uri(inside).Authority + " ma non vede arrivare la richiesta dal tunnel)");
+            _vpnRefusalLogged = true;
+            throw new VpnListNeedsVpnException(true, "il server non riconosce la VPN");
+        }
+        _vpnRefusalLogged = false;
         LearnVpnDeviceName(overview.Devices);
         return overview.Devices;
     }
+
+    /// <summary>
+    /// Con la VPN spenta: l'indirizzo del server nella sua rete (<c>lanEndpoint</c>) si legge dall'indirizzo dell'account,
+    /// che lo dà a tutti, così chi ha il tunnel giù segue lo stesso il server quando cambia macchina. I PC di quella
+    /// risposta non si guardano mai. Un errore qui non conta: si riprova alla prossima lettura.
+    /// </summary>
+    private async Task ReadLanEndpointOutsideAsync(string inside, CancellationToken ct)
+    {
+        try
+        {
+            if (SyncHttp.NormalizeUrl(State.ServerUrl) == SyncHttp.NormalizeUrl(inside))
+                return; // l'account usa già l'indirizzo interno, e non risponde
+            var overview = await WithTokenAsync(async (url, token) =>
+            {
+                using var client = new VpnDashboardClient(url);
+                return await client.GetOverviewAsync(token, ct);
+            }, ct, holdGate: false);
+            if (overview.LanEndpoint.Length > 0)
+                VpnServerLanEndpoint = overview.LanEndpoint;
+        }
+        catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException
+                                       or ArgumentException or HttpRequestException)
+        {
+        }
+    }
+
+    private string? _vpnInsideUrl;
+
+    /// <summary>
+    /// L'indirizzo del server dentro la VPN, da cui si leggono l'elenco dei PC e si apre la plancia web: quello del file di
+    /// configurazione del client (<c>urlInterno</c>), se no quello dell'account se è già interno, se no
+    /// <c>http://10.66.0.1:8787</c> (<see cref="VpnInsideServer.Choose"/>). Le prove lo impostano.
+    /// </summary>
+    public string VpnInsideUrl
+    {
+        get => _vpnInsideUrl ?? VpnInsideServer.Choose(ConfiguredInsideUrl(), SignedIn ? State.ServerUrl : null);
+        internal set => _vpnInsideUrl = value;
+    }
+
+    /// <summary>L'indirizzo interno scritto nel file di configurazione del client (<see cref="ClientConfig.InsideUrl"/>), se c'è.</summary>
+    internal Func<string?> ConfiguredInsideUrl { get; set; } = () => ClientConfig.FindDefault()?.InsideUrl;
+
+    /// <summary>Quanto si aspetta l'indirizzo interno (<see cref="VpnInsideServer.Timeout"/>; le prove lo accorciano).</summary>
+    internal TimeSpan VpnInsideTimeout { get; set; } = VpnInsideServer.Timeout;
+
+    /// <summary>Dove va la riga «il server non riconosce la VPN» (le prove la leggono).</summary>
+    internal Action<string> VpnListLog { get; set; } = line => AppLog.Default?.Warning(line);
+
+    /// <summary>La riga «il server non riconosce la VPN» è già nel registro: la si riscrive solo dopo un elenco letto bene.</summary>
+    private bool _vpnRefusalLogged;
 
     /// <summary>
     /// L'indirizzo del server nella sua rete come l'ha pubblicato con l'ultimo elenco dei PC letto (<see cref="VpnServerLan"/>);
@@ -284,6 +360,20 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
 
     /// <summary>Indirizzi IPv4 di questo PC (tutte le schede accese, anche quella della VPN): per riconoscersi nell'elenco.</summary>
     internal Func<IReadOnlyCollection<string>> LocalAddresses { get; set; } = VpnThisDevice.LocalAddresses;
+
+    /// <summary>L'indirizzo VPN del profilo di questo PC («10.66.0.N/32»), se c'è: per riconoscersi anche col tunnel giù.</summary>
+    internal Func<string?> ProfileVpnAddress { get; set; } = () =>
+    {
+        try
+        {
+            return VpnProfile.Load().Address;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+                                       or System.Text.Json.JsonException or NotSupportedException or CryptographicException)
+        {
+            return null;
+        }
+    };
 
     /// <summary>Dall'elenco dei PC: il nome di questo PC nella VPN è quello del PC con uno dei suoi indirizzi.</summary>
     private void LearnVpnDeviceName(IReadOnlyList<VpnDashboardDevice> devices)
@@ -314,17 +404,22 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
     public bool IsOwnVpnDevice(string? owner) => VpnDashboardModel.IsOwner(owner, SignedIn ? State.Username : null);
 
     /// <summary>
-    /// «Amministrazione» della Plancia: chiede al server un codice monouso (rifà il login se il token è scaduto) e apre con
-    /// <paramref name="opener"/> la plancia web con l'accesso già fatto. Con un server più vecchio della 1.5.0 apre la pagina
-    /// di accesso; con la rete giù o un errore del server non apre niente. Il risultato ha il messaggio per l'utente.
+    /// «Amministrazione» della Plancia: chiede al server un codice monouso dall'indirizzo dell'account (rifà il login se il
+    /// token è scaduto) e apre con <paramref name="opener"/> la plancia web con l'accesso già fatto, sull'indirizzo interno
+    /// (<see cref="VpnInsideUrl"/>): dalla 1.6.0 il server la mostra solo a chi arriva dalla VPN. Con un server più vecchio
+    /// della 1.5.0 apre la pagina di accesso; con la rete giù o un errore del server non apre niente. Il risultato ha il
+    /// messaggio per l'utente.
     /// </summary>
-    public Task<VpnWebAdminResult> OpenVpnWebAdminAsync(IUrlOpener opener, CancellationToken ct = default) =>
-        VpnWebAdmin.OpenAsync(SignedIn ? State.ServerUrl : null, linkCt => WithTokenAsync(async (url, token) =>
+    public Task<VpnWebAdminResult> OpenVpnWebAdminAsync(IUrlOpener opener, CancellationToken ct = default)
+    {
+        var inside = SignedIn ? VpnInsideUrl : null;
+        return VpnWebAdmin.OpenAsync(inside, linkCt => WithTokenAsync(async (url, token) =>
         {
             using var client = new VpnDashboardClient(url);
             var link = await client.CreateWebLinkAsync(token, VpnDeviceName, linkCt);
-            return VpnWebAdmin.PageUrl(url, link.Path);
+            return VpnWebAdmin.PageUrl(inside!, link.Path);
         }, linkCt), opener, WebAdminLog, ct);
+    }
 
     /// <summary>Dove va la riga del registro di «Amministrazione» (le prove la leggono): mai l'indirizzo con il codice.</summary>
     internal Action<string> WebAdminLog { get; set; } = line => AppLog.Default?.Info(line);
@@ -350,6 +445,10 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
         try
         {
             devices = await GetVpnDevicesAsync(ct);
+        }
+        catch (VpnListNeedsVpnException ex)
+        {
+            return new VpnFolderRefresh(false, "VPN spenta, l'elenco dei PC si legge solo con la VPN accesa (" + ex.Detail + ")");
         }
         catch (SyncServerException ex)
         {
@@ -383,14 +482,27 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
     /// </summary>
     public string VpnDeviceName => _vpnDeviceName ?? VpnProvisioning.SafeName(Environment.MachineName);
 
-    /// <summary>Prima di uno scambio di file: se il nome non è ancora noto si legge l'elenco una volta (errori ignorati).</summary>
+    /// <summary>
+    /// Prima di uno scambio di file: se il nome non è ancora noto lo si cerca fra i PC dell'account (<c>GET v1/vpn/devices</c>,
+    /// dall'indirizzo dell'account, anche col tunnel giù), riconoscendo questo PC dall'indirizzo del profilo o da quelli
+    /// delle schede. Non dipende dall'elenco di tutti i PC, che si legge solo con la VPN accesa. Errori ignorati.
+    /// </summary>
     private async Task EnsureVpnDeviceNameAsync(CancellationToken ct)
     {
         if (_vpnDeviceName is not null)
             return;
         try
         {
-            await GetVpnDevicesAsync(ct);
+            var mine = await WithTokenAsync(async (url, token) =>
+            {
+                using var client = new VpnDashboardClient(url);
+                return await client.GetAccountDevicesAsync(token, ct);
+            }, ct, holdGate: false);
+            var addresses = new List<string>(LocalAddresses());
+            if (ProfileVpnAddress() is { Length: > 0 } profile)
+                addresses.Add(VpnDashboardModel.StripMask(profile));
+            if (VpnThisDevice.Find(mine, addresses) is { } name)
+                _vpnDeviceName = name;
         }
         catch (Exception ex) when (ex is SyncServerException or SyncUnreachableException or InvalidOperationException or HttpRequestException)
         {
