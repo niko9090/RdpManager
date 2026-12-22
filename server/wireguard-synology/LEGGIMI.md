@@ -126,6 +126,47 @@ propria rete con un NAT verso tutto (non solo verso la LAN). Lo mette `scripts/u
 
 Se la regola manca, marshmelloVPN se ne accorge (Internet non risponde passando dal server) e spegne l'uscita da sola.
 
+## 6d. Separazione fra account (rdpm-sync 1.6)
+
+I PC di account diversi non si vedono fra loro, e la rete di casa (la LAN del NAS) la raggiungono solo gli account col
+permesso «rete di casa» (lo cambia un amministratore dalla plancia web `/vpn`; gli account che c'erano prima della 1.6
+lo hanno acceso, quelli nuovi spento). Internet e l'uscita da casa restano come prima; il traffico per `10.66.0.1`
+(il server, cioè rdpm-sync) non passa da queste regole.
+
+Come funziona: rdpm-sync non ha capability e non tocca iptables. A ogni cambio dei PC scrive in `run/rdpm-isola.regole`
+la catena `RDPM-ISOLA` per `iptables-legacy-restore --noflush`. Nell'immagine c'è il servizio s6 `svc-rdpm-isola`
+(`scripts/isola-account.sh`): ogni 5 secondi, se il file è cambiato, applica le regole, mette una volta sola in cima a
+`FORWARD` il salto `-i wg0 -j RDPM-ISOLA` e scrive in `run/rdpm-isola.applicato` esito, impronta e ora. La catena:
+
+1. risposte di connessioni già aperte: passano;
+2. fra PC dello stesso account: passano;
+3. peer messi a mano in `wg0.conf` (non sono di nessun account): da loro e verso di loro passa tutto, come prima;
+4. se il DNS dei profili (`RDPM_VPN_DNS`) sta nella rete di casa, la porta 53 verso di lui passa per tutti;
+5. verso la rete di casa: solo i PC degli account col permesso;
+6. fra PC della VPN negli altri casi, e verso la rete di casa senza permesso: fermi.
+
+La rete di casa è quella del NAT verso la LAN nelle righe `PostUp` di `config/wg0.conf` (`-d 192.0.2.0/24`, quella di
+`__RETE_LAN__`), oppure `RDPM_VPN_HOME_NET` di rdpm-sync. Il NAS si raggiunge anche dalla rete Docker del contenitore
+(il suo gateway, quando c'è l'uscita da casa): per chiudere anche quella scrivi in `RDPM_VPN_HOME_NET` la LAN e la
+sottorete Docker di `wireguard` (`docker network inspect`), separate da virgola. Se il kernel non ha il modulo `conntrack` lo script ripiega su
+`-m state`. Le connessioni già aperte quando si toglie un permesso restano finché non si chiudono: per tagliarle subito
+`docker restart wireguard`.
+
+**Messa in opera** (una volta, con la 1.6 di rdpm-sync): ricostruisci l'immagine con lo stesso comando del punto 3
+(`docker-compose up -d --build`; il tunnel si ferma qualche secondo), poi ricrea `rdpm-sync` (vedi 6b). L'ordine non
+conta: senza la 1.6 di rdpm-sync il servizio non trova il file e non fa niente; senza l'immagine nuova rdpm-sync scrive
+il file ma nessuno lo applica, e tutto resta com'era. Controlli:
+
+    sudo /usr/local/bin/docker exec wireguard iptables-legacy -S FORWARD      # la prima regola dopo -P: -i wg0 -j RDPM-ISOLA
+    sudo /usr/local/bin/docker exec wireguard iptables-legacy -S RDPM-ISOLA
+    sudo cat /volume1/docker/wireguard/run/rdpm-isola.applicato           # esito=ok
+    sudo /usr/local/bin/docker logs wireguard 2>&1 | grep isola-account
+    curl -fsS http://127.0.0.1:8787/health                                 # "isolation":{"applied":true,"current":true,…}
+
+Per tornare indietro senza ricostruire: `RDPM_VPN_ISOLATION=0` nel `.env` di rdpm-sync e ricrea il contenitore (la
+catena resta vuota e tutti i PC si vedono come prima). Per togliere anche il salto: l'immagine di prima e
+`docker restart wireguard`.
+
 ## 7. La DLL wireguard.dll nel client
 
 Il client RdpManager **non** usa `tunnel.dll` (WireGuard non la pubblica gia' compilata e firmata):
