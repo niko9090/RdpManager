@@ -181,35 +181,64 @@ public static class MarshmelloVpnInstall
     public static bool IsConnected(TunnelState service, VpnStatus? status, DateTime nowUtc) =>
         service == TunnelState.Acceso && status?.LastHandshakeUtc is { } hs && nowUtc - hs < HandshakeFresh;
 
-    /// <summary>Stato in parole, per il menu e la Plancia.</summary>
-    public static string Describe(TunnelState service, VpnStatus? status, DateTime nowUtc)
+    private enum Phase { Collegata, Collegamento, NonRisponde, NonDisponibile, Spenta }
+
+    private static Phase PhaseOf(TunnelState service, VpnStatus? status, DateTime nowUtc)
     {
         if (IsConnected(service, status, nowUtc))
-            return "collegata";
+            return Phase.Collegata;
         return service switch
         {
             TunnelState.Acceso when status is null || status.LastHandshakeUtc is null && status.StartedUtc is { } s && nowUtc - s < TimeSpan.FromSeconds(30)
-                => "in collegamento…",
-            TunnelState.Acceso => "non collegata: il server non risponde",
-            TunnelState.InAvvio => "in collegamento…",
-            TunnelState.Errore => "stato non disponibile",
-            _ => "spenta",
+                => Phase.Collegamento,
+            TunnelState.Acceso => Phase.NonRisponde,
+            TunnelState.InAvvio => Phase.Collegamento,
+            TunnelState.Errore => Phase.NonDisponibile,
+            _ => Phase.Spenta,
         };
     }
 
-    /// <summary>Stato attuale di marshmelloVPN in parole (servizio + stato.txt).</summary>
-    public static string DescribeNow(IVpnServiceControl control)
+    /// <summary>Stato in parole, per il menu.</summary>
+    public static string Describe(TunnelState service, VpnStatus? status, DateTime nowUtc) => PhaseOf(service, status, nowUtc) switch
     {
-        TunnelState state;
+        Phase.Collegata => "collegata",
+        Phase.Collegamento => "in collegamento…",
+        Phase.NonRisponde => "non collegata: il server non risponde",
+        Phase.NonDisponibile => "stato non disponibile",
+        _ => "spenta",
+    };
+
+    /// <summary>
+    /// Lo stato di questo PC nella Plancia, con le stesse parole di marshmelloVPN per Android quando la VPN non è collegata
+    /// («VPN spenta», «Mi collego…», «Non collegato: il server non risponde»).
+    /// </summary>
+    public static string PlanciaText(TunnelState service, VpnStatus? status, DateTime nowUtc) => PhaseOf(service, status, nowUtc) switch
+    {
+        Phase.Collegata => "VPN collegata",
+        Phase.Collegamento => "Mi collego…",
+        Phase.NonRisponde => "Non collegato: il server non risponde",
+        Phase.NonDisponibile => "Stato della VPN non disponibile",
+        _ => "VPN spenta",
+    };
+
+    /// <summary>Stato attuale di marshmelloVPN in parole (servizio + stato.txt), per il menu.</summary>
+    public static string DescribeNow(IVpnServiceControl control) =>
+        Describe(QueryState(control), ReadStatus(StatusFile(CommonAppData)), DateTime.UtcNow);
+
+    /// <summary>Stato attuale di questo PC per la Plancia (<see cref="PlanciaText"/>).</summary>
+    public static string PlanciaTextNow(IVpnServiceControl control) =>
+        PlanciaText(QueryState(control), ReadStatus(StatusFile(CommonAppData)), DateTime.UtcNow);
+
+    private static TunnelState QueryState(IVpnServiceControl control)
+    {
         try
         {
-            state = control.Query(ServiceName);
+            return control.Query(ServiceName);
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
-            state = TunnelState.Errore;
+            return TunnelState.Errore;
         }
-        return Describe(state, ReadStatus(StatusFile(CommonAppData)), DateTime.UtcNow);
     }
 
     /// <summary>Ultimo handshake di marshmelloVPN (null = nessuno, o tunnel spento).</summary>

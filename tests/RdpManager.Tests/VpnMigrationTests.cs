@@ -736,6 +736,25 @@ public sealed class VpnMigrationTests : IDisposable
     }
 
     [Fact]
+    public void Stato_NellaPlancia_ConLeParoleDiAndroid()
+    {
+        var path = Path.Combine(_dir, "stato.txt");
+        File.WriteAllText(path, $"handshake={Now.AddMinutes(-1).ToFileTimeUtc()}\ntx=10\nrx=20\naggiornato={Now.ToFileTimeUtc()}\navviato={Now.AddHours(-1).ToFileTimeUtc()}\n");
+        var status = MarshmelloVpnInstall.ReadStatus(path);
+        Assert.NotNull(status);
+        var starting = VpnStatus.Parse($"tx=0\nrx=0\naggiornato={Now.ToFileTimeUtc()}\navviato={Now.AddSeconds(-5).ToFileTimeUtc()}\n");
+
+        Assert.Equal("VPN spenta", MarshmelloVpnInstall.PlanciaText(TunnelState.Spento, null, Now));
+        Assert.Equal("Mi collego…", MarshmelloVpnInstall.PlanciaText(TunnelState.InAvvio, null, Now));
+        Assert.Equal("Mi collego…", MarshmelloVpnInstall.PlanciaText(TunnelState.Acceso, starting, Now));
+        Assert.Equal("Non collegato: il server non risponde", MarshmelloVpnInstall.PlanciaText(TunnelState.Acceso, status, Now.AddMinutes(6)));
+        Assert.Equal("VPN collegata", MarshmelloVpnInstall.PlanciaText(TunnelState.Acceso, status, Now));
+        Assert.Equal("Stato della VPN non disponibile", MarshmelloVpnInstall.PlanciaText(TunnelState.Errore, null, Now));
+        // il menu resta com'era
+        Assert.Equal("in collegamento…", MarshmelloVpnInstall.Describe(TunnelState.Acceso, starting, Now));
+    }
+
+    [Fact]
     public void Programma_DallaChiaveDiDisinstallazione_OppureNiente()
     {
         var dir = @"C:\Program Files\RdpManager VPN\";

@@ -9,11 +9,14 @@
 - La cartella marshmelloVPN non cambia con la VPN spenta: nel registro c'è il motivo. L'indirizzo del server nella sua rete si legge lo stesso dall'indirizzo pubblico, così un PC nella stessa casa del server lo segue anche col tunnel giù.
 - Il nome di questo PC nella VPN, che serve per i file, non dipende più dall'elenco: si cerca fra i PC dell'account, riconoscendo questo PC dall'indirizzo del profilo della VPN o da quelli delle sue schede.
 - Va bene anche con il server 1.5.0, che dà l'elenco a tutti: con la VPN accesa tutto come prima.
+- Col server 1.6.0 la Plancia mostra solo i PC del tuo account: gli altri account non si vedono.
+- Windows: la riga della VPN di questo PC sotto la Plancia usa le parole di marshmelloVPN per Android: «Questo PC: VPN spenta», «Questo PC: Mi collego…», «Questo PC: Non collegato: il server non risponde».
 
 **Server rdpm-sync 1.6.0: elenco e plancia web solo dalla VPN**
-- L'elenco di tutti i PC (`GET /v1/vpn/overview`) lo vede solo chi arriva dal tunnel, cioè da un indirizzo `10.66.0.N`. Da fuori la risposta ha l'elenco vuoto e `"vpnRequired": true`; l'indirizzo del server nella sua rete c'è lo stesso.
+- L'elenco dei PC (`GET /v1/vpn/overview`) lo vede solo chi arriva dal tunnel, cioè da un indirizzo `10.66.0.N`. Da fuori la risposta ha l'elenco vuoto e `"vpnRequired": true`; l'indirizzo del server nella sua rete c'è lo stesso.
 - La plancia web (`/vpn` e tutte le sue pagine) da fuori risponde «La plancia si apre solo da un PC o da un telefono con la VPN accesa.», senza modulo di accesso. Non conta come accesso sbagliato, e un codice dell'app non si consuma.
 - Conta l'indirizzo vero della connessione, mai l'intestazione X-Forwarded-For: chi passa dal proxy HTTPS è sempre «da fuori», qualunque cosa scriva.
+- Ogni account vede solo i suoi PC: l'elenco per le app ha solo i PC dell'account con cui si è fatto l'accesso, anche per un amministratore, e niente peer messi a mano. Nella plancia web chi non è amministratore vede solo i suoi PC; gli amministratori li vedono tutti, per gestirli.
 - Accesso, registrazione, documento, i PC del proprio account, file, collegamento via HTTPS e `/health` restano uguali da fuori. Nessuna impostazione nuova. Prima vanno aggiornate le app, poi il server.
 
 ## 1.26.2 (16/12/2026)

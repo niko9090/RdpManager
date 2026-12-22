@@ -233,7 +233,8 @@ public sealed partial class MainForm
         var state = MarshmelloVpnInstall.MenuState(control);
         return state switch
         {
-            VpnMenuState.OpenClient => ("Questo PC: marshmelloVPN " + MarshmelloVpnInstall.DescribeNow(control) + ".", "Apri marshmelloVPN", () => RunVpnAction(state)),
+            // le parole di marshmelloVPN per Android: «VPN spenta», «Mi collego…», «Non collegato: il server non risponde»
+            VpnMenuState.OpenClient => ("Questo PC: " + MarshmelloVpnInstall.PlanciaTextNow(control), "Apri marshmelloVPN", () => RunVpnAction(state)),
             VpnMenuState.InstallClient => ("Su questo PC marshmelloVPN non è installata.", "Scarica e installa marshmelloVPN…", () => RunVpnAction(state)),
             _ => ("Questo PC usa ancora la VPN integrata: passerà da sola a marshmelloVPN.", "marshmelloVPN (WireGuard)…", () => RunVpnAction(state)),
         };
