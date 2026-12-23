@@ -315,10 +315,26 @@ public sealed record VpnMigrationResult(bool Success, string Message, bool Cance
 /// </summary>
 public sealed class VpnMigrator(IMigraDownloader downloader, IMigraRunner runner, string workFolder, string commonAppData, Action<string> log)
 {
-    public const string SetupName = "RdpManagerVPN-Setup.exe";
+    /// <summary>L'installer nella release, dalla 3.0.0.</summary>
+    public const string SetupName = "marshmelloVPN-Setup.exe";
+    /// <summary>L'installer fino alla 2.x: dalla 3.0.0 è una copia identica, ma una release vecchia ha solo questo.</summary>
+    public const string LegacySetupName = "RdpManagerVPN-Setup.exe";
     public const string SumsName = "SHA256SUMS.txt";
-    public static readonly Uri SetupUrl = new("https://github.com/niko9090/marshmelloVPN/releases/latest/download/" + SetupName);
+    private const string DownloadBase = "https://github.com/niko9090/marshmelloVPN/releases/latest/download/";
+    public static readonly Uri SetupUrl = new(DownloadBase + SetupName);
+    public static readonly Uri LegacySetupUrl = new(DownloadBase + LegacySetupName);
     public static readonly Uri SumsUrl = new("https://github.com/niko9090/marshmelloVPN/releases/latest/download/" + SumsName);
+    /// <summary>
+    /// Quale allegato della release scaricare, guardando cosa elenca SHA256SUMS.txt: prima <see cref="SetupName"/>, se non
+    /// c'è <see cref="LegacySetupName"/>. Mai gli installer per un solo PC (<c>RdpManagerVPN-Setup-nome.exe</c> e simili):
+    /// si cercano solo i due nomi esatti. Null se non c'è nessuno dei due.
+    /// </summary>
+    public static string? ChooseSetupName(IReadOnlyDictionary<string, string> sums) =>
+        sums.ContainsKey(SetupName) ? SetupName : sums.ContainsKey(LegacySetupName) ? LegacySetupName : null;
+
+    /// <summary>L'indirizzo fisso di un allegato scelto con <see cref="ChooseSetupName"/>.</summary>
+    public static Uri SetupUrlFor(string setupName) => setupName == SetupName ? SetupUrl : LegacySetupUrl;
+
     /// <summary>Installazione senza finestre, poi l'importazione del tunnel di RdpManager (contratto di marshmelloVPN, §4).</summary>
     public const string SilentArguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /MIGRA=1";
     /// <summary>Dal pulsante «Passa a marshmelloVPN»: con la barra di avanzamento.</summary>
@@ -409,18 +425,23 @@ public sealed class VpnMigrator(IMigraDownloader downloader, IMigraRunner runner
         }
         else
         {
-            var setup = Path.Combine(workFolder, SetupName);
             var sums = Path.Combine(workFolder, SumsName);
-            DeleteQuietly(setup);
             DeleteQuietly(sums);
             log("Scarico " + SumsUrl);
             Status?.Invoke("Scarico marshmelloVPN…", 0);
             await downloader.DownloadAsync(SumsUrl, sums, null, ct);
-            var expected = Sha256Sums.Parse(await File.ReadAllTextAsync(sums, ct)).GetValueOrDefault(SetupName);
-            if (expected is null)
+            var listed = Sha256Sums.Parse(await File.ReadAllTextAsync(sums, ct));
+            if (ChooseSetupName(listed) is not { } setupName)
+            {
+                DeleteQuietly(sums);
                 return new VpnMigrationResult(false, "Passaggio a marshmelloVPN non riuscito: " + SumsName + " non elenca " + SetupName + ".");
-            log("Scarico " + SetupUrl);
-            await downloader.DownloadAsync(SetupUrl, setup, new InlineProgress(p => Status?.Invoke("Scarico marshmelloVPN…", p)), ct);
+            }
+            var expected = listed[setupName];
+            var setup = Path.Combine(workFolder, setupName);
+            DeleteQuietly(setup);
+            var setupUrl = SetupUrlFor(setupName);
+            log("Scarico " + setupUrl);
+            await downloader.DownloadAsync(setupUrl, setup, new InlineProgress(p => Status?.Invoke("Scarico marshmelloVPN…", p)), ct);
             ct.ThrowIfCancellationRequested();
             try
             {
@@ -576,7 +597,7 @@ public static class VpnClientTakeover
     }
 
     /// <param name="clientInstalled">C'è il servizio di marshmelloVPN.</param>
-    /// <param name="migratedMarkerExists">C'è %ProgramData%\RdpManagerVPN\migrato.txt (passaggio fatto da RdpManager).</param>
+    /// <param name="migratedMarkerExists">C'è migrato.txt in %ProgramData%\marshmelloVPN (o in RdpManagerVPN, 2.x) (passaggio fatto da RdpManager).</param>
     public static Outcome Apply(bool clientInstalled, string profilePath, bool migratedMarkerExists, Action<string>? log = null)
     {
         if (!clientInstalled)
@@ -678,7 +699,7 @@ public static class VpnMigrateCommand
         {
             PrepareFolder = VpnFiles.RecreateAdminOnlyDirectory,
             MarkerPath = VpnMigrationPaths.Marker(programData),
-            InstalledClientExe = () => MarshmelloVpnInstall.InstallLocation() is { } dir ? Path.Combine(dir, MarshmelloVpnInstall.ExeName) : null,
+            InstalledClientExe = () => MarshmelloVpnInstall.ClientExe(),
             CheckOldConfig = () => VpnMigrator.OldConfigProblem(VpnPaths.Conf(programData, VpnDefaults.TunnelName)),
         };
         var result = migrator.RunAsync().GetAwaiter().GetResult();

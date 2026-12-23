@@ -370,7 +370,8 @@ public sealed class VpnMigrationTests : IDisposable
     [Fact]
     public void Indirizzi_SonoFissi_SullaReleaseDiMarshmelloVPN()
     {
-        Assert.Equal("https://github.com/niko9090/marshmelloVPN/releases/latest/download/RdpManagerVPN-Setup.exe", VpnMigrator.SetupUrl.AbsoluteUri);
+        Assert.Equal("https://github.com/niko9090/marshmelloVPN/releases/latest/download/marshmelloVPN-Setup.exe", VpnMigrator.SetupUrl.AbsoluteUri);
+        Assert.Equal("https://github.com/niko9090/marshmelloVPN/releases/latest/download/RdpManagerVPN-Setup.exe", VpnMigrator.LegacySetupUrl.AbsoluteUri);
         Assert.Equal("https://github.com/niko9090/marshmelloVPN/releases/latest/download/SHA256SUMS.txt", VpnMigrator.SumsUrl.AbsoluteUri);
         Assert.Equal("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /MIGRA=1", VpnMigrator.SilentArguments);
         Assert.Equal("https://github.com/niko9090/marshmelloVPN/releases/latest", MarshmelloVpnInstall.ReleasesUrl);
@@ -762,7 +763,8 @@ public sealed class VpnMigrationTests : IDisposable
         Assert.Equal(exe, MarshmelloVpnInstall.ClientExe(() => dir, p => p == exe));
         Assert.Null(MarshmelloVpnInstall.ClientExe(() => null, _ => false));
         Assert.Equal(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}_is1", MarshmelloVpnInstall.UninstallKey);
-        Assert.Equal("RdpManagerVpnClient", MarshmelloVpnInstall.ServiceName);
+        Assert.Equal("marshmelloVPN", MarshmelloVpnInstall.ServiceName);
+        Assert.Equal("RdpManagerVpnClient", MarshmelloVpnInstall.LegacyServiceName);
     }
 
     [Fact]
@@ -906,6 +908,187 @@ public sealed class VpnMigrationTests : IDisposable
 
         File.WriteAllText(MarshmelloVpnInstall.MigratedFile(Common), "ok"); // il tentativo del giorno dopo è riuscito
         Assert.True(MarshmelloVpnInstall.ManagesTunnel(installed, commonAppData: Common));
+    }
+
+    // ---------- nomi vecchi (2.x) e nuovi (3.0) di marshmelloVPN ----------
+
+    /// <summary>Gestore dei servizi finto con i soli servizi indicati.</summary>
+    private sealed class NamedServices(params string[] names) : IVpnServiceControl
+    {
+        public TunnelState Query(string serviceName) => names.Contains(serviceName, StringComparer.OrdinalIgnoreCase) ? TunnelState.Acceso : TunnelState.Spento;
+        public bool Exists(string serviceName) => names.Contains(serviceName, StringComparer.OrdinalIgnoreCase);
+        public void Start(string serviceName) { }
+        public void Stop(string serviceName) { }
+    }
+
+    [Theory]
+    [InlineData(new[] { "RdpManagerVpnClient" }, true, "RdpManagerVpnClient")] // solo nomi vecchi
+    [InlineData(new[] { "marshmelloVPN" }, true, "marshmelloVPN")] // solo nomi nuovi
+    [InlineData(new[] { "RdpManagerVpnClient", "marshmelloVPN" }, true, "marshmelloVPN")] // tutti e due: vale il nuovo
+    [InlineData(new string[0], false, null)] // nessuno
+    [InlineData(new[] { "RdpManagerVpn" }, false, null)] // il tunnel integrato di RdpManager non è marshmelloVPN
+    public void Servizio_NuovoOVecchio_SiRiconosce(string[] services, bool installed, string? found)
+    {
+        var control = new NamedServices(services);
+        Assert.Equal(installed, MarshmelloVpnInstall.Detect(control));
+        Assert.Equal(installed, MarshmelloVpnInstall.IsInstalled(control));
+        Assert.Equal(found, MarshmelloVpnInstall.InstalledServiceName(control));
+    }
+
+    [Fact]
+    public void Servizio_GestoreCheNonRisponde_NelDubbioSi_ENessunNomeDaMostrare()
+    {
+        Assert.True(MarshmelloVpnInstall.IsInstalled(new ThrowingControl()));
+        Assert.Null(MarshmelloVpnInstall.InstalledServiceName(new ThrowingControl()));
+    }
+
+    [Theory]
+    [InlineData("marshmelloVPN", "stato.txt", "marshmelloVPN")]
+    [InlineData("RdpManagerVPN", "stato.txt", "RdpManagerVPN")]
+    public void DatiComuni_SoloNuovaOSoloVecchia_SiLeggeQuellaChe(string folder, string file, string expectedFolder)
+    {
+        var common = Path.Combine(_dir, "pd-" + folder);
+        Directory.CreateDirectory(Path.Combine(common, folder));
+        foreach (var f in new[] { "stato.txt", "migrato.txt", "migrazione-fallita.txt", "vpn.conf" })
+            File.WriteAllText(Path.Combine(common, folder, f), "x");
+        Assert.Equal(Path.Combine(common, expectedFolder, file), MarshmelloVpnInstall.StatusFile(common));
+        Assert.Equal(Path.Combine(common, expectedFolder, "migrato.txt"), MarshmelloVpnInstall.MigratedFile(common));
+        Assert.Equal(Path.Combine(common, expectedFolder, "migrazione-fallita.txt"), MarshmelloVpnInstall.MigrationFailedFile(common));
+        Assert.Equal(Path.Combine(common, expectedFolder, "vpn.conf"), MarshmelloVpnInstall.ProfileFile(common));
+        Assert.True(MarshmelloVpnInstall.HasOwnTunnel(common));
+    }
+
+    [Fact]
+    public void DatiComuni_Nessuna_ILuoghiSonoQuelliNuovi_EIlTunnelNonCe()
+    {
+        var common = Path.Combine(_dir, "pd-vuota");
+        Assert.Equal(Path.Combine(common, "marshmelloVPN", "stato.txt"), MarshmelloVpnInstall.StatusFile(common));
+        Assert.Equal(Path.Combine(common, "marshmelloVPN", "vpn.conf"), MarshmelloVpnInstall.ProfileFile(common));
+        Assert.False(MarshmelloVpnInstall.HasOwnTunnel(common));
+    }
+
+    [Fact]
+    public void DatiComuni_PassaggioAMeta_LaCartellaNuovaCeMaStatoESoloNellaVecchia()
+    {
+        var common = Path.Combine(_dir, "pd-meta");
+        Directory.CreateDirectory(MarshmelloVpnInstall.DataFolder(common));
+        Directory.CreateDirectory(MarshmelloVpnInstall.LegacyDataFolder(common));
+        File.WriteAllText(Path.Combine(MarshmelloVpnInstall.DataFolder(common), "vpn.conf"), "[Interface]");
+        File.WriteAllText(Path.Combine(MarshmelloVpnInstall.LegacyDataFolder(common), "stato.txt"), "x");
+        File.WriteAllText(Path.Combine(MarshmelloVpnInstall.LegacyDataFolder(common), "migrato.txt"), "x");
+
+        Assert.Equal(Path.Combine(MarshmelloVpnInstall.LegacyDataFolder(common), "stato.txt"), MarshmelloVpnInstall.StatusFile(common));
+        Assert.Equal(Path.Combine(MarshmelloVpnInstall.LegacyDataFolder(common), "migrato.txt"), MarshmelloVpnInstall.MigratedFile(common));
+        Assert.Equal(Path.Combine(MarshmelloVpnInstall.DataFolder(common), "vpn.conf"), MarshmelloVpnInstall.ProfileFile(common));
+        Assert.True(MarshmelloVpnInstall.ManagesTunnel(new NamedServices("marshmelloVPN"), commonAppData: common));
+    }
+
+    [Fact]
+    public void DatiComuni_StatoInTutteEDueLeCartelle_ValeIlPiuRecente()
+    {
+        var common = Path.Combine(_dir, "pd-due");
+        var current = Path.Combine(MarshmelloVpnInstall.DataFolder(common), "stato.txt");
+        var legacy = Path.Combine(MarshmelloVpnInstall.LegacyDataFolder(common), "stato.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(current)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
+        File.WriteAllText(current, "x");
+        File.WriteAllText(legacy, "x");
+        File.SetLastWriteTimeUtc(current, Now);
+        File.SetLastWriteTimeUtc(legacy, Now.AddHours(-3)); // rimasto dal servizio vecchio
+        Assert.Equal(current, MarshmelloVpnInstall.StatusFile(common));
+        File.SetLastWriteTimeUtc(legacy, Now.AddMinutes(1)); // il servizio vecchio è ancora quello che gira
+        Assert.Equal(legacy, MarshmelloVpnInstall.StatusFile(common));
+    }
+
+    [Fact]
+    public void Programma_NomiNuoviEVecchi_NellaCartellaTrovataValeLEseguibileChece()
+    {
+        var newDir = @"C:\X\marshmelloVPN";
+        var oldDir = @"C:\X\RdpManager VPN";
+        var newExe = Path.Combine(newDir, "marshmelloVPN.exe");
+        var oldExe = Path.Combine(oldDir, "RdpManagerVpn.exe");
+        // dalla chiave di disinstallazione: l'eseguibile che c'è nella cartella indicata
+        Assert.Equal(newExe, MarshmelloVpnInstall.ClientExe(() => newDir, p => p == newExe));
+        Assert.Equal(oldExe, MarshmelloVpnInstall.ClientExe(() => oldDir, p => p == oldExe));
+        Assert.Equal(newExe, MarshmelloVpnInstall.ClientExe(() => newDir, p => p == newExe || p == Path.Combine(newDir, "RdpManagerVpn.exe")));
+        // senza chiave: i ripieghi sotto %ProgramFiles%, prima il nuovo
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pfNew = Path.Combine(pf, "marshmelloVPN", "marshmelloVPN.exe");
+        var pfOld = Path.Combine(pf, "RdpManager VPN", "RdpManagerVpn.exe");
+        Assert.Equal(pfNew, MarshmelloVpnInstall.ClientExe(() => null, p => p == pfNew || p == pfOld));
+        Assert.Equal(pfOld, MarshmelloVpnInstall.ClientExe(() => null, p => p == pfOld));
+        Assert.Null(MarshmelloVpnInstall.ClientExe(() => null, _ => false));
+    }
+
+    [Fact]
+    public void Allegato_SiSceglieDaSha256Sums_PrimaIlNuovo_PoiIlVecchio_MaiQuelliPerUnSoloPc()
+    {
+        string Sums(params string[] names) => string.Concat(names.Select(n => new string('a', 64) + "  " + n + "\n"));
+        var both = Sha256Sums.Parse(Sums("RdpManagerVPN-Setup.exe", "marshmelloVPN-Setup.exe"));
+        var onlyOld = Sha256Sums.Parse(Sums("RdpManagerVPN-Setup.exe", "RdpManagerVPN-Setup-PC-AZIENDA.exe"));
+        var onlyPerPc = Sha256Sums.Parse(Sums("RdpManagerVPN-Setup-PC-AZIENDA.exe", "marshmelloVPN-Setup-PC-AZIENDA.exe"));
+        Assert.Equal("marshmelloVPN-Setup.exe", VpnMigrator.ChooseSetupName(both));
+        Assert.Equal("RdpManagerVPN-Setup.exe", VpnMigrator.ChooseSetupName(onlyOld));
+        Assert.Null(VpnMigrator.ChooseSetupName(onlyPerPc));
+        Assert.Equal(VpnMigrator.SetupUrl, VpnMigrator.SetupUrlFor("marshmelloVPN-Setup.exe"));
+        Assert.Equal(VpnMigrator.LegacySetupUrl, VpnMigrator.SetupUrlFor("RdpManagerVPN-Setup.exe"));
+    }
+
+    [Fact]
+    public async Task Passaggio_ReleaseConSoloIlNomeVecchio_ScaricaQuello()
+    {
+        var sums = Convert.ToHexString(SHA256.HashData(SetupBytes)).ToLowerInvariant() + "  " + VpnMigrator.LegacySetupName + "\n";
+        var downloader = new FakeDownloader(new()
+        {
+            [VpnMigrator.SumsUrl] = Encoding.ASCII.GetBytes(sums),
+            [VpnMigrator.LegacySetupUrl] = SetupBytes,
+        });
+        var runner = new FakeRunner((_, _) =>
+        {
+            WriteClientOutcome(true, "ok");
+            return 0;
+        });
+
+        var result = await Migrator(downloader, runner).RunAsync();
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal([VpnMigrator.SumsUrl, VpnMigrator.LegacySetupUrl], downloader.Requested);
+        Assert.Equal(Path.Combine(Work, VpnMigrator.LegacySetupName), Assert.Single(runner.Runs).Exe);
+    }
+
+    [Fact]
+    public async Task Passaggio_ReleaseSenzaInstallerDiUsoGenerale_NonScaricaNienteEDiceIlPerche()
+    {
+        var sums = Convert.ToHexString(SHA256.HashData(SetupBytes)).ToLowerInvariant() + "  RdpManagerVPN-Setup-PC-AZIENDA.exe\n";
+        var downloader = new FakeDownloader(new() { [VpnMigrator.SumsUrl] = Encoding.ASCII.GetBytes(sums) });
+        var runner = new FakeRunner((_, _) => 0);
+
+        var result = await Migrator(downloader, runner).RunAsync();
+
+        Assert.False(result.Success);
+        Assert.Equal([VpnMigrator.SumsUrl], downloader.Requested);
+        Assert.Empty(runner.Runs);
+    }
+
+    [Fact]
+    public async Task Passaggio_ConPassaggioFallitoNellaCartellaVecchia_LEsitoSiLegge()
+    {
+        // una marshmelloVPN 2.x scrive ancora nella cartella vecchia
+        Directory.CreateDirectory(MarshmelloVpnInstall.LegacyDataFolder(Common));
+        var downloader = new FakeDownloader(new()
+        {
+            [VpnMigrator.SumsUrl] = Encoding.ASCII.GetBytes(Sums(SetupBytes)),
+            [VpnMigrator.SetupUrl] = SetupBytes,
+        });
+        var runner = new FakeRunner((_, _) =>
+        {
+            File.WriteAllText(Path.Combine(MarshmelloVpnInstall.LegacyDataFolder(Common), "migrato.txt"), "esito=riuscita\r\nmotivo=fatto\r\n");
+            return 0;
+        });
+
+        var result = await Migrator(downloader, runner).RunAsync();
+
+        Assert.True(result.Success, result.Message);
     }
 
     private sealed class OnlyClientControl : IVpnServiceControl

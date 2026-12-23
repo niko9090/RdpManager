@@ -2,6 +2,9 @@
 
 ## Non pubblicata
 
+**marshmelloVPN con i nomi nuovi**
+- RdpManager riconosce marshmelloVPN anche con i nomi nuovi della 3.0.
+
 **L'elenco dei PC della VPN si vede solo con la VPN accesa**
 - La Plancia legge l'elenco dei PC sempre e solo dal server dentro la VPN (`http://10.66.0.1:8787`, oppure `urlInterno` del file di configurazione del client), con lo stesso account. Se lì non risponde nessuno entro 4 secondi, la VPN di questo PC è spenta: niente elenco e al suo posto «L'elenco dei PC si vede solo con la VPN accesa.». Su Windows, sotto, c'è la riga della VPN di questo PC con il pulsante per accenderla. L'elenco non si prende mai dall'indirizzo pubblico del server.
 - Se il server risponde dall'indirizzo interno ma dice che la richiesta non arriva dalla VPN, il messaggio è lo stesso e nel registro c'è una riga «il server non riconosce la VPN» (una volta, non a ogni lettura).

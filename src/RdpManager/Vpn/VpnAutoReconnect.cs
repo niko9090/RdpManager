@@ -3,13 +3,12 @@ using RdpManager.Core;
 namespace RdpManager.Vpn;
 
 /// <summary>
-/// Se sul PC c'è il client marshmelloVPN (servizio «RdpManagerVpnClient») la VPN la gestisce già lui: RdpManager non
+/// Se sul PC c'è il client marshmelloVPN (servizio «marshmelloVPN», o «RdpManagerVpnClient» nelle 2.x) la VPN la gestisce già lui: RdpManager non
 /// accende né registra un secondo tunnel (due tunnel e due registrazioni dello stesso PC).
 /// </summary>
 public static class VpnClientGuard
 {
-    public const string SkipMessage = "VPN gestita da marshmelloVPN (servizio " + VpnExitHandler.ClientServiceName
-        + "): RdpManager non accende né registra il suo tunnel.";
+    public const string SkipMessage = "VPN gestita da marshmelloVPN: RdpManager non accende né registra il suo tunnel.";
 
     /// <summary>Vero se il client marshmelloVPN è installato (nel dubbio sì: meglio non creare un secondo tunnel).</summary>
     public static bool IsManagedByClient(IVpnServiceControl control, Action<string>? log = null) =>
