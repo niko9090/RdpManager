@@ -71,7 +71,11 @@ Senza login. `200 {"status":"ok","version":"1.3.0","relay":true}`. `relay` (dall
 via HTTPS (`GET /v1/vpn/relay`); un server più vecchio non ha il campo. `isolation` (dalla 1.6):
 `{"applied":true,"current":true,"appliedUtc":"…","text":"separazione applicata"}` dice se il contenitore wireguard ha
 applicato la separazione di rete fra account (`applied`) e se sono le ultime regole scritte dal server (`current`);
-`text` dice il motivo quando no («separazione non applicata: …», «separazione spenta …»). Sempre `200`.
+`text` dice il motivo quando no («separazione non applicata: …», «separazione spenta …», una rete che contiene quella
+della VPN, la rete di casa sconosciuta). Sempre `200`. Da fuori `isolation` ha solo `applied` e `current`: `text` (che può
+contenere gli errori di iptables) e `appliedUtc` arrivano solo dalla VPN o dal server stesso, cioè da loopback senza
+`X-Forwarded-For`, `Forwarded`, `X-Forwarded-Host`, `X-Forwarded-Proto` e `X-Real-IP` (per esempio
+`curl http://127.0.0.1:8787/health` nella rete del contenitore; Caddy aggiunge sempre `X-Forwarded-For`).
 
 ### `POST /v1/login`
 Richiesta: `{"username":"mario","password":"<segretoAccesso>","deviceName":"PC-Ufficio"}` (`deviceName` facoltativo, max 64).
@@ -268,16 +272,25 @@ Il PC genera la coppia di chiavi WireGuard e manda **solo la chiave pubblica**. 
 
 ### Solo dalla VPN (dalla 1.6)
 Una richiesta arriva **dalla VPN** se l'indirizzo della connessione TCP (quello vero, con gli IPv4 scritti come IPv6
-`::ffff:a.b.c.d` riportati a IPv4) è dentro la rete della VPN che il server gestisce (`10.66.0.0/24`). Non si guardano mai
-`X-Forwarded-For` né altre intestazioni: chi passa dal proxy HTTPS arriva da `127.0.0.1` o dalla rete di Docker
-(`172.16.0.0/12`), quindi è sempre «da fuori», qualunque intestazione mandi.
+`::ffff:a.b.c.d` riportati a IPv4) è quello di un PC della VPN che il server gestisce, da `10.66.0.2` a `10.66.0.254`:
+`10.66.0.1` è il server stesso e non conta. Non si guardano mai `X-Forwarded-For` né altre intestazioni: chi passa dal
+proxy HTTPS arriva da `127.0.0.1` o dalla rete di Docker (`172.16.0.0/12`), quindi è sempre «da fuori», qualunque
+intestazione mandi. Con `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` invece ASP.NET prende l'indirizzo da `X-Forwarded-For`
+e la regola non vale più: il server lo scrive nel registro all'avvio, e la variabile va tolta.
 - Solo dalla VPN: l'elenco di `GET /v1/vpn/overview` e la plancia web, cioè ogni percorso `/vpn…` (accesso in GET e POST,
   `/vpn/entra`, `/vpn`, tutte le POST di modifica, uscita). Da fuori la plancia risponde `403` con una pagina «La plancia
   si apre solo da un PC o da un telefono con la VPN accesa.», senza modulo di accesso né elenco, e prima di guardare
   cookie, codici o password: non conta fra i tentativi sbagliati, un codice di `/v1/web/link` non si consuma e una
   sessione resta valida.
 - Uguale da dentro e da fuori: login, registrazione, sessione, uscita, password, documento, `GET`/`POST`/`DELETE` e
-  rinomina/sposta di `/v1/vpn/devices` (solo i PC dell'account), `POST /v1/web/link`, file, relay, `/health`.
+  rinomina/sposta di `/v1/vpn/devices` (solo i PC dell'account), `POST /v1/web/link`, file, relay. `/health` risponde
+  da fuori, ma senza il testo della separazione (vedi sopra).
+- Plancia web, per chi non è amministratore: un PC di un altro account è «PC non trovato.» (`404`), come uno che non
+  esiste, e un indirizzo occupato (da un altro PC, da un peer messo a mano o liberato da poco da un altro account) è
+  solo «Indirizzo non disponibile» (`409`). Gli amministratori vedono il motivo.
+- Un indirizzo liberato da un account (PC eliminato, tolto per inattività, cambio d'indirizzo) non va a un altro account
+  per 2 minuti: `POST /v1/vpn/devices` gliene dà un altro anche se lo chiede con `address`. Lo stesso account lo
+  riprende subito.
 - L'app legge l'elenco sempre e solo da `http://10.66.0.1:8787` (o da `urlInterno` del file di configurazione), con lo
   stesso token, senza mai ripiegare sull'indirizzo pubblico:
   - prima guarda se una scheda di quel PC ha un indirizzo `10.66.0.N`. Se no, non manda niente (né richiesta né token) e

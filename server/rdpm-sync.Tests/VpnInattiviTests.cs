@@ -711,11 +711,13 @@ public class VpnPlanciaPcTests
         Assert.Contains($"name=id value=\"{luisaPc}\"", raw);
         Assert.DoesNotContain($"name=id value=\"{marioPc}\"", raw);
 
+        // i PC degli altri sono «inesistenti», come quelli che non ci sono: lo stesso 404, lo stesso messaggio
         var edit = await PostAsync(w, "/vpn/pc/modifica", Edit(marioPc, "Rubato", "10.66.0.40"));
-        Assert.Equal(HttpStatusCode.Forbidden, edit.StatusCode);
-        Assert.Contains("solo i PC del tuo account", await TextOf(edit));
-        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(w, "/vpn/pc/elimina", new() { ["id"] = marioPc.ToString() })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(w, "/vpn/revoca", new() { ["id"] = marioPc.ToString() })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, edit.StatusCode);
+        Assert.Contains("PC non trovato.", await TextOf(edit));
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync(w, "/vpn/pc/elimina", new() { ["id"] = marioPc.ToString() })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync(w, "/vpn/revoca", new() { ["id"] = marioPc.ToString() })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync(w, "/vpn/pc/elimina", new() { ["id"] = "999" })).StatusCode);
         // e non può passare un suo PC a un altro account
         var move = await PostAsync(w, "/vpn/pc/modifica", Edit(luisaPc, "Suo", "10.66.0.3", account: "mario"));
         Assert.Equal(HttpStatusCode.Forbidden, move.StatusCode);
@@ -778,8 +780,8 @@ public class VpnPlanciaPcTests
     [InlineData("a/b", "10.66.0.2", 400, "Nome non valido")]
     [InlineData("", "10.66.0.2", 400, "Nome non valido")]
     [InlineData("b", "10.66.0.2", 409, "C'è già un PC con questo nome nel tuo account")]
-    [InlineData("A", "10.66.0.3", 409, "L'indirizzo 10.66.0.3 è già usato da un altro PC")]
-    [InlineData("A", "10.66.0.7", 409, "L'indirizzo 10.66.0.7 è già usato da un peer messo a mano in wg0.conf")]
+    [InlineData("A", "10.66.0.3", 409, "Indirizzo non disponibile")] // chi non è amministratore non sa chi lo usa
+    [InlineData("A", "10.66.0.7", 409, "Indirizzo non disponibile")]
     [InlineData("A", "10.66.1.3", 400, "Indirizzo non valido")]
     [InlineData("A", "10.66.0.1", 400, "Indirizzo non valido")]
     [InlineData("A", "10.66.0.255", 400, "Indirizzo non valido")]
@@ -804,6 +806,25 @@ public class VpnPlanciaPcTests
         Assert.Equal("10.66.0.2", a.GetProperty("address").GetString());
         Assert.False(a.GetProperty("fixedIp").GetBoolean());
         Assert.Equal(applied, wg.Applications);
+    }
+
+    [Theory]
+    [InlineData("10.66.0.3", "L'indirizzo 10.66.0.3 è già usato da un altro PC")]
+    [InlineData("10.66.0.7", "L'indirizzo 10.66.0.7 è già usato da un peer messo a mano in wg0.conf")]
+    public async Task L_amministratore_sa_perche_un_indirizzo_non_va(string address, string message)
+    {
+        var wg = new FakeWireGuard { Reserved = ["10.66.0.7"] };
+        await using var s = Server(wg);
+        await UserAsync(s, "capo");
+        var t = await UserAsync(s, "mario");
+        await Register(s, t, "A", NewKey());
+        await Register(s, t, "B", NewKey());
+        var w = await WebLoginAsync(s, "capo");
+
+        var r = await PostAsync(w, "/vpn/pc/modifica", Edit(await IdOf(s, t, "A"), "A", address));
+
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        Assert.Contains(message, await TextOf(r));
     }
 
     [Fact]

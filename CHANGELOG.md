@@ -27,8 +27,16 @@
 - I PC di account diversi non si raggiungono più fra loro dentro la VPN; quelli dello stesso account sì.
 - La rete di casa del server la raggiungono solo gli account col permesso «rete di casa». Lo cambia un amministratore dalla plancia web, nella tabella degli account. Gli account che c'erano già lo hanno acceso, così nessuno perde quello che aveva; quelli nuovi partono spenti.
 - Internet e l'uscita da casa restano come prima, e così i peer messi a mano in wg0.conf. Se il DNS dei profili sta nella rete di casa, resta raggiungibile per tutti.
+- Anche le reti delle schede di rdpm-sync (la rete dei contenitori, con il gateway verso l'host) le raggiungono solo gli account col permesso, sempre, anche con `RDPM_VPN_HOME_NET` impostata.
+- Una rete di casa che contiene la rete della VPN (per esempio `10.0.0.0/8`) non si usa, e il registro e `/health` lo dicono chiaro: vanno scritte le sottoreti vere.
+- Un indirizzo lasciato da un account non va a un altro account per 2 minuti, il tempo che le regole nuove siano applicate.
 - Il server non tocca le regole della rete: le scrive in un file nella cartella condivisa col contenitore wireguard, che le applica. Per questo va ricostruita anche l'immagine di wireguard. Finché non è ricostruita tutto resta come prima, e `/health` lo dice («separazione non applicata»).
-- `/health` ha il campo `isolation`: dice se la separazione è applicata e se sono le ultime regole.
+- `/health` ha il campo `isolation`: dice se la separazione è applicata e se sono le ultime regole. Da fuori solo sì o no; il testo, con il motivo, solo dalla VPN o dal server stesso.
+- Finché la separazione non è applicata e aggiornata, rdpm-sync scrive un errore nel registro ogni 5 minuti e la plancia web lo mostra in rosso agli amministratori.
+- Il server stesso (`10.66.0.1`) non conta come «dalla VPN»: solo i PC, da `10.66.0.2` a `10.66.0.254`. Con `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` il server scrive un avviso all'avvio.
+- Nella plancia web chi non è amministratore non scopre più niente dei PC degli altri account: un PC di un altro account è «PC non trovato» come uno che non c'è, e un indirizzo occupato è solo «Indirizzo non disponibile». La pagina d'accesso dice di aprire la plancia solo dall'app.
+- La migrazione del permesso «rete di casa» si fa in una transazione sola: se il server si ferma a metà, al riavvio si rifà da capo.
+- Il LEGGIMI del server ha la messa in opera con podman, con il controllo di `/health` come fine del deploy, e i limiti da sapere (connessioni già aperte, peer messi a mano con altre reti, LAN verso la VPN, ritorno alla 1.5).
 - Impostazioni nuove, facoltative: `RDPM_VPN_HOME_NET` (le reti di casa, se non si leggono da wg0.conf) e `RDPM_VPN_ISOLATION=0` per spegnere la separazione.
 
 ## 1.26.2 (16/12/2026)

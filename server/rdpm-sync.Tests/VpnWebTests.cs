@@ -87,6 +87,16 @@ public class VpnWebTests
     }
 
     [Fact]
+    public async Task La_pagina_di_accesso_dice_di_aprirla_solo_dall_app()
+    {
+        await using var s = Server(new FakeWireGuard());
+        var html = await (await Get(Browser(s), "/vpn/accesso")).Content.ReadAsStringAsync();
+
+        Assert.Contains("Apri la plancia solo dall&#39;app", html);
+        Assert.Contains("scrivi la password solo con la VPN accesa", html);
+    }
+
+    [Fact]
     public async Task Password_sbagliata_non_entra()
     {
         await using var s = Server(new FakeWireGuard());
@@ -162,7 +172,8 @@ public class VpnWebTests
         Assert.Single(wg.Peers);
         var b = Browser(s);
 
-        // un altro utente comune: rifiutato anche con il token anti-falsificazione giusto (dalla 1.4 il proprietario può)
+        // un altro utente comune: rifiutato anche con il token anti-falsificazione giusto (dalla 1.4 il proprietario può); per lui
+        // il PC di un altro account «non c'è» (404, come uno inesistente)
         var userCookie = await LoginCookieAsync(s, b, "luisa");
         var page = await (await Get(b, "/vpn", userCookie)).Content.ReadAsStringAsync();
         var denied = new HttpRequestMessage(HttpMethod.Post, "/vpn/revoca")
@@ -170,7 +181,7 @@ public class VpnWebTests
             Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["id"] = "1", ["csrf"] = CsrfOf(page) }),
         };
         denied.Headers.Add("Cookie", userCookie);
-        Assert.Equal(HttpStatusCode.Forbidden, (await b.SendAsync(denied)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await b.SendAsync(denied)).StatusCode);
         Assert.Single(wg.Peers);
         var form = new Dictionary<string, string> { ["id"] = "1", ["csrf"] = "x" };
 

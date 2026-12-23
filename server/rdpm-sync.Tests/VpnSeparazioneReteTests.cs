@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -174,6 +175,28 @@ public sealed class VpnSeparazioneReteTests : IDisposable
     public void Le_reti_di_casa_si_controllano(string text, string expected) =>
         Assert.Equal(expected, string.Join(",", VpnIsolation.ParseNetworks(text)));
 
+    [Fact]
+    public void Le_reti_delle_schede_del_server_tranne_wg0_e_lo()
+    {
+        VpnServerInterface[] schede =
+        [
+            new("eth0", "172.18.0.2", 16), new("wg0", "10.66.0.1", 24), new("lo", "127.0.0.1", 8), new("eth1", "198.51.100.9", 24),
+        ];
+
+        Assert.Equal(["172.18.0.0/16", "198.51.100.0/24"], VpnIsolation.ServerNetworks(schede, "wg0"));
+        Assert.Equal(["10.66.0.0/24", "172.18.0.0/16", "198.51.100.0/24"],
+            VpnIsolation.ServerNetworks(schede, "wg1").Concat(VpnIsolation.VpnOverlaps(["10.66.0.1/24"])).Order().ToArray());
+    }
+
+    [Theory]
+    [InlineData("10.0.0.0/8", "10.0.0.0/8")]
+    [InlineData("10.66.0.0/16,192.0.2.0/24", "10.66.0.0/16")]
+    [InlineData("10.66.0.128/25", "10.66.0.128/25")]
+    [InlineData("192.0.2.0/24,10.67.0.0/16", "")]
+    [InlineData("non-una-rete", "")]
+    public void Le_reti_che_contengono_la_VPN_si_riconoscono(string text, string expected) =>
+        Assert.Equal(expected, string.Join(",", VpnIsolation.VpnOverlaps(text.Split(','))));
+
     // ---------- file e stato ----------
 
     [Fact]
@@ -250,9 +273,9 @@ public sealed class VpnSeparazioneReteTests : IDisposable
         return await s.LoginAsync(user, Pass);
     }
 
-    private static async Task<string> RegisterAsync(TestServer s, string token, string name)
+    private static async Task<string> RegisterAsync(TestServer s, string token, string name, string? address = null)
     {
-        var req = new HttpRequestMessage(HttpMethod.Post, "/v1/vpn/devices") { Content = JsonContent.Create(new { name, publicKey = NewKey() }) };
+        var req = new HttpRequestMessage(HttpMethod.Post, "/v1/vpn/devices") { Content = JsonContent.Create(new { name, publicKey = NewKey(), address }) };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         var r = await s.Http.SendAsync(req);
         r.EnsureSuccessStatusCode();
@@ -466,6 +489,177 @@ public sealed class VpnSeparazioneReteTests : IDisposable
     }
 
     [Fact]
+    public async Task Le_reti_delle_schede_del_server_si_fermano_per_chi_non_ha_il_permesso()
+    {
+        var wg = new FakeWireGuard();
+        // RDPM_VPN_HOME_NET impostata (192.0.2.0/24): le reti delle schede si aggiungono lo stesso
+        await using var s = Server(wg, o => o.VpnServerInterfaces = () =>
+            [new("eth0", "172.18.0.2", 16), new("wg0", "10.66.0.1", 24), new("lo", "127.0.0.1", 8)]);
+        await UserAsync(s, "capo");
+        var mario = await UserAsync(s, "mario");
+        var a = await RegisterAsync(s, mario, "A");
+
+        var rules = WrittenRules();
+        Assert.Contains("-A RDPM-ISOLA -d 172.18.0.0/16 -j DROP", rules);
+        Assert.Contains("-A RDPM-ISOLA -d 192.0.2.0/24 -j DROP", rules);
+        Assert.DoesNotContain(rules, r => r.Contains("127.0.0.") || r.Contains("10.66.0.0/"));
+        Assert.DoesNotContain(rules, r => r.Contains("-d 172.18.0.0/16 -j ACCEPT"));
+
+        // col permesso «rete di casa» ci si arriva, come alla LAN
+        var admin = await WebLoginAsync(s, "capo");
+        Assert.Equal(HttpStatusCode.Redirect, (await PostAsync(admin, "/vpn/account/retecasa", new() { ["utente"] = "mario", ["valore"] = "1" })).StatusCode);
+        rules = WrittenRules();
+        Assert.Contains($"-A RDPM-ISOLA -s {a}/32 -d 172.18.0.0/16 -j ACCEPT", rules);
+        Assert.Contains(Home(a), rules);
+        Assert.True(Array.IndexOf(rules, $"-A RDPM-ISOLA -s {a}/32 -d 172.18.0.0/16 -j ACCEPT")
+                    < Array.IndexOf(rules, "-A RDPM-ISOLA -d 172.18.0.0/16 -j DROP"));
+    }
+
+    [Fact]
+    public async Task Una_rete_di_casa_che_contiene_la_VPN_si_dice_chiaro()
+    {
+        var wg = new FakeWireGuard();
+        await using var s = Server(wg, o => o.VpnHomeNetworks = "10.0.0.0/8");
+        var mario = await UserAsync(s, "mario");
+        await RegisterAsync(s, mario, "A");
+        var rules = File.ReadAllBytes(Path.Combine(_run, VpnIsolationFiles.RulesFile));
+        Applied($"esito=ok\nimpronta={Convert.ToHexString(SHA256.HashData(rules)).ToLowerInvariant()}\nora=2026-12-22T19:00:00Z\n");
+
+        Assert.DoesNotContain(WrittenRules(), r => r.Contains("10.0.0.0/8"));
+        var text = (await HealthAsync(s)).GetProperty("text").GetString()!;
+        Assert.Contains("la rete 10.0.0.0/8 contiene la rete della VPN", text);
+        Assert.Contains("RDPM_VPN_HOME_NET", text);
+        Assert.DoesNotContain("rete di casa sconosciuta", text);
+        Assert.Single(s.Logs, l => l.Contains("10.0.0.0/8 contiene la rete della VPN"));
+        Assert.DoesNotContain(s.Logs, l => l.Contains("rete di casa sconosciuta"));
+    }
+
+    private static async Task<JsonElement> HealthFromAsync(TestServer s, string from, bool forwarded = false)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Get, "/health");
+        req.Headers.Add(TestServer.FromHeader, from);
+        if (forwarded)
+            req.Headers.Add("X-Forwarded-For", "10.66.0.5");
+        var r = await s.Http.SendAsync(req);
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        return (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("isolation");
+    }
+
+    [Fact]
+    public async Task Health_da_fuori_dice_solo_se_e_applicata_il_testo_solo_dalla_VPN_o_dal_server()
+    {
+        var wg = new FakeWireGuard();
+        await using var s = Server(wg);
+        var mario = await UserAsync(s, "mario");
+        await RegisterAsync(s, mario, "A");
+        Applied("esito=errore\nora=2026-12-22T19:00:00Z\nmessaggio=iptables-legacy-restore: line 7 failed\n");
+
+        foreach (var outside in new[] { await HealthFromAsync(s, "203.0.113.5"), await HealthFromAsync(s, "127.0.0.1", forwarded: true) })
+        {
+            Assert.False(outside.GetProperty("applied").GetBoolean());
+            Assert.False(outside.GetProperty("current").GetBoolean());
+            Assert.False(outside.TryGetProperty("text", out _));
+            Assert.False(outside.TryGetProperty("appliedUtc", out _));
+        }
+        foreach (var inside in new[] { await HealthFromAsync(s, "10.66.0.9"), await HealthFromAsync(s, "127.0.0.1") })
+            Assert.Contains("line 7 failed", inside.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task Gli_amministratori_vedono_una_riga_rossa_se_la_separazione_non_e_a_posto()
+    {
+        var wg = new FakeWireGuard();
+        await using var s = Server(wg);
+        await UserAsync(s, "capo");
+        var mario = await UserAsync(s, "mario");
+        await RegisterAsync(s, mario, "A");
+        var admin = await WebLoginAsync(s, "capo");
+        var user = await WebLoginAsync(s, "mario");
+
+        Assert.Contains("<p class=err>Separazione fra account da controllare: separazione non applicata", await PageAsync(admin));
+        Assert.DoesNotContain("Separazione fra account", await PageAsync(user));
+
+        var rules = File.ReadAllBytes(Path.Combine(_run, VpnIsolationFiles.RulesFile));
+        Applied($"esito=ok\nimpronta={Convert.ToHexString(SHA256.HashData(rules)).ToLowerInvariant()}\nora=2026-12-22T19:00:00Z\n");
+        Assert.DoesNotContain("Separazione fra account", await PageAsync(admin));
+
+        // regole appena cambiate: il contenitore ha qualche secondo per applicarle, poi la riga torna
+        await RegisterAsync(s, mario, "B");
+        Assert.DoesNotContain("Separazione fra account", await PageAsync(admin));
+        s.Time.Advance(TimeSpan.FromMinutes(2));
+        Assert.Contains("non l&#39;ultima versione delle regole", await PageAsync(admin));
+    }
+
+    [Fact]
+    public async Task Il_giro_di_manutenzione_scrive_un_errore_finche_la_separazione_non_e_a_posto()
+    {
+        var time = new ManualTime();
+        var logs = new ConcurrentQueue<string>();
+        var options = new SyncOptions
+        {
+            DatabasePath = Path.Combine(_run, "manutenzione.sqlite"),
+            VpnEndpoint = "vpn.example.com:51820",
+            VpnRunDir = _run,
+            VpnHomeNetworks = "192.0.2.0/24",
+            VpnServerInterfaces = () => [],
+        };
+        var store = new Store(options.DatabasePath, time);
+        var vpn = new VpnEndpoints(options, store, new FakeWireGuard(), ServerKey, new CaptureLoggerProvider(logs).CreateLogger("prova"), time);
+        int Errors() => logs.Count(l => l.StartsWith("VPN: la separazione fra account non è a posto", StringComparison.Ordinal));
+        await vpn.ReconcileAsync();
+
+        await vpn.MaintenanceAsync();
+        await vpn.MaintenanceAsync();
+        Assert.Equal(2, Errors()); // a ogni giro, finché non è applicata
+
+        var rules = File.ReadAllBytes(Path.Combine(_run, VpnIsolationFiles.RulesFile));
+        Applied($"esito=ok\nimpronta={Convert.ToHexString(SHA256.HashData(rules)).ToLowerInvariant()}\nora=2026-12-22T19:00:00Z\n");
+        await vpn.MaintenanceAsync();
+        Assert.Equal(2, Errors());
+
+        // spenta di proposito (RDPM_VPN_ISOLATION=0): niente errori
+        options.VpnIsolation = false;
+        Applied("esito=errore\nmessaggio=prova\n");
+        await vpn.MaintenanceAsync();
+        Assert.Equal(2, Errors());
+    }
+
+    [Fact]
+    public async Task Un_indirizzo_liberato_non_va_a_un_altro_account_prima_di_2_minuti()
+    {
+        var wg = new FakeWireGuard();
+        await using var s = Server(wg);
+        await UserAsync(s, "capo");
+        var mario = await UserAsync(s, "mario");
+        var luisa = await UserAsync(s, "luisa");
+        Assert.Equal("10.66.0.2", await RegisterAsync(s, mario, "A"));
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(s, mario, HttpMethod.Delete, "/v1/vpn/devices/A")).StatusCode);
+
+        // un altro account non lo prende, né chiedendolo né come primo libero
+        Assert.Equal("10.66.0.3", await RegisterAsync(s, luisa, "L1", address: "10.66.0.2"));
+        Assert.Equal("10.66.0.4", await RegisterAsync(s, luisa, "L2"));
+        // e neanche dalla plancia
+        var user = await WebLoginAsync(s, "luisa");
+        var edit = await PostAsync(user, "/vpn/pc/modifica", new() { ["id"] = (await IdOf(s, luisa, "L1")).ToString(), ["nome"] = "L1", ["indirizzo"] = "10.66.0.2" });
+        Assert.Equal(HttpStatusCode.Conflict, edit.StatusCode);
+        Assert.Contains("Indirizzo non disponibile", await edit.Content.ReadAsStringAsync());
+        var admin = await WebLoginAsync(s, "capo");
+        var byAdmin = await PostAsync(admin, "/vpn/pc/modifica", new() { ["id"] = (await IdOf(s, luisa, "L1")).ToString(), ["nome"] = "L1", ["indirizzo"] = "10.66.0.2", ["account"] = "luisa" });
+        Assert.Equal(HttpStatusCode.Conflict, byAdmin.StatusCode);
+        Assert.Contains("liberato da poco", await byAdmin.Content.ReadAsStringAsync());
+
+        // lo stesso account lo riprende subito (un PC tolto che torna); poi lo libera di nuovo
+        Assert.Equal("10.66.0.2", await RegisterAsync(s, mario, "A", address: "10.66.0.2"));
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(s, mario, HttpMethod.Delete, "/v1/vpn/devices/A")).StatusCode);
+        s.Time.Advance(TimeSpan.FromSeconds(119));
+        Assert.Equal("10.66.0.5", await RegisterAsync(s, luisa, "L3"));
+
+        // passati 2 minuti torna libero per tutti
+        s.Time.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal("10.66.0.2", await RegisterAsync(s, luisa, "L4"));
+    }
+
+    [Fact]
     public async Task Separazione_spenta_scrive_la_catena_vuota()
     {
         var wg = new FakeWireGuard();
@@ -530,5 +724,41 @@ public sealed class VpnSeparazioneReteTests : IDisposable
         Assert.True(again.SetHomeLan("NUOVO", true));
         Assert.Contains("nuovo", again.HomeLanUsers());
         Assert.False(again.SetHomeLan("nessuno", true));
+    }
+
+    [Fact]
+    public void La_migrazione_della_rete_di_casa_si_fa_tutta_o_niente()
+    {
+        var db = Path.Combine(_run, "a-meta.sqlite");
+        using (var c = new SqliteConnection($"Data Source={db};Pooling=False"))
+        {
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE accounts(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                  hash BLOB NOT NULL, salt BLOB NOT NULL, iterations INTEGER NOT NULL,
+                  disabled INTEGER NOT NULL DEFAULT 0,
+                  created_utc INTEGER NOT NULL);
+                INSERT INTO accounts(username, hash, salt, iterations, created_utc) VALUES('vecchio', x'00', x'00', 1000, 0);
+                CREATE TRIGGER ferma BEFORE UPDATE ON accounts BEGIN SELECT RAISE(ABORT, 'fermato a metà'); END;
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        // il processo «si ferma» fra l'aggiunta della colonna e il permesso agli account di prima
+        Assert.ThrowsAny<SqliteException>(() => new Store(db, TimeProvider.System));
+        using (var c = new SqliteConnection($"Data Source={db};Pooling=False"))
+        {
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('accounts') WHERE name = 'home_lan'";
+            Assert.Equal(0L, (long)cmd.ExecuteScalar()!); // niente colonna a metà: al riavvio la migrazione si rifà
+            cmd.CommandText = "DROP TRIGGER ferma";
+            cmd.ExecuteNonQuery();
+        }
+
+        Assert.Equal(["vecchio"], new Store(db, TimeProvider.System).HomeLanUsers().ToArray());
     }
 }

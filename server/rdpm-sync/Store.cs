@@ -122,11 +122,14 @@ public sealed class Store
         AddColumnIfMissing(c, "accounts", "prev_hash", "BLOB");
         AddColumnIfMissing(c, "accounts", "prev_salt", "BLOB");
         AddColumnIfMissing(c, "accounts", "prev_iterations", "INTEGER");
-        if (AddColumnIfMissing(c, "accounts", "home_lan", "INTEGER NOT NULL DEFAULT 0"))
+        using (var tx = c.BeginTransaction())
         {
             // Primo avvio della 1.6 su questo database (una volta sola): gli account che ci sono già tengono la rete di casa,
-            // come prima della separazione fra account; quelli creati da qui in poi partono senza.
-            Exec(c, "UPDATE accounts SET home_lan = 1");
+            // come prima della separazione fra account; quelli creati da qui in poi partono senza. Colonna e permesso in una
+            // transazione sola: se il processo si ferma a metà, al riavvio la migrazione si rifà da capo.
+            if (AddColumnIfMissing(c, "accounts", "home_lan", "INTEGER NOT NULL DEFAULT 0", tx))
+                Exec(c, "UPDATE accounts SET home_lan = 1", tx);
+            tx.Commit();
         }
         AddColumnIfMissing(c, "documents", "generation", "INTEGER NOT NULL DEFAULT 1");
         // File a pezzi (1.4): i file già in attesa sono pronti.
@@ -138,13 +141,15 @@ public sealed class Store
     }
 
     /// <summary>Aggiunge la colonna se manca; vero se l'ha aggiunta adesso.</summary>
-    private static bool AddColumnIfMissing(SqliteConnection c, string table, string column, string definition)
+    private static bool AddColumnIfMissing(SqliteConnection c, string table, string column, string definition,
+        SqliteTransaction? tx = null)
     {
         using var check = c.CreateCommand();
+        check.Transaction = tx;
         check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'";
         if (Convert.ToInt64(check.ExecuteScalar()) != 0)
             return false;
-        Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} {definition}", tx);
         return true;
     }
 
@@ -155,9 +160,10 @@ public sealed class Store
         return c;
     }
 
-    private static void Exec(SqliteConnection c, string sql)
+    private static void Exec(SqliteConnection c, string sql, SqliteTransaction? tx = null)
     {
         using var cmd = c.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = sql;
         cmd.ExecuteNonQuery();
     }

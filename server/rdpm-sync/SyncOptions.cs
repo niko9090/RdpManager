@@ -65,6 +65,12 @@ public sealed class SyncOptions
     /// tutti i PC si vedono come prima della 1.6: la via d'uscita se qualcosa non va.
     /// </summary>
     public bool VpnIsolation { get; set; } = true;
+    /// <summary>
+    /// Le schede di rete di rdpm-sync, che sta nella rete del contenitore wireguard: le loro sottoreti IPv4, tranne quella di
+    /// <see cref="VpnInterface"/> e lo, si fermano come la rete di casa per gli account senza il permesso (sono la rete dei
+    /// contenitori, con il gateway verso la casa). Si aggiungono sempre, anche con RDPM_VPN_HOME_NET. Solo le prove le cambiano.
+    /// </summary>
+    public Func<IReadOnlyList<VpnServerInterface>> VpnServerInterfaces { get; set; } = RdpmSync.VpnIsolation.LocalInterfaces;
 
     /// <summary>
     /// Giorni senza contatto dopo cui un PC senza IP fisso si toglie dalla VPN (RDPM_SYNC_VPN_EXPIRY_DAYS, da 0 a 3650;

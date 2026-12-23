@@ -101,9 +101,12 @@ public class VpnSoloDallaVpnTests
 
     [Theory]
     [InlineData("10.66.0.2", true)]
-    [InlineData("10.66.0.1", true)]
     [InlineData("10.66.0.254", true)]
     [InlineData("::ffff:10.66.0.7", true)]
+    [InlineData("10.66.0.1", false)]   // il server stesso: nessun PC arriva da lì
+    [InlineData("::ffff:10.66.0.1", false)]
+    [InlineData("10.66.0.0", false)]
+    [InlineData("10.66.0.255", false)]
     [InlineData("10.66.1.5", false)]
     [InlineData("10.65.0.5", false)]
     [InlineData("127.0.0.1", false)]
@@ -116,6 +119,15 @@ public class VpnSoloDallaVpnTests
 
     [Fact]
     public void Senza_indirizzo_non_e_via_VPN() => Assert.False(VpnEndpoints.FromVpn(null));
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("false", false)]
+    [InlineData("1", false)] // ASP.NET accende le intestazioni inoltrate solo con «true»
+    [InlineData(null, false)]
+    public void Con_le_intestazioni_inoltrate_di_ASP_NET_accese_un_avviso_all_avvio(string? value, bool warn) =>
+        Assert.Equal(warn, SyncApp.ForwardedHeadersOn(value));
 
     [Fact]
     public void In_produzione_conta_l_indirizzo_della_connessione()

@@ -24,6 +24,8 @@ public enum VpnEditOutcome
 {
     Saved, SavedNewAddress, Deleted, NotFound, Forbidden, InvalidName, NameTaken, InvalidAddress, AddressTaken, AddressReserved,
     AccountNotFound, AccountForbidden, WireGuardDown, Disabled,
+    /// <summary>L'indirizzo l'ha liberato da poco un altro account (<see cref="VpnEndpoints.AddressCooldown"/>).</summary>
+    AddressCooling,
 }
 
 /// <summary>Esito di una modifica o eliminazione dalla plancia. <paramref name="Account"/>: l'account di arrivo (per «nome già usato»).</summary>
@@ -51,9 +53,10 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
     private static readonly System.Net.IPNetwork VpnNetwork = System.Net.IPNetwork.Parse(Network);
 
     /// <summary>
-    /// Vero se <paramref name="remote"/> (l'indirizzo della connessione TCP) è nella rete della VPN, <see cref="Network"/>:
-    /// rdpm-sync sta nella rete del contenitore wireguard, quindi un PC che arriva da 10.66.0.1:8787 ha il suo 10.66.0.N
-    /// vero; chi passa da Caddy arriva da 127.0.0.1 o dalla rete di Docker. Un IPv4 scritto come IPv6 (::ffff:a.b.c.d) vale
+    /// Vero se <paramref name="remote"/> (l'indirizzo della connessione TCP) è l'indirizzo di un PC della VPN, da 10.66.0.2
+    /// a 10.66.0.254 come <see cref="NormalizeAddress"/>: rdpm-sync sta nella rete del contenitore wireguard, quindi un PC che
+    /// arriva da 10.66.0.1:8787 ha il suo 10.66.0.N vero; chi passa da Caddy arriva da 127.0.0.1 o dalla rete di Docker.
+    /// 10.66.0.1 è il server stesso: una connessione da lì non è di un PC. Un IPv4 scritto come IPv6 (::ffff:a.b.c.d) vale
     /// come IPv4. Mai X-Forwarded-For: lo scrive chiunque.
     /// </summary>
     public static bool FromVpn(IPAddress? remote)
@@ -62,7 +65,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
             return false;
         if (remote.IsIPv4MappedToIPv6)
             remote = remote.MapToIPv4();
-        return VpnNetwork.Contains(remote);
+        return VpnNetwork.Contains(remote) && NormalizeAddress(remote.ToString()) is not null;
     }
 
     /// <summary>La richiesta passa dalla VPN (vedi <see cref="FromVpn(IPAddress?)"/>).</summary>
@@ -178,6 +181,7 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
     /// </summary>
     private async Task ApplyPeersAsync(IReadOnlySet<long>? without = null)
     {
+        TrackFreedAddresses(without);
         try
         {
             await wg!.ApplyAsync(Desired(without));
@@ -190,10 +194,58 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
         WriteIsolation(without);
     }
 
+    /// <summary>
+    /// Un indirizzo liberato da un account (PC eliminato, tolto per inattività, cambio d'indirizzo) non va a un altro account
+    /// prima di così: il contenitore wireguard applica le regole nuove qualche secondo dopo (un minuto dopo un errore), e
+    /// fino ad allora all'indirizzo valgono i permessi dell'account di prima. Lo stesso account lo riprende subito.
+    /// </summary>
+    public static readonly TimeSpan AddressCooldown = TimeSpan.FromMinutes(2);
+
+    /// <summary>Gli indirizzi dei PC all'ultimo allineamento, con il loro account; null prima del primo.</summary>
+    private Dictionary<string, long>? _owners;
+    /// <summary>Gli indirizzi liberati da poco: l'account che li aveva e fino a quando non vanno ad altri.</summary>
+    private readonly Dictionary<string, (long Account, DateTimeOffset Until)> _cooling = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Confronta gli indirizzi di adesso (senza <paramref name="without"/>, che si stanno togliendo) con quelli dell'ultimo
+    /// allineamento: quelli spariti cominciano la loro attesa (<see cref="AddressCooldown"/>). Si chiama col cancello tenuto.
+    /// </summary>
+    private void TrackFreedAddresses(IReadOnlySet<long>? without)
+    {
+        var now = _time.GetUtcNow();
+        var current = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var d in store.ListDevices().Where(d => without is null || !without.Contains(d.Id)))
+            current[d.Address] = d.AccountId;
+        if (_owners is not null)
+            foreach (var (address, account) in _owners)
+                if (!current.ContainsKey(address))
+                    _cooling[address] = (account, now + AddressCooldown);
+        foreach (var address in _cooling.Keys.Where(a => current.ContainsKey(a) || _cooling[a].Until <= now).ToList())
+            _cooling.Remove(address);
+        _owners = current;
+    }
+
+    /// <summary>Gli indirizzi liberati da poco da un account diverso da <paramref name="account"/>: per lui sono occupati.</summary>
+    private IEnumerable<string> CoolingFor(long account)
+    {
+        var now = _time.GetUtcNow();
+        return _cooling.Where(c => c.Value.Account != account && c.Value.Until > now).Select(c => c.Key).ToList();
+    }
+
     private readonly VpnIsolationFiles? _isolation =
         wg is not null && options.VpnRunDir.Length > 0 ? new VpnIsolationFiles(options.VpnRunDir) : null;
     private string _lastIsolation = "";
     private int _lastHomeNetworks = -1;
+    /// <summary>Le reti scartate perché contengono la rete della VPN, separate da virgola; vuota se nessuna.</summary>
+    private string _lastOverlaps = "";
+    /// <summary>Quando rdpm-sync ha scritto regole diverse dalle precedenti.</summary>
+    private DateTimeOffset _lastWriteUtc = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Quanto il contenitore wireguard ha per applicare le regole appena scritte (il suo ciclo gira ogni 5 secondi): prima,
+    /// «non l'ultima versione» non è un problema da segnalare.
+    /// </summary>
+    public static readonly TimeSpan IsolationGrace = TimeSpan.FromMinutes(1);
 
     /// <summary>Scrive le regole della separazione fra account (<see cref="VpnIsolation"/>) nella cartella condivisa.</summary>
     private void WriteIsolation(IReadOnlySet<long>? without)
@@ -204,18 +256,31 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
         {
             var devices = store.ListDevices().Where(d => without is null || !without.Contains(d.Id))
                 .Select(d => new VpnIsolationDevice(d.AccountId, d.Address)).ToList();
-            var homeNetworks = HomeNetworks();
-            var rules = VpnIsolation.Build(devices, store.HomeLanAccountIds(), homeNetworks, wg!.ManualPeers().Select(p => p.Address),
+            var homeCandidates = HomeNetworkCandidates();
+            var serverCandidates = VpnIsolation.ServerNetworkCandidates(options.VpnServerInterfaces(), options.VpnInterface);
+            var homeNetworks = VpnIsolation.Normalize(homeCandidates);
+            // Le reti delle schede di rdpm-sync (rete dei contenitori) si fermano come la rete di casa, sempre.
+            var networks = VpnIsolation.Normalize(homeNetworks.Concat(serverCandidates));
+            var overlaps = string.Join(", ", VpnIsolation.VpnOverlaps(homeCandidates.Concat(serverCandidates)));
+            var rules = VpnIsolation.Build(devices, store.HomeLanAccountIds(), networks, wg!.ManualPeers().Select(p => p.Address),
                 options.VpnInterface, options.VpnIsolation,
                 options.VpnDns.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
             var fingerprint = _isolation.Write(rules);
-            if (homeNetworks.Count == 0 && _lastHomeNetworks != 0)
+            if (overlaps.Length > 0 && overlaps != _lastOverlaps)
+                log.LogWarning("VPN: la rete {Networks} contiene la rete della VPN ({Vpn}): non si può usare per la separazione, e " +
+                               "resta aperta a tutti gli account. Scrivi in RDPM_VPN_HOME_NET le sottoreti vere, senza la rete della VPN",
+                    overlaps, Network);
+            _lastOverlaps = overlaps;
+            if (homeNetworks.Count == 0 && overlaps.Length == 0 && _lastHomeNetworks != 0)
                 log.LogWarning("VPN: rete di casa sconosciuta (né RDPM_VPN_HOME_NET né MASQUERADE verso la LAN in wg0.conf): " +
                                "la separazione non ha regole per la LAN");
             _lastHomeNetworks = homeNetworks.Count;
             if (fingerprint != _lastIsolation)
+            {
                 log.LogInformation("VPN: regole della separazione fra account scritte ({Count} PC, impronta {Fingerprint})",
                     devices.Count, fingerprint[..12]);
+                _lastWriteUtc = _time.GetUtcNow();
+            }
             _lastIsolation = fingerprint;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
@@ -224,10 +289,13 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
         }
     }
 
-    /// <summary>Le reti di casa: quelle di RDPM_VPN_HOME_NET, altrimenti quelle del MASQUERADE verso la LAN in wg0.conf.</summary>
-    private IReadOnlyList<string> HomeNetworks() =>
-        options.VpnHomeNetworks.Length > 0 ? VpnIsolation.ParseNetworks(options.VpnHomeNetworks)
-        : options.VpnConfigPath.Length > 0 ? VpnIsolation.HomeNetworksFromConf(File.ReadAllText(options.VpnConfigPath))
+    /// <summary>
+    /// Le reti di casa come sono scritte: quelle di RDPM_VPN_HOME_NET, altrimenti quelle del MASQUERADE verso la LAN in
+    /// wg0.conf.
+    /// </summary>
+    private IReadOnlyList<string> HomeNetworkCandidates() =>
+        options.VpnHomeNetworks.Length > 0 ? VpnIsolation.SplitNetworks(options.VpnHomeNetworks)
+        : options.VpnConfigPath.Length > 0 ? VpnIsolation.HomeNetworkCandidatesFromConf(File.ReadAllText(options.VpnConfigPath))
         : [];
 
     /// <summary>Riscrive le regole della separazione (dopo un cambio del permesso «rete di casa»).</summary>
@@ -250,9 +318,24 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
         var status = _isolation.Status();
         if (!options.VpnIsolation)
             return status with { Text = "separazione spenta (RDPM_VPN_ISOLATION=0): i PC di account diversi si vedono come prima della 1.6" };
-        return status.Applied && _lastHomeNetworks == 0
-            ? status with { Text = status.Text + " (rete di casa sconosciuta: imposta RDPM_VPN_HOME_NET)" }
-            : status;
+        var note = _lastOverlaps.Length > 0
+            ? $" (la rete {_lastOverlaps} contiene la rete della VPN: scrivi in RDPM_VPN_HOME_NET le sottoreti vere)"
+            : _lastHomeNetworks == 0 ? " (rete di casa sconosciuta: imposta RDPM_VPN_HOME_NET)" : "";
+        return status.Applied && note.Length > 0 ? status with { Text = status.Text + note } : status;
+    }
+
+    /// <summary>
+    /// Il problema della separazione da segnalare (registro a ogni giro di manutenzione, riga rossa per gli amministratori),
+    /// o null se va bene: non applicata, non l'ultima versione da più di <see cref="IsolationGrace"/>, o una rete che contiene
+    /// quella della VPN. Con la VPN automatica spenta, o la separazione spenta di proposito (RDPM_VPN_ISOLATION=0), null.
+    /// </summary>
+    public string? IsolationProblem()
+    {
+        if (!Enabled || !options.VpnIsolation)
+            return null;
+        var status = IsolationStatus();
+        var stale = status.Applied && !status.Current && _time.GetUtcNow() - _lastWriteUtc >= IsolationGrace;
+        return !status.Applied || stale || _lastOverlaps.Length > 0 ? status.Text : null;
     }
 
     /// <summary>Riporta wg0.conf e il tunnel allo stato del database (all'avvio: peer di account eliminati spariscono).</summary>
@@ -399,6 +482,8 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                     log.LogError(ex, "VPN: wg0.conf non leggibile per {User}/{Name}", t.Username, name);
                     return SyncApp.Err(503, "vpn_unavailable", "Il server WireGuard non risponde: riprova fra poco.");
                 }
+                // Gli indirizzi liberati da poco da un altro account aspettano (AddressCooldown).
+                used.UnionWith(CoolingFor(t.AccountId));
                 // Un PC tolto per inattività che torna chiede l'indirizzo di prima: lo riprende se è ancora libero.
                 var ip = NormalizeAddress(body?.Address) is { } wanted && !used.Contains(wanted) ? wanted : NextFree(used);
                 if (ip is null)
@@ -606,6 +691,8 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
             {
                 if (store.ListDevices().Any(x => x.Address == ip))
                     return new(VpnEditOutcome.AddressTaken, Address: ip);
+                if (CoolingFor(target).Contains(ip))
+                    return new(VpnEditOutcome.AddressCooling, Address: ip);
                 try
                 {
                     if (wg!.ReservedAddresses().Contains(ip))
@@ -686,6 +773,9 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
     {
         if (!Enabled)
             return new(false, 0, 0);
+        // A ogni giro, finché la separazione fra account non è applicata e aggiornata: un errore che si vede.
+        if (IsolationProblem() is { } problem)
+            log.LogError("VPN: la separazione fra account non è a posto: {Problem}", problem);
         // Si legge fuori dal cancello (wg può metterci fino al tempo massimo); le decisioni si prendono dentro.
         var handshakes = await wg!.TryReadHandshakesAsync(ct);
         await _gate.WaitAsync(ct);

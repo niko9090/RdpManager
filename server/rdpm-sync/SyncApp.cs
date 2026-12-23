@@ -16,6 +16,27 @@ public static class SyncApp
     public const string Version = "1.6.0";
     private const int MinSecretLength = 16, MaxSecretLength = 256;
 
+    /// <summary>
+    /// ASPNETCORE_FORWARDEDHEADERS_ENABLED vale «true» (come la legge ASP.NET): l'indirizzo della connessione diventa quello di
+    /// X-Forwarded-For, chiunque lo mandi, e <see cref="VpnEndpoints.FromVpn(HttpContext)"/> non vale più niente.
+    /// </summary>
+    public static bool ForwardedHeadersOn(string? value) => string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// La richiesta arriva dal server stesso: da loopback e senza le intestazioni che aggiunge un proxy (Caddy, che può stare
+    /// anche lui su loopback, mette sempre X-Forwarded-For). Per esempio <c>curl http://127.0.0.1:8787/health</c> nel contenitore.
+    /// </summary>
+    private static bool FromServerItself(HttpContext ctx, SyncOptions options)
+    {
+        if (options.ConnectionAddress(ctx) is not { } remote)
+            return false;
+        if (remote.IsIPv4MappedToIPv6)
+            remote = remote.MapToIPv4();
+        var h = ctx.Request.Headers;
+        return IPAddress.IsLoopback(remote) && !h.ContainsKey("X-Forwarded-For") && !h.ContainsKey("Forwarded")
+               && !h.ContainsKey("X-Forwarded-Host") && !h.ContainsKey("X-Forwarded-Proto") && !h.ContainsKey("X-Real-IP");
+    }
+
     public static WebApplication Build(SyncOptions options, TimeProvider? time = null, string? url = null,
         IWireGuardPeers? wireGuard = null, Action<ILoggingBuilder>? configureLogging = null)
     {
@@ -44,6 +65,10 @@ public static class SyncApp
 
         var app = builder.Build();
         var log = app.Logger;
+        if (ForwardedHeadersOn(builder.Configuration["FORWARDEDHEADERS_ENABLED"]))
+            log.LogWarning("ASPNETCORE_FORWARDEDHEADERS_ENABLED è accesa: ASP.NET prende l'indirizzo del client da X-Forwarded-For, " +
+                "che chiunque può scrivere, e una richiesta da Internet può fingersi un PC della VPN (elenco dei PC, plancia web). " +
+                "Toglila dalle variabili del contenitore.");
         if (options.MaxFileMbSet)
             log.LogWarning("RDPM_SYNC_MAX_FILE_MB non esiste più e viene ignorata: i file fra i PC non hanno limite di " +
                 "grandezza, conta solo lo spazio libero sul disco.");
@@ -72,15 +97,15 @@ public static class SyncApp
         }
 
         // relay: il server ha il collegamento della VPN via HTTPS (/v1/vpn/relay), per le prove e per vederlo a colpo d'occhio.
-        // «isolation» (dalla 1.6): la separazione di rete fra account è applicata dal contenitore wireguard? Sempre 200.
-        app.MapGet("/health", () =>
+        // «isolation» (dalla 1.6): la separazione di rete fra account è applicata dal contenitore wireguard? Sempre 200. Da
+        // fuori solo sì o no; il testo (con gli errori di iptables) e l'ora solo dalla VPN o dal server stesso.
+        app.MapGet("/health", (HttpContext ctx) =>
         {
             var i = vpn.IsolationStatus();
-            return Results.Json(new
-            {
-                status = "ok", version = Version, relay = true,
-                isolation = new { applied = i.Applied, current = i.Current, appliedUtc = i.AppliedUtc, text = i.Text },
-            });
+            object isolation = vpn.FromVpn(ctx) || FromServerItself(ctx, options)
+                ? new { applied = i.Applied, current = i.Current, appliedUtc = i.AppliedUtc, text = i.Text }
+                : new { applied = i.Applied, current = i.Current };
+            return Results.Json(new { status = "ok", version = Version, relay = true, isolation });
         });
 
         // ---------- VPN via HTTPS (relay WebSocket verso WireGuard, senza account: vedi VpnRelay) ----------

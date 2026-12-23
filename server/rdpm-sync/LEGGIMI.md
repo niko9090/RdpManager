@@ -88,13 +88,20 @@ Da salvare nelle copie di riserva (Hyper Backup): `./data/rdpm-sync.db` e `/volu
 - Il traffico dei PC senza VPN è HTTPS: serve per il token e per potersi fidare della chiave del server WireGuard che
   si riceve. Dalla VPN vale anche `http://10.66.0.1:8787`.
 - **Solo dalla VPN (dalla 1.6):** l'elenco dei PC (`GET /v1/vpn/overview`) e la plancia web (`/vpn…`) li vede
-  solo chi arriva dal tunnel, cioè da un indirizzo di `10.66.0.0/24` (la rete della VPN che il server gestisce). Conta
-  l'indirizzo vero della connessione, mai `X-Forwarded-For`: chi passa da Caddy arriva da `127.0.0.1` o dalla rete di
-  Docker ed è sempre «da fuori». Da fuori l'elenco è vuoto con `"vpnRequired": true` e la plancia risponde `403` con
+  solo chi arriva dal tunnel, cioè da un PC della VPN, da `10.66.0.2` a `10.66.0.254` (`10.66.0.1` è il server stesso).
+  Conta l'indirizzo vero della connessione, mai `X-Forwarded-For`: chi passa da Caddy arriva da `127.0.0.1` o dalla rete
+  di Docker ed è sempre «da fuori». Da fuori l'elenco è vuoto con `"vpnRequired": true` e la plancia risponde `403` con
   «La plancia si apre solo da un PC o da un telefono con la VPN accesa.». Login, registrazione, documento, i PC del
-  proprio account (`/v1/vpn/devices`), file, relay e `/health` restano uguali da fuori. Non serve nessuna impostazione:
-  basta che rdpm-sync sia nella rete del contenitore `wireguard` (`network_mode: "container:wireguard"`), così vede gli
-  indirizzi `10.66.0.N` dei PC.
+  proprio account (`/v1/vpn/devices`), file e relay restano uguali da fuori; `/health` da fuori dice solo se la
+  separazione è applicata, senza il testo. Non serve nessuna impostazione: basta che rdpm-sync sia nella rete del
+  contenitore `wireguard` (`network_mode: "container:wireguard"`), così vede gli indirizzi `10.66.0.N` dei PC. **Non
+  impostare `ASPNETCORE_FORWARDEDHEADERS_ENABLED`:** con `true` ASP.NET prende l'indirizzo da `X-Forwarded-For`, che
+  chiunque può scrivere, e una richiesta da Internet passerebbe per un PC della VPN. Il server lo scrive nel registro
+  all'avvio.
+- **La plancia web è in HTTP**, protetta solo dal tunnel: la pagina di accesso dice di aprirla solo dall'app (pulsante
+  «Amministrazione», che controlla la VPN prima di aprirla) e di scrivere la password solo con la VPN accesa. Non salvare
+  `http://10.66.0.1:8787/vpn` nei preferiti: aperto con la VPN spenta, su un'altra rete, risponderebbe chiunque abbia
+  quell'indirizzo.
 - **Ogni account vede solo i suoi PC (dalla 1.6):** l'elenco per le app dà solo i PC dell'account del token, anche a
   un amministratore; nella plancia web chi non è amministratore vede solo i suoi. Gli amministratori
   (`RDPM_SYNC_WEB_ADMINS`) li vedono tutti nella plancia web, per gestirli.
@@ -104,8 +111,38 @@ Da salvare nelle copie di riserva (Hyper Backup): `./data/rdpm-sync.db` e `/volu
   senza capability: scrive le regole in `/var/run/wireguard/rdpm-isola.regole` e le applica il contenitore `wireguard`
   (servizio `svc-rdpm-isola`, vedi `server/wireguard-synology/LEGGIMI.md`, 6d). `/health` dice com'è andata nel campo
   `isolation`: `"text": "separazione applicata"` quando il contenitore ha applicato le ultime regole, «separazione non
-  applicata: …» col motivo quando no. **Alla messa in opera della 1.6:** ricostruisci l'immagine di `wireguard`
-  (`docker-compose up -d --build` nella sua cartella), poi ricrea `rdpm-sync` e guarda `/health`.
+  applicata: …» col motivo quando no. Il testo si vede solo dalla VPN o dal server stesso (loopback senza intestazioni
+  di un proxy); da fuori solo `applied` e `current`. Finché la separazione non è applicata e aggiornata, rdpm-sync scrive
+  un errore nel registro a ogni giro di manutenzione (ogni 5 minuti: «VPN: la separazione fra account non è a posto: …»)
+  e la plancia web lo mostra in rosso agli amministratori. **Alla messa in opera della 1.6:** sul Synology ricostruisci
+  l'immagine di `wireguard` (`docker-compose up -d --build` nella sua cartella), poi ricrea `rdpm-sync` e guarda
+  `/health`; con podman vedi «Messa in opera della 1.6 con podman» qui sotto.
+- **Le reti dei contenitori (dalla 1.6):** oltre alla rete di casa, rdpm-sync ferma per chi non ha il permesso anche
+  le sottoreti IPv4 delle sue schede di rete, tranne `wg0` e `lo`. rdpm-sync sta nella rete del contenitore
+  `wireguard`, quindi sono la rete dei contenitori (`eth0`, per esempio `172.18.0.0/16` con Docker o `10.88.0.0/16` con
+  podman) con il suo gateway verso l'host: senza, un PC senza permesso, con l'«uscita da casa», arriverebbe ai servizi
+  dell'host e agli altri contenitori. Si aggiungono sempre, anche con `RDPM_VPN_HOME_NET`; chi ha il permesso ci arriva.
+- **Una rete che contiene la VPN** (per esempio una LAN `10.0.0.0/8`, che contiene `10.66.0.0/24`) non si può usare per
+  la separazione: aprirebbe ai PC senza permesso i PC degli altri account. rdpm-sync la scarta, lo scrive nel registro
+  («la rete 10.0.0.0/8 contiene la rete della VPN…») e in `/health`, e quella rete resta aperta a tutti. Scrivi in
+  `RDPM_VPN_HOME_NET` le sottoreti vere, senza `10.66.0.0/24`.
+- **Indirizzi liberati (dalla 1.6):** un indirizzo lasciato da un account (PC eliminato, tolto per inattività, cambio
+  d'indirizzo) non va a un altro account per 2 minuti, il tempo che il contenitore applichi le regole nuove. Lo stesso
+  account lo riprende subito.
+- **Cosa resta scoperto, da sapere:**
+  - le connessioni già aperte restano finché non si chiudono, anche dopo un cambio di permesso, un PC spostato di
+    account o un indirizzo riassegnato: per tagliarle subito riavvia il contenitore `wireguard`;
+  - i peer messi a mano in `wg0.conf`: passa tutto solo da e verso il primo indirizzo `/32` fra `10.66.0.2` e
+    `10.66.0.254` dei loro `AllowedIPs`. Le altre reti (per esempio un router da sito a sito con
+    `AllowedIPs = 10.66.0.50/32, 198.51.100.0/24`) e i peer con un indirizzo fuori da quell'intervallo si fermano verso
+    la rete di casa e verso gli altri PC della VPN, come un PC di nessun account; Internet resta. Se ci sono peer così e
+    devono funzionare come prima, per ora l'unica via è spegnere la separazione (`RDPM_VPN_ISOLATION=0`);
+  - le regole fra i PC dello stesso account crescono col quadrato dei PC dell'account (20 PC, 380 regole): va bene
+    finché i PC sono pochi, con molte decine di PC in un account il contenitore rallenta a ogni cambio;
+  - il traffico dalla LAN verso la VPN non è filtrato: se il router di casa ha una route verso `10.66.0.0/24` attraverso
+    il server, i dispositivi della LAN raggiungono i PC di tutti gli account. Senza quella route non arrivano;
+  - tornare alla 1.5 e poi di nuovo alla 1.6: gli account creati mentre girava la 1.5 tornano senza il permesso «rete di
+    casa» (la migrazione lo dà una volta sola, alla prima 1.6). Va riacceso a mano nella plancia web.
 - Dopo 5 accessi sbagliati (stesso indirizzo e stesso utente) il login si blocca per 15 minuti; la registrazione
   dall'app è limitata a 10 tentativi ogni 15 minuti per indirizzo.
 - Il log non contiene password, token né documenti (solo nome utente e indirizzo di eventi come accesso
@@ -189,6 +226,41 @@ rdpm-sync lo scrive nel registro:
 Il contenitore va creato con la rete di `wireguard` (`network_mode: "container:wireguard"` nel compose, o
 `--network container:wireguard` con `docker run` e `podman run`).
 
+## Messa in opera della 1.6 con podman
+
+Per un server con i contenitori creati a mano con podman, senza compose. I nomi `wireguard` e `rdpm-sync` sono quelli
+di questo LEGGIMI: se i tuoi contenitori si chiamano diversamente, cambiali nei comandi. Senza questi passi rdpm-sync
+1.6 scrive le regole ma nessuno le applica, e gli account si vedono fra loro come prima.
+
+1. **Immagine di `wireguard`.** Dalla copia del repository:
+   `podman build -t rdpm-wireguard server/wireguard-synology`. L'immagine ha in più il servizio `svc-rdpm-isola`, che
+   applica le regole. Ricrea il contenitore `wireguard` da questa immagine con le stesse opzioni di prima (rete,
+   porte, `NET_ADMIN`, la cartella della configurazione in `/config`).
+2. **Cartella `run` condivisa.** La stessa cartella dell'host va montata in tutti e due i contenitori su
+   `/var/run/wireguard`: lì c'è il socket di wireguard-go e lì rdpm-sync scrive `rdpm-isola.regole` e il contenitore
+   `wireguard` risponde in `rdpm-isola.applicato`. Per esempio `-v <cartella>/run:/var/run/wireguard` in
+   `podman run` di tutti e due. Con due cartelle diverse le regole non arrivano mai.
+3. **`rdpm-sync`.** Ricrealo dopo `wireguard`, con `--network container:wireguard`, la cartella `run` del punto 2 e
+   l'immagine 1.6.
+4. **Controllo delle regole**, dentro `wireguard`:
+   - `podman exec wireguard iptables-legacy -w 5 -S RDPM-ISOLA` elenca la catena: la prima riga è
+     `-N RDPM-ISOLA`, poi le regole (`-A RDPM-ISOLA …`), in fondo `-o wg0 -j DROP` e i DROP delle reti;
+   - `podman exec wireguard iptables-legacy -w 5 -S FORWARD | sed -n 2p` deve dare
+     `-A FORWARD -i wg0 -j RDPM-ISOLA`, cioè il salto in cima a FORWARD.
+5. **Condizione di fine deploy: `/health`.** Dal server stesso, nella rete dei contenitori (`rdpm-sync` non ha `curl`,
+   `wireguard` sì):
+   `podman exec wireguard curl -fsS http://127.0.0.1:8787/health`. Il deploy è finito solo se `isolation` ha
+   `"applied":true`, `"current":true` e `"text":"separazione applicata"`. Ogni altro testo dice cosa manca: «rete di casa
+   sconosciuta» (imposta `RDPM_VPN_HOME_NET`), «contiene la rete della VPN» (scrivi le sottoreti vere), «non applicata»
+   col motivo (guarda il registro di `wireguard`: `podman logs wireguard`).
+6. **Il registro di `rdpm-sync`** non deve avere, dopo 5 minuti, righe «VPN: la separazione fra account non è a posto».
+
+**Da verificare sul server (non cambiato in questa versione):** rdpm-sync si fida di `X-Forwarded-For` solo dal
+loopback e da `172.16.0.0/12` (la rete di Docker), per sapere l'indirizzo vero dei client nei limiti dei tentativi
+di accesso. Con podman la rete dei contenitori di solito è `10.88.0.0/16`, fuori da quell'intervallo: se Caddy arriva a
+rdpm-sync da lì, tutti i client hanno l'indirizzo di Caddy, e dopo 30 accessi sbagliati in 15 minuti, di chiunque,
+l'accesso si blocca per tutti. Guarda nel registro di `rdpm-sync` da che indirizzo arrivano gli accessi.
+
 ## Creare un account
 
 Dall'app: **Registrati** (se la registrazione è attiva, vedi `.env`). Oppure con il comando (la password si digita nel
@@ -260,7 +332,9 @@ Dalla 1.4 ogni scheda di un PC mostra anche l'etichetta «IP fisso» e, se il PC
   contatto da N giorni (0 = mai)» (vuota = torna a `RDPM_SYNC_VPN_EXPIRY_DAYS`) e «Reimposta password».
 
 Ogni errore (nome non valido o già usato, indirizzo occupato o fuori rete, account inesistente, PC non trovato, WireGuard
-che non risponde) torna alla plancia con un messaggio; se WireGuard non risponde il database torna com'era. I peer messi
+che non risponde) torna alla plancia con un messaggio; se WireGuard non risponde il database torna com'era. Chi non è
+amministratore non scopre niente dei PC degli altri account: un PC di un altro account è «PC non trovato.» come uno che
+non c'è, e un indirizzo occupato (o liberato da poco da un altro account) è solo «Indirizzo non disponibile». I peer messi
 a mano in `wg0.conf` restano in sola lettura. Rotte (tutte POST con il token anti-falsificazione `csrf` della pagina):
 `/vpn/pc/modifica` (`id`, `nome`, `indirizzo`, `ipfisso`, `account`), `/vpn/pc/elimina` (`id`; la vecchia `/vpn/revoca`
 fa lo stesso), `/vpn/impostazioni` (`giorni`).
@@ -268,7 +342,8 @@ fa lo stesso), `/vpn/impostazioni` (`giorni`).
 **Dalle app (dalla 1.5).** Il pulsante «Amministrazione» nella plancia delle app apre questa pagina nel browser con
 l'accesso già fatto, con lo stesso account dell'app: l'app chiede `POST /v1/web/link` con il suo token e apre
 `http://10.66.0.1:8787/vpn/entra?c=<codice>` (fino alla 1.5 era `https://<server>/vpn/entra?c=<codice>`; dalla 1.6 la
-plancia si apre solo dalla VPN, e con la VPN spenta il pulsante delle app è spento con «Si apre solo con la VPN accesa»).
+plancia si apre solo dalla VPN, e con la VPN spenta il pulsante delle app è spento con «Si apre solo con la VPN accesa»:
+l'app guarda in quel momento se una scheda del PC ha un indirizzo `10.66.0.N`, e senza non chiede nemmeno il codice).
 Il codice vale 60 secondi e una volta sola; il server lo tiene solo in memoria e
 solo come SHA-256 (un riavvio lo annulla), al massimo 5 per account (il sesto butta il più vecchio). Uno sbagliato,
 scaduto o già usato porta alla pagina di accesso (400) e conta nei tentativi per indirizzo, come una password sbagliata.

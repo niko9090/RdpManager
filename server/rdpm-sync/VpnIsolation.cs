@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,6 +10,9 @@ namespace RdpmSync;
 
 /// <summary>Un PC gestito, per le regole della separazione: l'account e l'indirizzo 10.66.0.N.</summary>
 public sealed record VpnIsolationDevice(long AccountId, string Address);
+
+/// <summary>Una scheda di rete di rdpm-sync: nome, IPv4 e lunghezza del prefisso (172.18.0.2 e 16 per 172.18.0.2/16).</summary>
+public sealed record VpnServerInterface(string Name, string Address, int Prefix);
 
 /// <summary>
 /// Separazione di rete fra account (dalla 1.6). rdpm-sync non ha capability e non tocca iptables: a ogni cambio dei PC
@@ -87,15 +91,71 @@ public static partial class VpnIsolation
     /// Le reti di casa scritte a mano (RDPM_VPN_HOME_NET: «192.0.2.0/24», più reti separate da virgola), controllate: solo
     /// IPv4, prefisso da /8 a /32, niente che tocchi la rete della VPN. Le altre si scartano.
     /// </summary>
-    public static IReadOnlyList<string> ParseNetworks(string? text) =>
-        Normalize((text ?? "").Split([',', ';', ' ', '\t', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries));
+    public static IReadOnlyList<string> ParseNetworks(string? text) => Normalize(SplitNetworks(text));
+
+    /// <summary>Le reti di RDPM_VPN_HOME_NET come sono scritte, senza controlli.</summary>
+    public static IReadOnlyList<string> SplitNetworks(string? text) =>
+        (text ?? "").Split([',', ';', ' ', '\t', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>
+    /// Le reti valide che toccano la rete della VPN (10.66.0.0/24), per dirlo chiaro: con <c>-d 10.0.0.0/8 -j ACCEPT</c> per
+    /// la rete di casa si aprirebbero i PC degli altri account, quindi non si usano. Una rete così si divide a mano nelle
+    /// sottoreti vere.
+    /// </summary>
+    public static IReadOnlyList<string> VpnOverlaps(IEnumerable<string> networks) =>
+        networks.Select(TryNetwork).Where(n => n.HasValue).Select(n => n!.Value)
+            .Where(n => Overlaps(n, (Ip(10, 66, 0, 0), 24)))
+            .Distinct()
+            .OrderBy(n => n.Address).ThenBy(n => n.Prefix)
+            .Select(n => $"{Text(n.Address)}/{n.Prefix.ToString(CultureInfo.InvariantCulture)}")
+            .ToList();
+
+    /// <summary>
+    /// Le sottoreti delle schede di rdpm-sync da fermare per chi non ha il permesso «rete di casa»: tutte tranne quella
+    /// della VPN (<paramref name="vpnInterface"/>) e lo, controllate come le reti di casa.
+    /// </summary>
+    public static IReadOnlyList<string> ServerNetworks(IEnumerable<VpnServerInterface> interfaces, string vpnInterface) =>
+        Normalize(ServerNetworkCandidates(interfaces, vpnInterface));
+
+    /// <summary>Le sottoreti delle schede (tranne VPN e lo) come sono, senza controlli.</summary>
+    public static IReadOnlyList<string> ServerNetworkCandidates(IEnumerable<VpnServerInterface> interfaces, string vpnInterface) =>
+        interfaces.Where(i => i.Name != vpnInterface && i.Name != "lo"
+                              && !(IPAddress.TryParse(i.Address, out var ip) && IPAddress.IsLoopback(ip)))
+            .Select(i => $"{i.Address}/{i.Prefix.ToString(CultureInfo.InvariantCulture)}")
+            .ToList();
+
+    /// <summary>Le schede di questo server con un IPv4: accese, o senza stato (come wg0); mai quelle di loopback.</summary>
+    public static IReadOnlyList<VpnServerInterface> LocalInterfaces()
+    {
+        var list = new List<VpnServerInterface>();
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback
+                    || nic.OperationalStatus is not (OperationalStatus.Up or OperationalStatus.Unknown))
+                    continue;
+                foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address))
+                        list.Add(new VpnServerInterface(nic.Name, ua.Address.ToString(), ua.PrefixLength));
+            }
+        }
+        catch (NetworkInformationException)
+        {
+            // schede non leggibili: restano le reti di casa
+        }
+        return list;
+    }
 
     /// <summary>
     /// Le reti di casa come le vede wg0.conf: le destinazioni (<c>-d</c>) del MASQUERADE verso la LAN nelle righe PostUp
     /// (quello di wg0.conf.modello, <c>-s 10.66.0.0/24 -d __RETE_LAN__ -o eth0 -j MASQUERADE</c>). Il MASQUERADE senza
     /// <c>-d</c> dell'uscita da casa non conta.
     /// </summary>
-    public static IReadOnlyList<string> HomeNetworksFromConf(string conf)
+    public static IReadOnlyList<string> HomeNetworksFromConf(string conf) => Normalize(HomeNetworkCandidatesFromConf(conf));
+
+    /// <summary>Le destinazioni del MASQUERADE verso la LAN in wg0.conf come sono scritte, senza controlli.</summary>
+    public static IReadOnlyList<string> HomeNetworkCandidatesFromConf(string conf)
     {
         var found = new List<string>();
         foreach (var line in conf.Split('\n'))
@@ -111,10 +171,11 @@ public static partial class VpnIsolation
                     found.Add(d.Groups[1].Value);
             }
         }
-        return Normalize(found);
+        return found;
     }
 
-    private static IReadOnlyList<string> Normalize(IEnumerable<string> networks) =>
+    /// <summary>Le reti usabili: IPv4, prefisso da /8 a /32, niente che tocchi la rete della VPN; in ordine, senza doppioni.</summary>
+    public static IReadOnlyList<string> Normalize(IEnumerable<string> networks) =>
         networks.Select(TryNetwork).Where(n => n.HasValue).Select(n => n!.Value)
             .Where(n => !Overlaps(n, (Ip(10, 66, 0, 0), 24)))
             .Distinct()

@@ -146,6 +146,8 @@ public sealed class TestServer : IAsyncDisposable
             FreeSpaceProbe = _ => 1L << 50,
             // Il controllo di WireGuard all'avvio manda un byte alla porta del relay: solo le prove che lo guardano lo accendono.
             VpnRelayStartupCheck = false,
+            // Le schede di rete del PC delle prove non c'entrano con le regole della separazione.
+            VpnServerInterfaces = () => [],
         };
         if (!realAddress)
             Options.ConnectionAddress = ctx =>

@@ -298,20 +298,30 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
         return form["csrf"].ToString() == Csrf(token);
     }
 
-    /// <summary>Un errore di modifica o eliminazione: si torna alla plancia con il messaggio in cima.</summary>
+    /// <summary>Per chi non è amministratore: un indirizzo che non si può avere, senza dire chi lo usa.</summary>
+    private const string AddressUnavailable = "Indirizzo non disponibile: scegline un altro.";
+
+    /// <summary>
+    /// Un errore di modifica o eliminazione: si torna alla plancia con il messaggio in cima. Chi non è amministratore non
+    /// scopre niente dei PC degli altri account: un PC di un altro account è «non trovato» come uno che non c'è, e un
+    /// indirizzo occupato è solo «non disponibile».
+    /// </summary>
     private async Task<IResult> ProblemAsync(HttpContext ctx, TokenInfo info, string token, VpnEditResult r)
     {
+        var admin = IsAdmin(info);
         var (status, message) = r.Outcome switch
         {
-            VpnEditOutcome.NotFound => (404, "PC non trovato."),
-            VpnEditOutcome.Forbidden => (403, "Puoi modificare o eliminare solo i PC del tuo account."),
+            VpnEditOutcome.NotFound or VpnEditOutcome.Forbidden => (404, "PC non trovato."),
             VpnEditOutcome.InvalidName => (400, "Nome non valido: da 1 a 64 caratteri fra lettere, cifre, spazio e . _ -"),
             VpnEditOutcome.NameTaken => (409, ClientKeys.NormalizeUser(r.Account) == ClientKeys.NormalizeUser(info.Username)
                 ? "C'è già un PC con questo nome nel tuo account."
                 : $"C'è già un PC con questo nome nell'account {r.Account}."),
             VpnEditOutcome.InvalidAddress => (400, "Indirizzo non valido: scrivi 10.66.0.N con N da 2 a 254."),
-            VpnEditOutcome.AddressTaken => (409, $"L'indirizzo {r.Address} è già usato da un altro PC."),
-            VpnEditOutcome.AddressReserved => (409, $"L'indirizzo {r.Address} è già usato da un peer messo a mano in wg0.conf."),
+            VpnEditOutcome.AddressTaken => (409, admin ? $"L'indirizzo {r.Address} è già usato da un altro PC." : AddressUnavailable),
+            VpnEditOutcome.AddressReserved => (409, admin ? $"L'indirizzo {r.Address} è già usato da un peer messo a mano in wg0.conf." : AddressUnavailable),
+            VpnEditOutcome.AddressCooling => (409, admin
+                ? $"L'indirizzo {r.Address} l'ha liberato da poco un altro account: si può riassegnare fra {VpnEndpoints.AddressCooldown.TotalMinutes:0} minuti."
+                : AddressUnavailable),
             VpnEditOutcome.AccountNotFound => (404, "Account non trovato."),
             VpnEditOutcome.AccountForbidden => (403, "Solo gli amministratori possono cambiare l'account di un PC."),
             VpnEditOutcome.WireGuardDown => (503, "WireGuard non risponde: non è cambiato niente. Riprova fra poco."),
@@ -344,6 +354,9 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
                 "retecasa" => "<p class=ok>Rete di casa salvata: vale entro pochi secondi (le connessioni già aperte restano finché non si chiudono).</p>",
                 _ => "",
             });
+        // Solo per gli amministratori: la separazione fra account non è applicata, è vecchia o ha una rete sbagliata.
+        if (admin && vpn.IsolationProblem() is { } problem)
+            sb.Append("<p class=err>Separazione fra account da controllare: ").Append(H(problem)).Append("</p>");
 
         var ov = await vpn.OverviewAsync();
         sb.Append("<h2>Server marshmelloVPN</h2><dl>")
@@ -460,7 +473,12 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
             : TimeZoneInfo.ConvertTime(t, tz).ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture);
     }
 
+    /// <summary>La pagina è in HTTP: protetta solo dal tunnel. Da un preferito, con la VPN spenta, la password andrebbe in chiaro.</summary>
+    public const string OnlyFromApp = "Apri la plancia solo dall'app, col pulsante «Amministrazione». Questa pagina non è cifrata: " +
+                                      "scrivi la password solo con la VPN accesa.";
+
     private static string LoginForm(string? error) =>
+        "<p class=warn>" + H(OnlyFromApp) + "</p>" +
         (error is null ? "" : "<p class=err>" + H(error) + "</p>") +
         "<form method=post action=\"/vpn/accesso\"><label>Utente<input name=utente autocomplete=username autocapitalize=none required></label>" +
         "<label>Password<input name=password type=password autocomplete=current-password required></label>" +
@@ -487,7 +505,7 @@ public sealed class VpnWeb(SyncOptions options, Store store, VpnEndpoints vpn, T
         ".row{display:flex;justify-content:space-between;gap:8px}.on{color:#0a7d33;font-weight:600}.off{color:#a33}dt{color:#667;font-size:.85rem}dd{margin:0 0 8px}" +
         "input,select{display:block;width:100%;box-sizing:border-box;padding:10px;margin-top:4px;font-size:1rem}button{padding:10px 16px;font-size:1rem;border:0;border-radius:6px;background:#1a73e8;color:#fff}" +
         ".del{background:#c62828;margin-top:8px}.lnk{background:none;color:#1a73e8;padding:0}.top{display:flex;justify-content:space-between;align-items:center}" +
-        "table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px;text-align:left}.temp{font-size:1.8rem;font-family:monospace;letter-spacing:.05em;background:#fff;padding:12px;border-radius:8px}.err{color:#a00}.ok{color:#0a7d33}.muted{color:#667;font-size:.9rem}" +
+        "table{width:100%;border-collapse:collapse;background:#fff}td,th{padding:6px;text-align:left}.temp{font-size:1.8rem;font-family:monospace;letter-spacing:.05em;background:#fff;padding:12px;border-radius:8px}.err{color:#a00}.warn{color:#8a5a00}.ok{color:#0a7d33}.muted{color:#667;font-size:.9rem}" +
         ".tag{background:#e8f0fe;color:#1a56b8;border-radius:4px;padding:1px 6px;font-size:.85rem;margin-left:4px}" +
         "details{margin-top:8px}summary{cursor:pointer;color:#1a73e8}.edit label{box-shadow:none;padding:6px 0;margin:4px 0}" +
         ".check{display:flex;align-items:center;gap:8px}.check input{width:auto;margin:0}";
