@@ -1,6 +1,6 @@
 # Novità di RdpManager
 
-## Non pubblicata
+## 1.27.0 (23/12/2026)
 
 **marshmelloVPN con i nomi nuovi**
 - RdpManager riconosce marshmelloVPN anche con i nomi nuovi della 3.0.
