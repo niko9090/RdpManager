@@ -22,12 +22,16 @@ public enum VpnMenuState
 /// </summary>
 public static class MarshmelloVpnInstall
 {
-    /// <summary>Servizio Windows di marshmelloVPN (nome tecnico invariato dalla 1.x).</summary>
-    public const string ServiceName = "RdpManagerVpnClient";
+    /// <summary>Servizio Windows di marshmelloVPN dalla 3.0.0.</summary>
+    public const string ServiceName = "marshmelloVPN";
+    /// <summary>Servizio Windows di marshmelloVPN fino alla 2.x: va riconosciuto finché ci sono PC non ancora aggiornati.</summary>
+    public const string LegacyServiceName = "RdpManagerVpnClient";
     public const string AppId = "{3B1E6C52-8A4D-4F0B-9D27-5C61A7E0F4B9}";
     /// <summary>Chiave di disinstallazione (HKLM, vista a 64 bit) con <c>InstallLocation</c> e <c>DisplayVersion</c>.</summary>
     public const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + AppId + "_is1";
-    public const string ExeName = "RdpManagerVpn.exe";
+    public const string ExeName = "marshmelloVPN.exe";
+    /// <summary>Il programma fino alla 2.x (nella cartella «RdpManager VPN»).</summary>
+    public const string LegacyExeName = "RdpManagerVpn.exe";
     public const string ReleasesUrl = "https://github.com/niko9090/marshmelloVPN/releases/latest";
     /// <summary>Margine oltre il quale l'ultimo handshake non conta più (WireGuard lo rinnova circa ogni 2 minuti).</summary>
     public static readonly TimeSpan HandshakeFresh = TimeSpan.FromMinutes(5);
@@ -60,23 +64,84 @@ public static class MarshmelloVpnInstall
         public void Dispose() => undo();
     }
 
-    /// <summary>%ProgramData%\RdpManagerVPN: stato, esito dell'importazione, impostazioni.</summary>
-    public static string DataFolder(string commonAppData) => Path.Combine(commonAppData, "RdpManagerVPN");
-    /// <summary>Scritto dal servizio ogni 2 secondi mentre il tunnel è acceso, leggibile da tutti; assente = tunnel spento.</summary>
-    public static string StatusFile(string commonAppData) => Path.Combine(DataFolder(commonAppData), "stato.txt");
+    /// <summary>Vero se <paramref name="serviceName"/> è un nome del servizio di marshmelloVPN (nuovo o vecchio).</summary>
+    public static bool IsClientService(string serviceName) =>
+        string.Equals(serviceName, ServiceName, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(serviceName, LegacyServiceName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>%ProgramData%\marshmelloVPN (dalla 3.0.0): stato, esito dell'importazione, impostazioni.</summary>
+    public static string DataFolder(string commonAppData) => Path.Combine(commonAppData, "marshmelloVPN");
+    /// <summary>%ProgramData%\RdpManagerVPN: la cartella dei dati fino alla 2.x.</summary>
+    public static string LegacyDataFolder(string commonAppData) => Path.Combine(commonAppData, "RdpManagerVPN");
+
+    /// <summary>
+    /// Il file <paramref name="name"/> dei dati comuni: quello della cartella nuova se c'è, altrimenti quello della vecchia,
+    /// altrimenti il percorso nuovo (dove lo scrivono le versioni nuove). Si sceglie file per file e non cartella per cartella
+    /// perché durante il passaggio a metà c'è già la cartella nuova (per esempio con vpn.conf) ma gli altri file sono ancora
+    /// solo nella vecchia: guardare solo la cartella nuova farebbe credere che il tunnel non ci sia.
+    /// </summary>
+    private static string DataFile(string commonAppData, string name)
+    {
+        var current = Path.Combine(DataFolder(commonAppData), name);
+        if (File.Exists(current))
+            return current;
+        var legacy = Path.Combine(LegacyDataFolder(commonAppData), name);
+        return File.Exists(legacy) ? legacy : current;
+    }
+
+    /// <summary>
+    /// Scritto dal servizio ogni 2 secondi mentre il tunnel è acceso, leggibile da tutti; assente = tunnel spento.
+    /// Se ce n'è uno in tutte e due le cartelle vale il più recente: il servizio che gira lo riscrive di continuo, mentre
+    /// quello rimasto dall'altra parte (servizio caduto o sostituito) è ormai vecchio.
+    /// </summary>
+    public static string StatusFile(string commonAppData)
+    {
+        var current = Path.Combine(DataFolder(commonAppData), "stato.txt");
+        var legacy = Path.Combine(LegacyDataFolder(commonAppData), "stato.txt");
+        if (!File.Exists(legacy))
+            return current;
+        if (!File.Exists(current))
+            return legacy;
+        return File.GetLastWriteTimeUtc(legacy) > File.GetLastWriteTimeUtc(current) ? legacy : current;
+    }
+
     /// <summary>Esito dell'importazione del tunnel di RdpManager: riuscita (o già configurata).</summary>
-    public static string MigratedFile(string commonAppData) => Path.Combine(DataFolder(commonAppData), "migrato.txt");
+    public static string MigratedFile(string commonAppData) => DataFile(commonAppData, "migrato.txt");
     /// <summary>Esito dell'importazione: non riuscita, stato di prima ripristinato.</summary>
-    public static string MigrationFailedFile(string commonAppData) => Path.Combine(DataFolder(commonAppData), "migrazione-fallita.txt");
+    public static string MigrationFailedFile(string commonAppData) => DataFile(commonAppData, "migrazione-fallita.txt");
     /// <summary>Il profilo del tunnel di marshmelloVPN: lo leggono solo SYSTEM e amministratori, ma che ci sia si vede.</summary>
-    public static string ProfileFile(string commonAppData) => Path.Combine(DataFolder(commonAppData), "vpn.conf");
+    public static string ProfileFile(string commonAppData) => DataFile(commonAppData, "vpn.conf");
+
+    /// <summary>
+    /// Il servizio di marshmelloVPN che c'è sul PC: quello nuovo, o quello vecchio se manca; se ci sono tutti e due vale il
+    /// nuovo. Null se non c'è nessuno; il gestore dei servizi che non risponde solleva l'eccezione.
+    /// </summary>
+    private static string? FindService(IVpnServiceControl control)
+    {
+        if (control.Exists(ServiceName))
+            return ServiceName;
+        return control.Exists(LegacyServiceName) ? LegacyServiceName : null;
+    }
+
+    /// <summary>Il servizio di marshmelloVPN (nome vero, per i testi a video); null se non c'è o il gestore non risponde.</summary>
+    public static string? InstalledServiceName(IVpnServiceControl control)
+    {
+        try
+        {
+            return FindService(control);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Il servizio di marshmelloVPN c'è (vero), non c'è (falso) o il gestore dei servizi non risponde (null).</summary>
     public static bool? Detect(IVpnServiceControl control, Action<string>? log = null)
     {
         try
         {
-            return control.Exists(ServiceName);
+            return FindService(control) is not null;
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
@@ -150,18 +215,31 @@ public static class MarshmelloVpnInstall
         }
     }
 
+    /// <summary>L'eseguibile di marshmelloVPN dentro <paramref name="dir"/>: quello nuovo, o quello vecchio se c'è solo lui.</summary>
+    private static string? ExeIn(string dir, Func<string, bool> exists)
+    {
+        foreach (var name in new[] { ExeName, LegacyExeName })
+        {
+            var path = Path.Combine(dir, name);
+            if (exists(path))
+                return path;
+        }
+        return null;
+    }
+
     /// <summary>
-    /// Il programma di marshmelloVPN: dalla cartella della chiave di disinstallazione o, se manca, da quella predefinita
-    /// (<c>%ProgramFiles%\RdpManager VPN</c>). Null se non c'è.
+    /// Il programma di marshmelloVPN: dalla cartella della chiave di disinstallazione (stesso AppId delle 2.x e della 3.0)
+    /// o, se manca, da quelle predefinite (<c>%ProgramFiles%\marshmelloVPN</c>, poi <c>%ProgramFiles%\RdpManager VPN</c>).
+    /// In ogni cartella vale l'eseguibile che c'è. Null se non c'è.
     /// </summary>
     public static string? ClientExe(Func<string?>? installLocation = null, Func<string, bool>? exists = null)
     {
         exists ??= File.Exists;
-        var dir = (installLocation ?? InstallLocation)();
-        if (dir is { Length: > 0 } && exists(Path.Combine(dir, ExeName)))
-            return Path.Combine(dir, ExeName);
-        var fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RdpManager VPN", ExeName);
-        return exists(fallback) ? fallback : null;
+        if ((installLocation ?? InstallLocation)() is { Length: > 0 } dir && ExeIn(dir, exists) is { } found)
+            return found;
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        return ExeIn(Path.Combine(programFiles, "marshmelloVPN"), exists)
+               ?? ExeIn(Path.Combine(programFiles, "RdpManager VPN"), exists);
     }
 
     /// <summary>Legge stato.txt di marshmelloVPN (stesso formato del tunnel integrato); null se manca o è rovinato.</summary>
@@ -233,7 +311,7 @@ public static class MarshmelloVpnInstall
     {
         try
         {
-            return control.Query(ServiceName);
+            return control.Query(FindService(control) ?? ServiceName);
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
@@ -261,7 +339,7 @@ public static class MarshmelloVpnInstall
         }
     }
 
-    /// <summary>Passa un file di configurazione a marshmelloVPN (<c>RdpManagerVpn.exe --configura file</c>, contratto §2-3).</summary>
+    /// <summary>Passa un file di configurazione a marshmelloVPN (<c>marshmelloVPN.exe --configura file</c>, contratto §2-3).</summary>
     public static bool Configure(string file, Action<string>? log = null)
     {
         if (ClientExe() is not { } exe)

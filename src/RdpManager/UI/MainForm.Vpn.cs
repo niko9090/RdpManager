@@ -99,7 +99,7 @@ public sealed partial class MainForm
 
     /// <summary>
     /// marshmelloVPN installata e file con la sezione VPN: qui si importa il resto (server, account) e la VPN la configura
-    /// marshmelloVPN (<c>RdpManagerVpn.exe --configura file</c>). Null = niente marshmelloVPN o file senza VPN: import normale.
+    /// marshmelloVPN (<c>marshmelloVPN.exe --configura file</c>). Null = niente marshmelloVPN o file senza VPN: import normale.
     /// </summary>
     private async Task<ConfigImportReport?> ImportWithClientAsync(string path)
     {

@@ -535,7 +535,7 @@ acceso; per la scheda Tailscale serve Tailscale installato e connesso (e, per il
 ## marshmelloVPN (la VPN) è un programma a parte
 
 Dalla 1.21 la VPN per Windows è **marshmelloVPN**, un programma con repository e aggiornamenti suoi:
-**https://github.com/niko9090/marshmelloVPN** (installer `RdpManagerVPN-Setup.exe` nell'
+**https://github.com/niko9090/marshmelloVPN** (installer `marshmelloVPN-Setup.exe`, o `RdpManagerVPN-Setup.exe` nelle release fino alla 2.x, nell'
 [ultima release](https://github.com/niko9090/marshmelloVPN/releases/latest), istruzioni, file `.rdpmconfig`, pacchetto per
 NAS Synology). Si aggiorna da sola e non si ferma più quando si aggiorna RdpManager. Le release di RdpManager non allegano
 più l'installer VPN: le note rimandano a quella pagina.
@@ -545,13 +545,13 @@ stesso profilo e lo stesso indirizzo, senza domande:
 
 1. all'avvio (e ogni 4 ore) RdpManager controlla: c'è il vecchio servizio, c'è la sua configurazione
    (`%ProgramData%\RdpManager\vpn\RdpManager.conf`), marshmelloVPN non c'è (o c'è ma senza un tunnel suo: né
-   `migrato.txt` né `vpn.conf` in `%ProgramData%\RdpManagerVPN`), il tunnel integrato ha parlato col server negli ultimi
+   `migrato.txt` né `vpn.conf` in `%ProgramData%\marshmelloVPN`, o `RdpManagerVPN` per le 2.x), il tunnel integrato ha parlato col server negli ultimi
    minuti (o è acceso ma non ci parla da più di 24 ore) e non c'è un tentativo fallito nelle ultime 24 ore
    → avvia il vecchio servizio con `--migra` (`sc start RdpManagerVpn --migra`, permesso che gli utenti hanno già; se il servizio
    era acceso prima lo ferma, perché Windows non passa argomenti a un servizio già avviato);
 2. il servizio, con esattamente `--migra`, lancia `RdpManager.exe --vpn-migra` come processo SYSTEM separato e continua a
    tenere acceso il tunnel;
-3. `--vpn-migra` scarica `RdpManagerVPN-Setup.exe` e `SHA256SUMS.txt` **solo** da
+3. `--vpn-migra` scarica `marshmelloVPN-Setup.exe` (se la release non lo elenca, `RdpManagerVPN-Setup.exe`) e `SHA256SUMS.txt` **solo** da
    `https://github.com/niko9090/marshmelloVPN/releases/latest/download/…` (indirizzi fissi nel programma, mai presi da argomenti)
    in `%ProgramData%\RdpManager\vpn\migra` (cartella solo per SYSTEM e amministratori), controlla lo SHA256 e avvia
    l'installer con `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /MIGRA=1`. L'installer importa il profilo, ferma il vecchio tunnel e

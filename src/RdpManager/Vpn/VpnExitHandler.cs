@@ -4,11 +4,11 @@ namespace RdpManager.Vpn;
 
 /// <summary>
 /// Cosa fare della VPN quando RdpManager esce davvero. La VPN integrata (servizio «RdpManagerVpn») si spegne; se è
-/// installata marshmelloVPN col suo programma (servizio «RdpManagerVpnClient», dal suo installer) non si tocca: la gestisce lei.
+/// installata marshmelloVPN col suo programma (servizio «marshmelloVPN», o «RdpManagerVpnClient» nelle 2.x, dal suo installer) non si tocca: la gestisce lei.
 /// </summary>
 public sealed class VpnExitHandler(IWireGuardTunnel tunnel, IVpnServiceControl control, Action<string>? log = null)
 {
-    /// <summary>Nome del servizio che registra l'installer di marshmelloVPN (repository marshmelloVPN, contratto §3).</summary>
+    /// <summary>Nome del servizio (dalla 3.0.0) che registra l'installer di marshmelloVPN (repository marshmelloVPN, contratto §3).</summary>
     public const string ClientServiceName = MarshmelloVpnInstall.ServiceName;
 
     /// <summary>Vero se marshmelloVPN è installata col suo programma (nel dubbio sì: la VPN non si spegne).</summary>

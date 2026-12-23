@@ -139,7 +139,7 @@ internal sealed class NetworkScanForm : TouchForm
         {
             var control = new Vpn.ScControl();
             var status = Vpn.MarshmelloVpnInstall.IsInstalled(control)
-                ? control.Query(Vpn.MarshmelloVpnInstall.ServiceName) == Vpn.TunnelState.Acceso
+                ? control.Query(Vpn.MarshmelloVpnInstall.InstalledServiceName(control) ?? Vpn.MarshmelloVpnInstall.ServiceName) == Vpn.TunnelState.Acceso
                     ? Vpn.MarshmelloVpnInstall.ReadStatus(Vpn.MarshmelloVpnInstall.StatusFile(Vpn.MarshmelloVpnInstall.CommonAppData))
                     : null
                 : MainForm.CreateTunnel().Dettagli;
