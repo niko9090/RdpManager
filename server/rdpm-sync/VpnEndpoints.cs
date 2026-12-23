@@ -71,6 +71,31 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
     /// <summary>La richiesta passa dalla VPN (vedi <see cref="FromVpn(IPAddress?)"/>).</summary>
     public bool FromVpn(HttpContext ctx) => FromVpn(options.ConnectionAddress(ctx));
 
+    /// <summary>Il messaggio di <c>GET /v1/vpn/hosts</c> da fuori (<c>403 vpn_required</c>).</summary>
+    public const string HostsOnlyFromVpn = "I nomi dei PC si leggono solo dalla VPN.";
+
+    /// <summary>
+    /// I PC per il file hosts del PC con l'indirizzo <paramref name="remote"/> (10.66.0.N, anche scritto come IPv6): i PC
+    /// gestiti del suo stesso account, lui compreso, in ordine di nome. Vuoto se l'indirizzo non è di un PC gestito (un peer
+    /// messo a mano, un indirizzo libero o fuori dalla VPN). Mai i PC degli altri account né i peer messi a mano.
+    /// </summary>
+    public IReadOnlyList<(string Name, string Address)> HostsFor(IPAddress? remote)
+    {
+        if (remote is null)
+            return [];
+        if (remote.IsIPv4MappedToIPv6)
+            remote = remote.MapToIPv4();
+        if (NormalizeAddress(remote.ToString()) is not { } address)
+            return [];
+        var devices = store.ListDevices();
+        if (devices.FirstOrDefault(d => d.Id != 0 && d.Address == address) is not { } me)
+            return [];
+        return devices.Where(d => d.Id != 0 && d.AccountId == me.AccountId)
+            .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(d => (d.Name, d.Address))
+            .ToList();
+    }
+
     /// <summary>Soglia massima dei giorni senza contatto (dieci anni).</summary>
     public const int MaxExpiryDays = 3650;
     /// <summary>Nome dell'impostazione salvata dalla plancia (vale più di RDPM_SYNC_VPN_EXPIRY_DAYS).</summary>
@@ -406,6 +431,29 @@ public sealed partial class VpnEndpoints(SyncOptions options, Store store, IWire
                     fixedIp = d.FixedIp,
                     expiresUtc = d.ExpiresUtc,
                 }),
+            });
+        });
+
+        // Per marshmelloVPN (dalla 1.6): i nomi dei PC per il file hosts, che scrive il suo servizio (SYSTEM). Senza token:
+        // chi chiede si riconosce dall'indirizzo vero della connessione nel tunnel (come per l'elenco: mai X-Forwarded-For, e
+        // 10.66.0.1 non conta), che WireGuard lega alla chiave del PC. Riceve solo i PC del suo account, sé compreso. Da fuori
+        // 403 vpn_required, con «vpnRequired» come l'elenco. Una sola lettura del database: nessun limite di tentativi.
+        app.MapGet("/v1/vpn/hosts", (HttpContext ctx) =>
+        {
+            if (!FromVpn(ctx))
+                return Results.Json(new
+                {
+                    error = "vpn_required",
+                    message = HostsOnlyFromVpn,
+                    currentEtag = (string?)null,
+                    retryAfterSeconds = (int?)null,
+                    vpnRequired = true,
+                }, statusCode: StatusCodes.Status403Forbidden);
+            if (!Enabled)
+                return SyncApp.Err(503, "vpn_disabled", "La marshmelloVPN automatica non è attiva su questo server.");
+            return Results.Json(new
+            {
+                hosts = HostsFor(options.ConnectionAddress(ctx)).Select(h => new { name = h.Name, address = h.Address }),
             });
         });
 

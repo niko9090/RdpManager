@@ -25,6 +25,7 @@
 - Conta l'indirizzo vero della connessione, mai l'intestazione X-Forwarded-For: chi passa dal proxy HTTPS è sempre «da fuori», qualunque cosa scriva.
 - Ogni account vede solo i suoi PC: l'elenco per le app ha solo i PC dell'account con cui si è fatto l'accesso, anche per un amministratore, e niente peer messi a mano. Nella plancia web chi non è amministratore vede solo i suoi PC; gli amministratori li vedono tutti, per gestirli.
 - Accesso, registrazione, documento, i PC del proprio account, file, collegamento via HTTPS e `/health` restano uguali da fuori. Nessuna impostazione nuova. Prima vanno aggiornate le app, poi il server.
+- Nuovo `GET /v1/vpn/hosts`, per marshmelloVPN: i nomi e gli indirizzi dei PC per il file hosts, senza token e solo dalla VPN. Il server riconosce il PC dal suo indirizzo nel tunnel e gli dà solo i PC del suo account, lui compreso; un indirizzo che non è di un PC gestito riceve un elenco vuoto. Da fuori, e dal server stesso, `403 vpn_required`.
 
 **Server rdpm-sync 1.6.0: account separati anche nella rete**
 - I PC di account diversi non si raggiungono più fra loro dentro la VPN; quelli dello stesso account sì.

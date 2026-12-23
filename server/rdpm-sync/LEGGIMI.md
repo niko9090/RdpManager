@@ -98,6 +98,10 @@ Da salvare nelle copie di riserva (Hyper Backup): `./data/rdpm-sync.db` e `/volu
   impostare `ASPNETCORE_FORWARDEDHEADERS_ENABLED`:** con `true` ASP.NET prende l'indirizzo da `X-Forwarded-For`, che
   chiunque può scrivere, e una richiesta da Internet passerebbe per un PC della VPN. Il server lo scrive nel registro
   all'avvio.
+- **Nomi per il file hosts (dalla 1.6):** `GET /v1/vpn/hosts`, senza token e solo dalla VPN, dà a un PC i nomi e gli
+  indirizzi dei PC del suo account (lui compreso): marshmelloVPN li scrive nel file hosts invece di prenderli da un file
+  che ogni utente del PC può cambiare. Il PC si riconosce dal suo indirizzo nel tunnel, che WireGuard lega alla sua
+  chiave. Da fuori, e da `10.66.0.1`, `403`; un peer messo a mano riceve un elenco vuoto.
 - **La plancia web è in HTTP**, protetta solo dal tunnel: la pagina di accesso dice di aprirla solo dall'app (pulsante
   «Amministrazione», che controlla la VPN prima di aprirla) e di scrivere la password solo con la VPN accesa. Non salvare
   `http://10.66.0.1:8787/vpn` nei preferiti: aperto con la VPN spenta, su un'altra rete, risponderebbe chiunque abbia

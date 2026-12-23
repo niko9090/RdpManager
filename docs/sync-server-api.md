@@ -277,11 +277,11 @@ Una richiesta arriva **dalla VPN** se l'indirizzo della connessione TCP (quello 
 proxy HTTPS arriva da `127.0.0.1` o dalla rete di Docker (`172.16.0.0/12`), quindi è sempre «da fuori», qualunque
 intestazione mandi. Con `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` invece ASP.NET prende l'indirizzo da `X-Forwarded-For`
 e la regola non vale più: il server lo scrive nel registro all'avvio, e la variabile va tolta.
-- Solo dalla VPN: l'elenco di `GET /v1/vpn/overview` e la plancia web, cioè ogni percorso `/vpn…` (accesso in GET e POST,
-  `/vpn/entra`, `/vpn`, tutte le POST di modifica, uscita). Da fuori la plancia risponde `403` con una pagina «La plancia
-  si apre solo da un PC o da un telefono con la VPN accesa.», senza modulo di accesso né elenco, e prima di guardare
-  cookie, codici o password: non conta fra i tentativi sbagliati, un codice di `/v1/web/link` non si consuma e una
-  sessione resta valida.
+- Solo dalla VPN: l'elenco di `GET /v1/vpn/overview`, `GET /v1/vpn/hosts` (qui sotto) e la plancia web, cioè ogni
+  percorso `/vpn…` (accesso in GET e POST, `/vpn/entra`, `/vpn`, tutte le POST di modifica, uscita). Da fuori la plancia
+  risponde `403` con una pagina «La plancia si apre solo da un PC o da un telefono con la VPN accesa.», senza modulo di
+  accesso né elenco, e prima di guardare cookie, codici o password: non conta fra i tentativi sbagliati, un codice di
+  `/v1/web/link` non si consuma e una sessione resta valida.
 - Uguale da dentro e da fuori: login, registrazione, sessione, uscita, password, documento, `GET`/`POST`/`DELETE` e
   rinomina/sposta di `/v1/vpn/devices` (solo i PC dell'account), `POST /v1/web/link`, file, relay. `/health` risponde
   da fuori, ma senza il testo della separazione (vedi sopra).
@@ -306,6 +306,23 @@ e la regola non vale più: il server lo scrive nel registro all'avvio, e la vari
     dell'account.
 - «Amministrazione» nell'app si apre solo se in quel momento la scheda della VPN del PC ha un indirizzo `10.66.0.N`;
   altrimenti non chiede nemmeno il codice di `POST /v1/web/link`.
+
+### Nomi per il file hosts: `GET /v1/vpn/hosts` (senza login, solo dalla VPN; dalla 1.6)
+Per marshmelloVPN per Windows, il cui servizio (SYSTEM) scrive i nomi `.vpn` nel file hosts: li chiede al server invece
+di leggerli da un file che ogni utente del PC può cambiare.
+- Senza token: un `Authorization` mandato lo stesso non conta. Il server riconosce il PC dall'indirizzo vero della
+  connessione nel tunnel (`10.66.0.N`, stessa regola di «Solo dalla VPN»: mai `X-Forwarded-For`, e `10.66.0.1` non
+  conta), che WireGuard lega alla chiave del PC.
+- `200 {"hosts":[{"name":"Ufficio","address":"10.66.0.2"},{"name":"Casa","address":"10.66.0.3"}]}`: i PC gestiti dello
+  **stesso account** del PC che chiede, lui compreso, in ordine di nome (senza distinguere maiuscole); `address` senza
+  `/32`. Mai i PC di altri account né i peer messi a mano in `wg0.conf`. Un PC spostato di account
+  (`…/sposta`) compare subito nell'elenco del nuovo account e sparisce da quello vecchio.
+- Un indirizzo della VPN che non è di un PC gestito (un peer messo a mano, un indirizzo libero): `200 {"hosts":[]}`.
+- Da fuori, e dal server stesso: `403` con l'errore solito più `vpnRequired`, come l'elenco:
+  `{"error":"vpn_required","message":"I nomi dei PC si leggono solo dalla VPN.","currentEtag":null,"retryAfterSeconds":null,"vpnRequired":true}`.
+- `503 vpn_disabled` se il server non gestisce WireGuard.
+- Nessun limite di tentativi: è una sola lettura del database, e non dice niente a chi non è già nel tunnel con la
+  chiave di un PC.
 
 ### VPN via HTTPS: `GET /v1/vpn/relay` (WebSocket, senza login; dalla 1.3)
 Collegamento di riserva per le reti che bloccano WireGuard in UDP (protocollo «relay» versione 1): il client manda gli stessi
