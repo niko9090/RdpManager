@@ -81,7 +81,21 @@ public class WireGuardServerPackageTests
         Assert.Contains("${WG_ENDPOINT:?", add); // obbligatorio, nessun predefinito
         Assert.Contains("wg syncconf", add);
         Assert.Contains("10.66.0.", add);
-        foreach (var name in new[] { "aggiungi-pc.sh", "elenca-pc.sh", "rimuovi-pc.sh", "prima-generazione.sh" })
+        foreach (var name in new[] { "aggiungi-pc.sh", "elenca-pc.sh", "rimuovi-pc.sh", "prima-generazione.sh", "uscita-da-casa.sh", "isola-account.sh" })
             Assert.DoesNotContain("\r", Read("scripts", name));
+    }
+
+    [Fact]
+    public void Iptables_aspetta_il_lock_e_la_separazione_parte_dopo_i_tunnel()
+    {
+        // Senza -w un iptables che trova il lock occupato esce subito: in un PostUp, wg-quick toglie il tunnel.
+        foreach (var file in new[] { new[] { "config", "wg0.conf.modello" }, new[] { "scripts", "uscita-da-casa.sh" } })
+            foreach (var line in Read(file).Split('\n').Where(l => !l.TrimStart().StartsWith('#')))
+                Assert.DoesNotMatch(@"iptables-legacy(?!-restore)(?! -w 5 )", line);
+
+        // Nello script i comandi sono "$IPT" e "$RESTORE".
+        Assert.DoesNotMatch(@"""\$(IPT|RESTORE)""(?! -w 5 )", Read("scripts", "isola-account.sh"));
+        Assert.Contains("dependencies.d/init-services", Read("Dockerfile"));
+        Assert.DoesNotContain("dependencies.d/base", Read("Dockerfile"));
     }
 }

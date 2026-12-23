@@ -232,28 +232,37 @@ Per un server con i contenitori creati a mano con podman, senza compose. I nomi 
 di questo LEGGIMI: se i tuoi contenitori si chiamano diversamente, cambiali nei comandi. Senza questi passi rdpm-sync
 1.6 scrive le regole ma nessuno le applica, e gli account si vedono fra loro come prima.
 
-1. **Immagine di `wireguard`.** Dalla copia del repository:
+1. **`wg0.conf` di prima.** Se le righe `PostUp`/`PostDown` hanno `iptables-legacy` senza `-w 5`, aggiungilo (le righe
+   che l'hanno già restano come sono):
+
+       sed -i '/^Post/ s/iptables-legacy -\([^w]\)/iptables-legacy -w 5 -\1/g' <cartella della configurazione>/wg0.conf
+
+   Senza, un `PostUp` che trova occupato il lock di iptables (lo prende anche il servizio della separazione) fallisce e
+   `wg-quick` toglie il tunnel.
+2. **Immagine di `wireguard`.** Dalla copia del repository:
    `podman build -t rdpm-wireguard server/wireguard-synology`. L'immagine ha in più il servizio `svc-rdpm-isola`, che
-   applica le regole. Ricrea il contenitore `wireguard` da questa immagine con le stesse opzioni di prima (rete,
+   applica le regole e parte dopo il servizio s6 `init-services` dell'immagine di base: se quella non l'ha, la build si
+   ferma. Ricrea il contenitore `wireguard` da questa immagine con le stesse opzioni di prima (rete,
    porte, `NET_ADMIN`, la cartella della configurazione in `/config`).
-2. **Cartella `run` condivisa.** La stessa cartella dell'host va montata in tutti e due i contenitori su
+3. **Cartella `run` condivisa.** La stessa cartella dell'host va montata in tutti e due i contenitori su
    `/var/run/wireguard`: lì c'è il socket di wireguard-go e lì rdpm-sync scrive `rdpm-isola.regole` e il contenitore
    `wireguard` risponde in `rdpm-isola.applicato`. Per esempio `-v <cartella>/run:/var/run/wireguard` in
    `podman run` di tutti e due. Con due cartelle diverse le regole non arrivano mai.
-3. **`rdpm-sync`.** Ricrealo dopo `wireguard`, con `--network container:wireguard`, la cartella `run` del punto 2 e
+4. **`rdpm-sync`.** Ricrealo dopo `wireguard`, con `--network container:wireguard`, la cartella `run` del punto 3 e
    l'immagine 1.6.
-4. **Controllo delle regole**, dentro `wireguard`:
+5. **Controllo delle regole**, dentro `wireguard`:
    - `podman exec wireguard iptables-legacy -w 5 -S RDPM-ISOLA` elenca la catena: la prima riga è
-     `-N RDPM-ISOLA`, poi le regole (`-A RDPM-ISOLA …`), in fondo `-o wg0 -j DROP` e i DROP delle reti;
+     `-N RDPM-ISOLA`, poi le regole (`-A RDPM-ISOLA …`), verso la fine i DROP delle reti, per ultima `-o wg0 -j DROP`;
    - `podman exec wireguard iptables-legacy -w 5 -S FORWARD | sed -n 2p` deve dare
      `-A FORWARD -i wg0 -j RDPM-ISOLA`, cioè il salto in cima a FORWARD.
-5. **Condizione di fine deploy: `/health`.** Dal server stesso, nella rete dei contenitori (`rdpm-sync` non ha `curl`,
+6. **Condizione di fine deploy: `/health`.** Dal server stesso, nella rete dei contenitori (`rdpm-sync` non ha `curl`,
    `wireguard` sì):
    `podman exec wireguard curl -fsS http://127.0.0.1:8787/health`. Il deploy è finito solo se `isolation` ha
    `"applied":true`, `"current":true` e `"text":"separazione applicata"`. Ogni altro testo dice cosa manca: «rete di casa
    sconosciuta» (imposta `RDPM_VPN_HOME_NET`), «contiene la rete della VPN» (scrivi le sottoreti vere), «non applicata»
-   col motivo (guarda il registro di `wireguard`: `podman logs wireguard`).
-6. **Il registro di `rdpm-sync`** non deve avere, dopo 5 minuti, righe «VPN: la separazione fra account non è a posto».
+   col motivo (guarda il registro di `wireguard`: `podman logs wireguard`; «righe non ammesse nel file delle regole»
+   vuol dire che il file non viene da questo rdpm-sync).
+7. **Il registro di `rdpm-sync`** non deve avere, dopo 5 minuti, righe «VPN: la separazione fra account non è a posto».
 
 **Da verificare sul server (non cambiato in questa versione):** rdpm-sync si fida di `X-Forwarded-For` solo dal
 loopback e da `172.16.0.0/12` (la rete di Docker), per sapere l'indirizzo vero dei client nei limiti dei tentativi

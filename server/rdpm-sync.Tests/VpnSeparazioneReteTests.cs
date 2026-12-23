@@ -154,6 +154,7 @@ public sealed class VpnSeparazioneReteTests : IDisposable
     [Theory]
     [InlineData("PostUp = iptables-legacy -A FORWARD -i %i -j ACCEPT; iptables-legacy -t nat -A POSTROUTING -s 10.66.0.0/24 -d 192.0.2.0/24 -o eth0 -j MASQUERADE", "192.0.2.0/24")]
     [InlineData("PostUp = iptables-legacy -t nat -A POSTROUTING -s 10.66.0.0/24 -d 192.0.2.0/24 -o eth0 -j MASQUERADE; iptables-legacy -t nat -A POSTROUTING -s 10.66.0.0/24 -o eth0 -j MASQUERADE", "192.0.2.0/24")]
+    [InlineData("PostUp = iptables-legacy -w 5 -A FORWARD -i %i -j ACCEPT; iptables-legacy -w 5 -t nat -A POSTROUTING -s 10.66.0.0/24 -d 192.0.2.0/24 -o eth0 -j MASQUERADE", "192.0.2.0/24")]
     [InlineData("PostUp = iptables-legacy -A FORWARD -i %i -j ACCEPT", "")]
     [InlineData("PostUp = iptables-legacy -t nat -A POSTROUTING -s 10.66.0.0/24 -d __RETE_LAN__ -o eth0 -j MASQUERADE", "")]
     [InlineData("# PostUp = iptables-legacy -t nat -A POSTROUTING -s 10.66.0.0/24 -d 198.51.100.0/24 -o eth0 -j MASQUERADE", "")]

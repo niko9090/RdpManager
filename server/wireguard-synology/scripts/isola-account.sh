@@ -4,11 +4,17 @@
 # rdpm-sync non ha capability e non tocca iptables: a ogni cambio dei PC scrive, in un colpo solo,
 # /var/run/wireguard/rdpm-isola.regole, cioè la catena RDPM-ISOLA per «iptables-legacy-restore --noflush».
 # Questo ciclo, ogni 5 secondi:
-#  - se il file è cambiato (impronta SHA-256) o in FORWARD manca il salto, applica le regole e mette, una volta
-#    sola, in cima a FORWARD il salto «-i wg0 -j RDPM-ISOLA»;
+#  - controlla che il file abbia solo le righe che rdpm-sync scrive (catena RDPM-ISOLA, indirizzi IPv4, ACCEPT e DROP):
+#    se c'è altro non applica niente e scrive l'errore. rdpm-sync è la parte esposta a Internet, il contenitore ha
+#    NET_ADMIN: da quel file non deve poter passare nient'altro;
+#  - se il file è cambiato (impronta SHA-256), se il salto «-i wg0 -j RDPM-ISOLA» non è la prima regola di FORWARD o se
+#    la catena non ha le regole del file (cambiata a mano), applica le regole e mette il salto in cima a FORWARD, una
+#    volta sola, nello stesso restore: legacy-restore cambia la tabella in un colpo solo;
 #  - scrive in rdpm-isola.applicato l'esito, l'impronta del file applicato e l'ora: rdpm-sync li mostra in /health.
 # Senza il file non fa niente e tutto resta com'era. Nel contenitore «wireguard» lo avvia s6 (servizio
-# svc-rdpm-isola, vedi il Dockerfile); scrive nel registro del contenitore solo quando cambia qualcosa.
+# svc-rdpm-isola, dopo il tunnel: vedi il Dockerfile); scrive nel registro del contenitore solo quando cambia qualcosa.
+# Ogni comando iptables aspetta il lock di xtables fino a 5 secondi (-w 5): mai un PostUp di wg-quick fallito per colpa
+# di questo ciclo, e mai un giro perso per colpa di un PostUp.
 #
 # Variabili, tutte facoltative: RDPM_ISOLA_DIR (cartella condivisa), RDPM_ISOLA_IFACE (wg0), RDPM_ISOLA_OGNI
 # (secondi fra un giro e l'altro), RDPM_ISOLA_RIPROVA (secondi prima di riprovare regole che non entrano),
@@ -21,6 +27,7 @@ RIPROVA="${RDPM_ISOLA_RIPROVA:-60}"
 IPT="${RDPM_ISOLA_IPTABLES:-iptables-legacy}"
 RESTORE="${RDPM_ISOLA_RESTORE:-iptables-legacy-restore}"
 CATENA=RDPM-ISOLA
+SALTO="-A FORWARD -i $IFACE -j $CATENA"
 REGOLE="$DIR/rdpm-isola.regole"
 APPLICATO="$DIR/rdpm-isola.applicato"
 COPIA="${TMPDIR:-/tmp}/rdpm-isola.$$"
@@ -39,19 +46,61 @@ scrivi_stato() {
   } > "$APPLICATO.tmp" && mv -f "$APPLICATO.tmp" "$APPLICATO"
 }
 
-salto_presente() {
-  "$IPT" -C FORWARD -i "$IFACE" -j "$CATENA" 2>/dev/null
+# Solo le righe che rdpm-sync scrive: commenti, *filter, la dichiarazione della catena, COMMIT e
+# «-A RDPM-ISOLA» con -s/-d IPv4/prefisso, -o <scheda>, -p udp|tcp --dport 53, -m conntrack, -j ACCEPT|DROP.
+# 0 = il file va bene; altrimenti in «errore» il motivo.
+righe_ammesse() {
+  estranee=$(grep -Ev \
+    -e '^#' \
+    -e '^$' \
+    -e '^\*filter$' \
+    -e "^:$CATENA - \[0:0\]$" \
+    -e '^COMMIT$' \
+    -e "^-A $CATENA( -[sd] [0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}| -o [A-Za-z0-9_.-]{1,15}| -p (udp|tcp) --dport 53| -m conntrack --ctstate RELATED,ESTABLISHED)* -j (ACCEPT|DROP)$" \
+    "$1")
+  case $? in
+    1) ;;
+    0) errore="righe non ammesse nel file delle regole, niente applicato: $(printf '%s\n' "$estranee" | head -n 1 | cut -c 1-80)"
+       return 1 ;;
+    *) errore="file delle regole non leggibile"
+       return 1 ;;
+  esac
+  if ! grep -qxF '*filter' "$1" || ! grep -qxF 'COMMIT' "$1"; then
+    errore="file delle regole senza *filter o COMMIT, niente applicato"
+    return 1
+  fi
+  return 0
 }
 
-# Applica la copia delle regole. Se il kernel non ha il modulo «conntrack» (succede su DSM), riprova con «state».
+# Il salto è la prima regola di FORWARD e la catena ha tante regole quante il file: se no, qualcuno l'ha cambiata.
+in_ordine() {
+  [ "$("$IPT" -w 5 -S FORWARD 2>/dev/null | sed -n 2p)" = "$SALTO" ] || return 1
+  attese=$(grep -c "^-A $CATENA " "$COPIA")
+  presenti=$("$IPT" -w 5 -S "$CATENA" 2>/dev/null | grep -c "^-A $CATENA ")
+  [ "$attese" = "$presenti" ]
+}
+
+# Le regole del file più, prima di COMMIT, il salto in cima a FORWARD: tolti prima quelli che ci sono già, dovunque
+# siano. Tutto in un restore, quindi non c'è mai un momento senza salto.
+prepara() {
+  salti=$("$IPT" -w 5 -S FORWARD 2>/dev/null | grep -cxF -- "$SALTO")
+  awk -v salti="${salti:-0}" -v regola="-i $IFACE -j $CATENA" '
+    $0 == "COMMIT" { for (i = 0; i < salti; i++) print "-D FORWARD " regola; print "-I FORWARD 1 " regola }
+    { print }
+  ' "$COPIA" > "$COPIA.pronta" || { errore="preparazione delle regole non riuscita"; return 1; }
+}
+
+# Applica la copia preparata. Se il kernel non ha il modulo «conntrack» (succede su DSM), riprova con «state».
 applica() {
-  if errore=$("$RESTORE" --noflush < "$COPIA" 2>&1); then
+  if errore=$("$RESTORE" -w 5 --noflush < "$COPIA.pronta" 2>&1); then
+    errore=""
     return 0
   fi
-  if grep -q -e '-m conntrack --ctstate' "$COPIA"; then
-    sed 's/-m conntrack --ctstate/-m state --state/' "$COPIA" > "$COPIA.state"
-    if "$RESTORE" --noflush < "$COPIA.state" > /dev/null 2>&1; then
+  if grep -q -e '-m conntrack --ctstate' "$COPIA.pronta"; then
+    sed 's/-m conntrack --ctstate/-m state --state/' "$COPIA.pronta" > "$COPIA.state"
+    if "$RESTORE" -w 5 --noflush < "$COPIA.state" > /dev/null 2>&1; then
       rm -f "$COPIA.state"
+      errore=""
       registra "modulo conntrack assente: uso -m state"
       return 0
     fi
@@ -70,15 +119,18 @@ while :; do
     adesso=$(date +%s)
     if [ "$impronta" = "$fallita" ] && [ $((adesso - quando)) -lt "$RIPROVA" ]; then
       : # le stesse regole non sono entrate da poco: si riprova più tardi
-    elif [ "$impronta" != "$ultima" ] || ! salto_presente; then
+    elif [ "$impronta" != "$ultima" ] || ! in_ordine; then
+      if [ "$impronta" = "$ultima" ]; then
+        registra "il salto non è in cima a FORWARD o la catena $CATENA è cambiata: riapplico"
+      fi
       errore=""
-      if applica && { salto_presente || errore=$("$IPT" -I FORWARD 1 -i "$IFACE" -j "$CATENA" 2>&1); }; then
+      if righe_ammesse "$COPIA" && prepara && applica && in_ordine; then
         ultima="$impronta"
         fallita=""
         scrivi_stato ok "$impronta"
         registra "regole applicate ($impronta)"
       else
-        messaggio=$(printf '%s\n' "${errore:-salto in FORWARD non inserito}" | head -n 1 | cut -c 1-200)
+        messaggio=$(printf '%s\n' "${errore:-salto in FORWARD non in cima dopo il restore}" | head -n 1 | cut -c 1-200)
         ultima=""
         fallita="$impronta"
         quando="$adesso"
@@ -86,7 +138,7 @@ while :; do
         registra "regole NON applicate: $messaggio (si riprova fra $RIPROVA secondi)"
       fi
     fi
-    rm -f "$COPIA"
+    rm -f "$COPIA" "$COPIA.pronta"
   fi
   if [ "${RDPM_ISOLA_UNA_VOLTA:-}" = 1 ]; then
     break

@@ -135,33 +135,58 @@ lo hanno acceso, quelli nuovi spento). Internet e l'uscita da casa restano come 
 
 Come funziona: rdpm-sync non ha capability e non tocca iptables. A ogni cambio dei PC scrive in `run/rdpm-isola.regole`
 la catena `RDPM-ISOLA` per `iptables-legacy-restore --noflush`. Nell'immagine c'è il servizio s6 `svc-rdpm-isola`
-(`scripts/isola-account.sh`): ogni 5 secondi, se il file è cambiato, applica le regole, mette una volta sola in cima a
-`FORWARD` il salto `-i wg0 -j RDPM-ISOLA` e scrive in `run/rdpm-isola.applicato` esito, impronta e ora. La catena:
+(`scripts/isola-account.sh`), che parte dopo gli init dell'immagine (dipendenza `init-services`, come i servizi `svc-*`
+di linuxserver; se l'immagine di base non l'ha, la build si ferma). Ogni 5 secondi:
+
+- se il file ha righe diverse da quelle che rdpm-sync scrive (la catena `RDPM-ISOLA` con indirizzi IPv4, `-o <scheda>`,
+  la porta 53, `conntrack`, `ACCEPT` e `DROP`), non applica niente e scrive l'errore («righe non ammesse nel file delle
+  regole»): rdpm-sync è esposto a Internet, questo contenitore ha `NET_ADMIN`, e da quel file non deve passare altro;
+- se il file è cambiato, se il salto `-i wg0 -j RDPM-ISOLA` non è la prima regola di `FORWARD` o se la catena non ha
+  tante regole quante il file (cambiata a mano), applica le regole e rimette il salto in cima, in un solo restore
+  (nel registro: «riapplico»);
+- scrive in `run/rdpm-isola.applicato` esito, impronta e ora.
+
+Ogni comando iptables del servizio aspetta il lock di iptables fino a 5 secondi (`-w 5`), e così le righe
+`PostUp`/`PostDown` del modello di `wg0.conf` e `scripts/uscita-da-casa.sh`: senza, un `PostUp` che trova il lock
+occupato fallisce e `wg-quick` toglie il tunnel. La catena:
 
 1. risposte di connessioni già aperte: passano;
 2. fra PC dello stesso account: passano;
-3. peer messi a mano in `wg0.conf` (non sono di nessun account): da loro e verso di loro passa tutto, come prima;
+3. peer messi a mano in `wg0.conf` (non sono di nessun account): da loro e verso di loro passa tutto, ma solo per il
+   primo indirizzo `/32` fra `10.66.0.2` e `10.66.0.254` dei loro `AllowedIPs`. Le altre reti di un peer (un router da
+   sito a sito) si fermano verso la rete di casa e verso i PC, come un PC di nessun account;
 4. se il DNS dei profili (`RDPM_VPN_DNS`) sta nella rete di casa, la porta 53 verso di lui passa per tutti;
-5. verso la rete di casa: solo i PC degli account col permesso;
+5. verso la rete di casa e verso le reti del contenitore: solo i PC degli account col permesso;
 6. fra PC della VPN negli altri casi, e verso la rete di casa senza permesso: fermi.
 
 La rete di casa è quella del NAT verso la LAN nelle righe `PostUp` di `config/wg0.conf` (`-d 192.0.2.0/24`, quella di
 `__RETE_LAN__`), oppure `RDPM_VPN_HOME_NET` di rdpm-sync. Il NAS si raggiunge anche dalla rete Docker del contenitore
-(il suo gateway, quando c'è l'uscita da casa): per chiudere anche quella scrivi in `RDPM_VPN_HOME_NET` la LAN e la
-sottorete Docker di `wireguard` (`docker network inspect`), separate da virgola. Se il kernel non ha il modulo `conntrack` lo script ripiega su
-`-m state`. Le connessioni già aperte quando si toglie un permesso restano finché non si chiudono: per tagliarle subito
-`docker restart wireguard`.
+(il suo gateway, quando c'è l'uscita da casa): rdpm-sync, che sta nella rete di `wireguard`, aggiunge da solo le
+sottoreti delle sue schede tranne `wg0` e `lo` (per esempio `172.18.0.0/16`), sempre, anche con `RDPM_VPN_HOME_NET`.
+Una rete che contiene `10.66.0.0/24` non si usa: lo dicono il registro di rdpm-sync e `/health`. Se il kernel non ha il
+modulo `conntrack` lo script ripiega su `-m state`. Le connessioni già aperte quando si toglie un permesso restano finché
+non si chiudono: per tagliarle subito `docker restart wireguard`.
 
-**Messa in opera** (una volta, con la 1.6 di rdpm-sync): ricostruisci l'immagine con lo stesso comando del punto 3
-(`docker-compose up -d --build`; il tunnel si ferma qualche secondo), poi ricrea `rdpm-sync` (vedi 6b). L'ordine non
+**Messa in opera** (una volta, con la 1.6 di rdpm-sync): se `config/wg0.conf` viene da un modello di prima, aggiungi
+`-w 5` ai suoi iptables (le righe che l'hanno già restano come sono; la regola nuova vale dal prossimo avvio del tunnel):
+
+    sudo sed -i '/^Post/ s/iptables-legacy -\([^w]\)/iptables-legacy -w 5 -\1/g' /volume1/docker/wireguard/config/wg0.conf
+    sudo grep '^Post' /volume1/docker/wireguard/config/wg0.conf             # ogni iptables-legacy seguito da -w 5
+
+Poi ricostruisci l'immagine con lo stesso comando del punto 3 (`docker-compose up -d --build`; il tunnel si ferma
+qualche secondo), poi ricrea `rdpm-sync` (vedi 6b). Con podman vedi `server/rdpm-sync/LEGGIMI.md`, «Messa in opera
+della 1.6 con podman». L'ordine non
 conta: senza la 1.6 di rdpm-sync il servizio non trova il file e non fa niente; senza l'immagine nuova rdpm-sync scrive
 il file ma nessuno lo applica, e tutto resta com'era. Controlli:
 
-    sudo /usr/local/bin/docker exec wireguard iptables-legacy -S FORWARD      # la prima regola dopo -P: -i wg0 -j RDPM-ISOLA
-    sudo /usr/local/bin/docker exec wireguard iptables-legacy -S RDPM-ISOLA
+    sudo /usr/local/bin/docker exec wireguard iptables-legacy -w 5 -S FORWARD | sed -n 2p   # -A FORWARD -i wg0 -j RDPM-ISOLA
+    sudo /usr/local/bin/docker exec wireguard iptables-legacy -w 5 -S RDPM-ISOLA
     sudo cat /volume1/docker/wireguard/run/rdpm-isola.applicato           # esito=ok
     sudo /usr/local/bin/docker logs wireguard 2>&1 | grep isola-account
-    curl -fsS http://127.0.0.1:8787/health                                 # "isolation":{"applied":true,"current":true,…}
+    sudo /usr/local/bin/docker exec wireguard curl -fsS http://127.0.0.1:8787/health   # "isolation":{"applied":true,"current":true,…,"text":"separazione applicata"}
+
+`/health` dalla porta pubblicata sull'host (`curl http://127.0.0.1:8787/health` sul NAS) arriva da fuori della rete del
+contenitore e dice solo `applied` e `current`; il testo, con il motivo, solo dall'interno come qui sopra.
 
 Per tornare indietro senza ricostruire: `RDPM_VPN_ISOLATION=0` nel `.env` di rdpm-sync e ricrea il contenitore (la
 catena resta vuota e tutti i PC si vedono come prima). Per togliere anche il salto: l'immagine di prima e

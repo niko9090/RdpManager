@@ -26,7 +26,7 @@
 **Server rdpm-sync 1.6.0: account separati anche nella rete**
 - I PC di account diversi non si raggiungono più fra loro dentro la VPN; quelli dello stesso account sì.
 - La rete di casa del server la raggiungono solo gli account col permesso «rete di casa». Lo cambia un amministratore dalla plancia web, nella tabella degli account. Gli account che c'erano già lo hanno acceso, così nessuno perde quello che aveva; quelli nuovi partono spenti.
-- Internet e l'uscita da casa restano come prima, e così i peer messi a mano in wg0.conf. Se il DNS dei profili sta nella rete di casa, resta raggiungibile per tutti.
+- Internet e l'uscita da casa restano come prima, e così i peer messi a mano in wg0.conf, per il loro indirizzo nella VPN (le altre reti dietro un peer no: vedi il LEGGIMI del server). Se il DNS dei profili sta nella rete di casa, resta raggiungibile per tutti.
 - Anche le reti delle schede di rdpm-sync (la rete dei contenitori, con il gateway verso l'host) le raggiungono solo gli account col permesso, sempre, anche con `RDPM_VPN_HOME_NET` impostata.
 - Una rete di casa che contiene la rete della VPN (per esempio `10.0.0.0/8`) non si usa, e il registro e `/health` lo dicono chiaro: vanno scritte le sottoreti vere.
 - Un indirizzo lasciato da un account non va a un altro account per 2 minuti, il tempo che le regole nuove siano applicate.
@@ -38,6 +38,11 @@
 - La migrazione del permesso «rete di casa» si fa in una transazione sola: se il server si ferma a metà, al riavvio si rifà da capo.
 - Il LEGGIMI del server ha la messa in opera con podman, con il controllo di `/health` come fine del deploy, e i limiti da sapere (connessioni già aperte, peer messi a mano con altre reti, LAN verso la VPN, ritorno alla 1.5).
 - Impostazioni nuove, facoltative: `RDPM_VPN_HOME_NET` (le reti di casa, se non si leggono da wg0.conf) e `RDPM_VPN_ISOLATION=0` per spegnere la separazione.
+
+**Contenitore wireguard per la 1.6.0**
+- Il contenitore applica solo le righe che rdpm-sync scrive (la catena `RDPM-ISOLA` con indirizzi IPv4, `ACCEPT` e `DROP`): con altro nel file non applica niente e `/health` lo dice.
+- Se il salto verso la catena non è più il primo di FORWARD, o la catena è cambiata a mano, entro 5 secondi il contenitore la rimette com'era.
+- Il servizio della separazione parte dopo i tunnel, e ogni iptables (anche nel modello di wg0.conf e nell'uscita da casa) aspetta il lock fino a 5 secondi invece di fallire: un PostUp non fa più cadere il tunnel. Per un wg0.conf di prima, il comando è nel LEGGIMI di wireguard.
 
 ## 1.26.2 (16/12/2026)
 
