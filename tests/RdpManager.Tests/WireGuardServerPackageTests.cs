@@ -95,7 +95,8 @@ public class WireGuardServerPackageTests
 
         // Nello script i comandi sono "$IPT" e "$RESTORE".
         Assert.DoesNotMatch(@"""\$(IPT|RESTORE)""(?! -w 5 )", Read("scripts", "isola-account.sh"));
-        Assert.Contains("dependencies.d/init-services", Read("Dockerfile"));
+        Assert.Contains("dependencies.d/svc-wireguard", Read("Dockerfile"));
+        Assert.Contains("test -d /etc/s6-overlay/s6-rc.d/svc-wireguard", Read("Dockerfile"));
         Assert.DoesNotContain("dependencies.d/base", Read("Dockerfile"));
     }
 }

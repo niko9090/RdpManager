@@ -9,16 +9,17 @@ RUN printf '#!/usr/bin/with-contenv bash\nmkdir -p /config/templates /config/cor
 ENV WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go
 # Separazione di rete fra account (rdpm-sync 1.6): il servizio s6 svc-rdpm-isola applica le regole che rdpm-sync
 # scrive in /var/run/wireguard (vedi scripts/isola-account.sh e LEGGIMI.md, 6d). Senza quel file non fa niente.
-# Parte dopo init-services, come i servizi svc-* di linuxserver, cioè dopo gli init dell'immagine che accendono i
-# tunnel. Se l'immagine di base non ha init-services la build si ferma qui: con una dipendenza sconosciuta s6 non
-# partirebbe e il contenitore resterebbe giù.
+# Parte dopo svc-wireguard, il servizio dell'immagine che accende i tunnel (wg-quick up, con i PostUp): il suo up finisce
+# sempre bene, anche con un tunnel giù, quindi la separazione parte comunque. Se l'immagine di base non ha svc-wireguard
+# la build si ferma qui: con una dipendenza sconosciuta s6 non partirebbe e il contenitore resterebbe giù. In più lo
+# script, prima del primo iptables, aspetta wg0 e poi altri 5 secondi.
 COPY scripts/isola-account.sh /usr/local/bin/isola-account.sh
-RUN { test -d /etc/s6-overlay/s6-rc.d/init-services \
-      || { echo "manca il servizio s6 init-services nell'immagine di base: controlla la dipendenza di svc-rdpm-isola" >&2; exit 1; }; } \
+RUN { test -d /etc/s6-overlay/s6-rc.d/svc-wireguard \
+      || { echo "manca il servizio s6 svc-wireguard nell'immagine di base: controlla la dipendenza di svc-rdpm-isola" >&2; exit 1; }; } \
  && sed -i 's/\r$//' /usr/local/bin/isola-account.sh \
  && chmod 755 /usr/local/bin/isola-account.sh \
  && mkdir -p /etc/s6-overlay/s6-rc.d/svc-rdpm-isola/dependencies.d /etc/s6-overlay/s6-rc.d/user/contents.d \
  && echo longrun > /etc/s6-overlay/s6-rc.d/svc-rdpm-isola/type \
  && printf '#!/usr/bin/with-contenv sh\nexec /usr/local/bin/isola-account.sh\n' > /etc/s6-overlay/s6-rc.d/svc-rdpm-isola/run \
  && chmod 755 /etc/s6-overlay/s6-rc.d/svc-rdpm-isola/run \
- && touch /etc/s6-overlay/s6-rc.d/svc-rdpm-isola/dependencies.d/init-services /etc/s6-overlay/s6-rc.d/user/contents.d/svc-rdpm-isola
+ && touch /etc/s6-overlay/s6-rc.d/svc-rdpm-isola/dependencies.d/svc-wireguard /etc/s6-overlay/s6-rc.d/user/contents.d/svc-rdpm-isola

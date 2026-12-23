@@ -241,8 +241,8 @@ di questo LEGGIMI: se i tuoi contenitori si chiamano diversamente, cambiali nei 
    `wg-quick` toglie il tunnel.
 2. **Immagine di `wireguard`.** Dalla copia del repository:
    `podman build -t rdpm-wireguard server/wireguard-synology`. L'immagine ha in più il servizio `svc-rdpm-isola`, che
-   applica le regole e parte dopo il servizio s6 `init-services` dell'immagine di base: se quella non l'ha, la build si
-   ferma. Ricrea il contenitore `wireguard` da questa immagine con le stesse opzioni di prima (rete,
+   applica le regole e parte dopo `svc-wireguard`, il servizio s6 dell'immagine di base che accende i tunnel: se quella
+   non l'ha, la build si ferma. Ricrea il contenitore `wireguard` da questa immagine con le stesse opzioni di prima (rete,
    porte, `NET_ADMIN`, la cartella della configurazione in `/config`).
 3. **Cartella `run` condivisa.** La stessa cartella dell'host va montata in tutti e due i contenitori su
    `/var/run/wireguard`: lì c'è il socket di wireguard-go e lì rdpm-sync scrive `rdpm-isola.regole` e il contenitore

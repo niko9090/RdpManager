@@ -11,14 +11,16 @@
 #    la catena non ha le regole del file (cambiata a mano), applica le regole e mette il salto in cima a FORWARD, una
 #    volta sola, nello stesso restore: legacy-restore cambia la tabella in un colpo solo;
 #  - scrive in rdpm-isola.applicato l'esito, l'impronta del file applicato e l'ora: rdpm-sync li mostra in /health.
-# Senza il file non fa niente e tutto resta com'era. Nel contenitore «wireguard» lo avvia s6 (servizio
-# svc-rdpm-isola, dopo il tunnel: vedi il Dockerfile); scrive nel registro del contenitore solo quando cambia qualcosa.
-# Ogni comando iptables aspetta il lock di xtables fino a 5 secondi (-w 5): mai un PostUp di wg-quick fallito per colpa
-# di questo ciclo, e mai un giro perso per colpa di un PostUp.
+# Senza il file non fa niente e tutto resta com'era. Nel contenitore «wireguard» lo avvia s6 (servizio svc-rdpm-isola,
+# dopo svc-wireguard che accende i tunnel: vedi il Dockerfile); scrive nel registro del contenitore solo quando cambia
+# qualcosa. Prima del primo comando iptables aspetta che ci sia wg0 e poi altri 5 secondi, così non prende il lock di
+# xtables mentre girano i PostUp. Ogni comando iptables aspetta il lock fino a 5 secondi (-w 5): mai un PostUp di wg-quick
+# fallito per colpa di questo ciclo, e mai un giro perso per colpa di un PostUp.
 #
 # Variabili, tutte facoltative: RDPM_ISOLA_DIR (cartella condivisa), RDPM_ISOLA_IFACE (wg0), RDPM_ISOLA_OGNI
 # (secondi fra un giro e l'altro), RDPM_ISOLA_RIPROVA (secondi prima di riprovare regole che non entrano),
-# RDPM_ISOLA_IPTABLES e RDPM_ISOLA_RESTORE (i comandi), RDPM_ISOLA_UNA_VOLTA=1 (un giro solo, per le prove).
+# RDPM_ISOLA_IPTABLES e RDPM_ISOLA_RESTORE (i comandi), RDPM_ISOLA_SCHEDE (dove guardare se c'è wg0, /sys/class/net),
+# RDPM_ISOLA_ATTESA (secondi dopo wg0 prima del primo iptables, 5), RDPM_ISOLA_UNA_VOLTA=1 (un giro solo, per le prove).
 
 DIR="${RDPM_ISOLA_DIR:-/var/run/wireguard}"
 IFACE="${RDPM_ISOLA_IFACE:-wg0}"
@@ -26,6 +28,8 @@ OGNI="${RDPM_ISOLA_OGNI:-5}"
 RIPROVA="${RDPM_ISOLA_RIPROVA:-60}"
 IPT="${RDPM_ISOLA_IPTABLES:-iptables-legacy}"
 RESTORE="${RDPM_ISOLA_RESTORE:-iptables-legacy-restore}"
+SCHEDE="${RDPM_ISOLA_SCHEDE:-/sys/class/net}"
+ATTESA="${RDPM_ISOLA_ATTESA:-5}"
 CATENA=RDPM-ISOLA
 SALTO="-A FORWARD -i $IFACE -j $CATENA"
 REGOLE="$DIR/rdpm-isola.regole"
@@ -72,6 +76,23 @@ righe_ammesse() {
   return 0
 }
 
+# Una volta sola, prima del primo comando iptables: aspetta che ci sia la scheda del tunnel e poi altri ATTESA secondi.
+# Un wg0.conf di prima ha i PostUp senza -w, che falliscono se trovano il lock occupato e fanno cadere il tunnel.
+pronto=""
+aspetta_tunnel() {
+  if [ -n "$pronto" ]; then
+    return 0
+  fi
+  if [ ! -e "$SCHEDE/$IFACE" ]; then
+    registra "aspetto la scheda $IFACE prima di toccare iptables"
+    while [ ! -e "$SCHEDE/$IFACE" ]; do
+      sleep 1
+    done
+  fi
+  sleep "$ATTESA"
+  pronto=1
+}
+
 # Il salto è la prima regola di FORWARD e la catena ha tante regole quante il file: se no, qualcuno l'ha cambiata.
 in_ordine() {
   [ "$("$IPT" -w 5 -S FORWARD 2>/dev/null | sed -n 2p)" = "$SALTO" ] || return 1
@@ -114,7 +135,7 @@ fallita=""
 quando=0
 while :; do
   # si lavora su una copia: rdpm-sync può sostituire il file in qualunque momento
-  if [ -f "$REGOLE" ] && cp "$REGOLE" "$COPIA" 2>/dev/null; then
+  if [ -f "$REGOLE" ] && aspetta_tunnel && cp "$REGOLE" "$COPIA" 2>/dev/null; then
     impronta=$(sha256sum "$COPIA" | cut -d ' ' -f 1)
     adesso=$(date +%s)
     if [ "$impronta" = "$fallita" ] && [ $((adesso - quando)) -lt "$RIPROVA" ]; then

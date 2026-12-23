@@ -45,7 +45,7 @@
 **Contenitore wireguard per la 1.6.0**
 - Il contenitore applica solo le righe che rdpm-sync scrive (la catena `RDPM-ISOLA` con indirizzi IPv4, `ACCEPT` e `DROP`): con altro nel file non applica niente e `/health` lo dice.
 - Se il salto verso la catena non è più il primo di FORWARD, o la catena è cambiata a mano, entro 5 secondi il contenitore la rimette com'era.
-- Il servizio della separazione parte dopo i tunnel, e ogni iptables (anche nel modello di wg0.conf e nell'uscita da casa) aspetta il lock fino a 5 secondi invece di fallire: un PostUp non fa più cadere il tunnel. Per un wg0.conf di prima, il comando è nel LEGGIMI di wireguard.
+- Il servizio della separazione parte dopo `svc-wireguard`, che accende i tunnel, e prima del primo iptables aspetta che ci sia wg0 e poi altri 5 secondi. Ogni iptables (anche nel modello di wg0.conf e nell'uscita da casa) aspetta il lock fino a 5 secondi invece di fallire: un PostUp non fa più cadere il tunnel. Per un wg0.conf di prima, il comando è nel LEGGIMI di wireguard.
 
 ## 1.26.2 (16/12/2026)
 

@@ -135,8 +135,9 @@ lo hanno acceso, quelli nuovi spento). Internet e l'uscita da casa restano come 
 
 Come funziona: rdpm-sync non ha capability e non tocca iptables. A ogni cambio dei PC scrive in `run/rdpm-isola.regole`
 la catena `RDPM-ISOLA` per `iptables-legacy-restore --noflush`. Nell'immagine c'è il servizio s6 `svc-rdpm-isola`
-(`scripts/isola-account.sh`), che parte dopo gli init dell'immagine (dipendenza `init-services`, come i servizi `svc-*`
-di linuxserver; se l'immagine di base non l'ha, la build si ferma). Ogni 5 secondi:
+(`scripts/isola-account.sh`), che parte dopo `svc-wireguard`, il servizio dell'immagine che accende i tunnel (se
+l'immagine di base non l'ha, la build si ferma). Prima del primo comando iptables aspetta che ci sia `wg0` e poi altri
+5 secondi, così non trova i `PostUp` a metà. Poi, ogni 5 secondi:
 
 - se il file ha righe diverse da quelle che rdpm-sync scrive (la catena `RDPM-ISOLA` con indirizzi IPv4, `-o <scheda>`,
   la porta 53, `conntrack`, `ACCEPT` e `DROP`), non applica niente e scrive l'errore («righe non ammesse nel file delle
