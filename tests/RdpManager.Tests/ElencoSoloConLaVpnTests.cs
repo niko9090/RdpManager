@@ -133,10 +133,11 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
 
     /// <summary>Un PC con l'accesso fatto e il PC «Ufficio» (10.66.0.2) registrato nella VPN dell'account.</summary>
     /// <param name="vpn">
-    /// Vero: una scheda di questo PC ha 10.66.0.20 (tunnel su) e l'indirizzo interno si chiama senza legare il socket, perché
-    /// sul PC delle prove 10.66.0.20 non c'è. Falso: nessuna scheda nella VPN (tunnel giù).
+    /// Vero: la scheda «marshmelloVPN» di questo PC ha 10.66.0.20 (tunnel su) e l'indirizzo interno si chiama senza legare il
+    /// socket, perché sul PC delle prove 10.66.0.20 non c'è. Falso: solo la scheda della LAN (tunnel giù).
     /// </param>
-    private async Task<SyncService> SignedInAsync(string insideUrl, bool vpn = true)
+    /// <param name="nics">Le schede di questo PC, al posto di quelle scelte da <paramref name="vpn"/>.</param>
+    private async Task<SyncService> SignedInAsync(string insideUrl, bool vpn = true, LocalNic[]? nics = null)
     {
         using (var http = new HttpClient { BaseAddress = new Uri(_url) })
         {
@@ -151,7 +152,7 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
         {
             VpnInsideUrl = insideUrl,
             VpnListLog = line => { lock (_log) _log.Add(line); },
-            LocalAddresses = vpn ? () => ["192.0.2.33", "10.66.0.20"] : () => ["192.0.2.33"],
+            VpnAddresses = () => VpnThisDevice.VpnAddresses(nics ?? (vpn ? [Lan, new("marshmelloVPN", "WireGuard Tunnel", null, ["10.66.0.20"])] : [Lan])),
             InsideHandler = _ => new SocketsHttpHandler { UseProxy = false },
             ProfileVpnAddress = () => null,
         };
@@ -161,6 +162,9 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
         Assert.Equal("10.66.0.2/32", grant.Address);
         return s;
     }
+
+    /// <summary>La scheda della rete locale di questo PC.</summary>
+    private static readonly LocalNic Lan = new("Ethernet", "Intel(R) Ethernet Connection", null, ["192.0.2.33"]);
 
     private string[] Log()
     {
@@ -202,6 +206,37 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
         Assert.Empty(browser.Urls);
 
         // un indirizzo interno qualunque: nessuno ci si collega
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        sync.VpnInsideUrl = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
+        Assert.False(listener.Pending());
+    }
+
+    [Fact]
+    public async Task Un_indirizzo_della_VPN_su_una_scheda_che_non_e_della_VPN_non_conta()
+    {
+        // marshmelloVPN spento, e una LAN aziendale (o un'altra VPN) con la stessa rete: lì 10.66.0.1 è un altro
+        _inside = true;
+        var sync = await SignedInAsync(_url, nics:
+        [
+            Lan,
+            new("Ethernet 2", "Realtek USB GbE Family Controller", null, ["10.66.0.5"]),
+            new("wg-azienda", "WireGuard Tunnel", null, ["10.66.0.6"]),
+        ]);
+        var browser = new FakeBrowser();
+
+        var ex = await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
+        var admin = await sync.OpenVpnWebAdminAsync(browser);
+
+        Assert.Equal(VpnListProblem.NoVpn, ex.Problem);
+        Assert.False(sync.VpnUp);
+        Assert.Equal(0, _overviews);
+        Assert.Equal(VpnWebAdminOutcome.Failed, admin.Outcome);
+        Assert.Equal(0, _links);
+        Assert.Empty(browser.Urls);
+
+        // nessuna connessione verso l'indirizzo interno
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         sync.VpnInsideUrl = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
@@ -332,7 +367,7 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
     {
         _inside = false;
         var sync = await SignedInAsync(Closed, vpn: false);
-        sync.LocalAddresses = () => ["192.0.2.33", "10.66.0.2"];
+        sync.VpnAddresses = () => ["10.66.0.2"];
 
         await sync.GetIncomingFilesAsync();
 

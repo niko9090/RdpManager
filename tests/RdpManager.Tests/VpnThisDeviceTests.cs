@@ -32,6 +32,35 @@ public sealed class VpnThisDeviceTests
         Assert.All(local, a => Assert.Equal(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.IPAddress.Parse(a).AddressFamily));
     }
 
+    [Theory]
+    [InlineData("marshmelloVPN", "WireGuard Tunnel", null, true)]          // marshmelloVPN 3.0
+    [InlineData("RdpManagerVPN", "WireGuard Tunnel", null, true)]          // marshmelloVPN 2.x
+    [InlineData("RdpManager", "WireGuard Tunnel", null, true)]             // il tunnel integrato (e l'interfaccia su Linux)
+    [InlineData("rdpmanagervpn 2", "WireGuard Tunnel #2", null, true)]     // Windows numera un nome già preso
+    [InlineData("wg0", "wg0", "wireguard", true)]                          // Linux: un'interfaccia WireGuard
+    [InlineData("Ethernet 2", "Realtek USB GbE Family Controller", null, false)]
+    [InlineData("wg-azienda", "WireGuard Tunnel", null, false)]            // un'altra VPN WireGuard su Windows
+    [InlineData("wg0", "wg0", null, false)]                                // Linux: nome da WireGuard, ma non lo è
+    [InlineData("tun0", "tun0", "tun", false)]
+    [InlineData("RdpManagerVPN-vecchia", "WireGuard Tunnel", null, false)]
+    [InlineData("marshmelloVPN 2a", "WireGuard Tunnel", null, false)]
+    public void Conta_solo_la_scheda_della_VPN_nostra(string name, string description, string? devType, bool expected)
+    {
+        var nic = new LocalNic(name, description, devType, ["10.66.0.5"]);
+
+        Assert.Equal(expected, VpnThisDevice.IsVpnAdapter(nic));
+        Assert.Equal(expected ? ["10.66.0.5"] : [], VpnThisDevice.VpnAddresses([nic, new("Ethernet", "Intel(R) Ethernet", null, ["192.0.2.33"])]));
+    }
+
+    [Theory]
+    [InlineData("INTERFACE=wg0\nIFINDEX=7\nDEVTYPE=wireguard\n", "wireguard")]
+    [InlineData("DEVTYPE=wlan\r\nINTERFACE=wlp2s0\r\n", "wlan")]
+    [InlineData("INTERFACE=eth0\nIFINDEX=2\n", null)]
+    public void Il_tipo_della_scheda_su_Linux_si_legge_da_uevent(string uevent, string? expected)
+    {
+        Assert.Equal(expected, VpnThisDevice.DevTypeFromUevent(uevent));
+    }
+
     [Fact]
     public void Nella_plancia_questo_PC_e_in_linea_e_per_primo()
     {

@@ -211,8 +211,8 @@ internal sealed class VpnDashboardForm : TouchForm
         return images;
     }
 
-    /// <summary>Gli indirizzi di questo PC, per riconoscerlo nell'elenco (le prove ne danno di finti).</summary>
-    internal Func<IReadOnlyCollection<string>> ThisPcAddresses { get; set; } = VpnThisDevice.LocalAddresses;
+    /// <summary>Gli indirizzi di questo PC nella VPN, per riconoscerlo nell'elenco (le prove ne danno di finti).</summary>
+    internal Func<IReadOnlyCollection<string>> ThisPcAddresses { get; set; } = VpnThisDevice.VpnAddresses;
 
     private VpnDashboardRow? SelectedRow => _list.SelectedItems.Count == 1 ? _list.SelectedItems[0].Tag as VpnDashboardRow : null;
 

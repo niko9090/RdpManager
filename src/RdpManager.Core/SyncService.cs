@@ -277,12 +277,12 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
     public async Task<IReadOnlyList<VpnDashboardDevice>> GetVpnDevicesAsync(CancellationToken ct = default)
     {
         var inside = VpnInsideUrl;
-        if (VpnInsideServer.LocalVpnAddress(LocalAddresses()) is not { } local)
+        if (VpnInsideServer.LocalVpnAddress(VpnAddresses()) is not { } local)
         {
             if (!SignedIn)
                 throw new InvalidOperationException("Serve prima l'accesso all'account.");
             await ReadLanEndpointOutsideAsync(inside, ct);
-            throw new VpnListNeedsVpnException(VpnListProblem.NoVpn, "nessuna scheda di questo PC nella VPN, nessuna richiesta all'indirizzo interno");
+            throw new VpnListNeedsVpnException(VpnListProblem.NoVpn, "nessuna scheda della VPN con un indirizzo 10.66.0.N, nessuna richiesta all'indirizzo interno");
         }
         VpnDashboardOverview overview;
         try
@@ -323,8 +323,11 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
         return new VpnListNeedsVpnException(VpnListProblem.Refused, "il server non riconosce la VPN: " + why, inner);
     }
 
-    /// <summary>Una scheda di questo PC è nella VPN adesso (10.66.0.N): guardato dal vivo, non dall'ultimo elenco.</summary>
-    public bool VpnUp => VpnInsideServer.LocalVpnAddress(LocalAddresses()) is not null;
+    /// <summary>
+    /// Una scheda della VPN nostra (<see cref="VpnThisDevice.IsVpnAdapter"/>) ha adesso un indirizzo 10.66.0.N: guardato dal
+    /// vivo, non dall'ultimo elenco. Lo stesso indirizzo su un'altra scheda non conta.
+    /// </summary>
+    public bool VpnUp => VpnInsideServer.LocalVpnAddress(VpnAddresses()) is not null;
 
     /// <summary>
     /// Il gestore delle richieste all'indirizzo interno, legato all'indirizzo di questo PC nella VPN e senza proxy
@@ -391,8 +394,11 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
 
     private string? _vpnDeviceName;
 
-    /// <summary>Indirizzi IPv4 di questo PC (tutte le schede accese, anche quella della VPN): per riconoscersi nell'elenco.</summary>
-    internal Func<IReadOnlyCollection<string>> LocalAddresses { get; set; } = VpnThisDevice.LocalAddresses;
+    /// <summary>
+    /// Gli IPv4 di questo PC sulle schede della VPN nostra (<see cref="VpnThisDevice.VpnAddresses()"/>): dicono se la VPN è
+    /// accesa, da dove partono le richieste all'indirizzo interno e chi è questo PC nell'elenco.
+    /// </summary>
+    internal Func<IReadOnlyCollection<string>> VpnAddresses { get; set; } = VpnThisDevice.VpnAddresses;
 
     /// <summary>L'indirizzo VPN del profilo di questo PC («10.66.0.N/32»), se c'è: per riconoscersi anche col tunnel giù.</summary>
     internal Func<string?> ProfileVpnAddress { get; set; } = () =>
@@ -411,7 +417,7 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
     /// <summary>Dall'elenco dei PC: il nome di questo PC nella VPN è quello del PC con uno dei suoi indirizzi.</summary>
     private void LearnVpnDeviceName(IReadOnlyList<VpnDashboardDevice> devices)
     {
-        if (VpnThisDevice.Find(devices, LocalAddresses()) is { } name)
+        if (VpnThisDevice.Find(devices, VpnAddresses()) is { } name)
             _vpnDeviceName = name;
     }
 
@@ -533,7 +539,7 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
                 using var client = new VpnDashboardClient(url);
                 return await client.GetAccountDevicesAsync(token, ct);
             }, ct, holdGate: false);
-            var addresses = new List<string>(LocalAddresses());
+            var addresses = new List<string>(VpnAddresses());
             if (ProfileVpnAddress() is { Length: > 0 } profile)
                 addresses.Add(VpnDashboardModel.StripMask(profile));
             if (VpnThisDevice.Find(mine, addresses) is { } name)

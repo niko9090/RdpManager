@@ -91,7 +91,7 @@ public sealed class VpnWebAdminTests : IAsyncLifetime
         // una scheda nella VPN, come col tunnel su: «Amministrazione» la controlla dal vivo prima di aprire
         var s = new SyncService(Path.Combine(_dir, "pc-" + Guid.NewGuid().ToString("N"), "sync.json"), Iterations)
         {
-            LocalAddresses = () => ["10.66.0.7"],
+            VpnAddresses = () => ["10.66.0.7"],
         };
         _services.Add(s);
         return s;
@@ -120,7 +120,7 @@ public sealed class VpnWebAdminTests : IAsyncLifetime
     public async Task Senza_scheda_nella_VPN_non_chiede_il_codice_e_non_apre_niente()
     {
         var sync = await SignedInAsync();
-        sync.LocalAddresses = () => ["192.0.2.33"];
+        sync.VpnAddresses = () => [];
         var browser = new FakeBrowser();
 
         var result = await sync.OpenVpnWebAdminAsync(browser);

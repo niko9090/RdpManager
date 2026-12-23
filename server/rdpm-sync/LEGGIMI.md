@@ -352,7 +352,8 @@ fa lo stesso), `/vpn/impostazioni` (`giorni`).
 l'accesso già fatto, con lo stesso account dell'app: l'app chiede `POST /v1/web/link` con il suo token e apre
 `http://10.66.0.1:8787/vpn/entra?c=<codice>` (fino alla 1.5 era `https://<server>/vpn/entra?c=<codice>`; dalla 1.6 la
 plancia si apre solo dalla VPN, e con la VPN spenta il pulsante delle app è spento con «Si apre solo con la VPN accesa»:
-l'app guarda in quel momento se una scheda del PC ha un indirizzo `10.66.0.N`, e senza non chiede nemmeno il codice).
+l'app guarda in quel momento se la scheda della VPN del PC ha un indirizzo `10.66.0.N`, e senza non chiede nemmeno il
+codice; lo stesso indirizzo su un'altra scheda non conta).
 Il codice vale 60 secondi e una volta sola; il server lo tiene solo in memoria e
 solo come SHA-256 (un riavvio lo annulla), al massimo 5 per account (il sesto butta il più vecchio). Uno sbagliato,
 scaduto o già usato porta alla pagina di accesso (400) e conta nei tentativi per indirizzo, come una password sbagliata.

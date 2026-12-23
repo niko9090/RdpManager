@@ -6,7 +6,8 @@ namespace RdpManager.Core;
 /// <summary>
 /// L'indirizzo del server dentro la VPN (rdpm-sync 1.6.0 e più recenti). L'elenco dei PC il server lo dà solo a chi arriva
 /// dal tunnel: l'app lo chiede sempre e solo qui, con lo stesso token dell'account, mai all'indirizzo pubblico. Prima di
-/// chiamarlo si guarda dal vivo se una scheda di questo PC ha un indirizzo nella VPN (<see cref="LocalVpnAddress"/>): se no
+/// chiamarlo si guarda dal vivo se una scheda della VPN nostra (<see cref="VpnThisDevice.IsVpnAdapter"/>: marshmelloVPN, il
+/// tunnel integrato, su Linux un'interfaccia WireGuard) ha un indirizzo nella VPN (<see cref="LocalVpnAddress"/>): se no
 /// il tunnel è giù e non parte niente, perché in chiaro, fuori dal tunnel, il token andrebbe a chiunque risponda su
 /// 10.66.0.1. Con la scheda, la connessione parte da quell'indirizzo e senza proxy (<see cref="CreateHandler"/>).
 /// </summary>
@@ -64,7 +65,7 @@ public static class VpnInsideServer
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || !IPAddress.TryParse(uri.Host, out var ip)
             || ip.AddressFamily != AddressFamily.InterNetwork || !VpnNetwork.Contains(ip))
             return null;
-        return Bound(() => BindAddress(VpnThisDevice.LocalAddresses));
+        return Bound(() => BindAddress(VpnThisDevice.VpnAddresses));
     }
 
     private static SocketsHttpHandler Bound(Func<IPAddress> local) => new()
