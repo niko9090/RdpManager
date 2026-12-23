@@ -3,9 +3,13 @@
 ## Non pubblicata
 
 **L'elenco dei PC della VPN si vede solo con la VPN accesa**
-- La Plancia legge l'elenco dei PC sempre e solo dal server dentro la VPN (`http://10.66.0.1:8787`, oppure `urlInterno` del file di configurazione del client), con lo stesso account. Se lì non risponde nessuno entro 4 secondi, la VPN di questo PC è spenta: niente elenco e al suo posto «L'elenco dei PC si vede solo con la VPN accesa.». Su Windows, sotto, c'è la riga della VPN di questo PC con il pulsante per accenderla. L'elenco non si prende mai dall'indirizzo pubblico del server.
-- Se il server risponde dall'indirizzo interno ma dice che la richiesta non arriva dalla VPN, il messaggio è lo stesso e nel registro c'è una riga «il server non riconosce la VPN» (una volta, non a ogni lettura).
-- «Amministrazione» apre la plancia web sull'indirizzo interno del server. Con la VPN spenta il pulsante è spento, e il suggerimento dice «Si apre solo con la VPN accesa».
+- La Plancia legge l'elenco dei PC sempre e solo dal server dentro la VPN (`http://10.66.0.1:8787`, oppure `urlInterno` del file di configurazione del client), con lo stesso account. L'elenco non si prende mai dall'indirizzo pubblico del server.
+- Prima di ogni richiesta all'indirizzo interno l'app guarda, in quel momento, se una scheda di questo PC ha un indirizzo della VPN (`10.66.0.N`). Se no, la VPN è spenta e non parte niente, neanche il token dell'account: niente elenco e al suo posto «L'elenco dei PC si vede solo con la VPN accesa.». Su Windows, sotto, c'è la riga della VPN di questo PC con il pulsante per accenderla.
+- La richiesta parte dall'indirizzo di questo PC nella VPN e non passa dal proxy del sistema: se il tunnel cade, non va da nessun'altra parte. Vale per ogni chiamata dell'app verso un indirizzo `10.66.0.N`.
+- Con la VPN accesa e il server che non risponde entro 4 secondi, la Plancia dice «Il server non risponde dentro la VPN: riprova fra poco.» e «Amministrazione» resta acceso.
+- Se l'indirizzo interno risponde 401, o dice che la richiesta non arriva dalla VPN, la Plancia dice «Il server non riconosce la VPN di questo PC: riprova fra poco.» e nel registro c'è una riga (una volta, non a ogni lettura). Su un 401 dall'indirizzo interno l'app non rifà l'accesso: un token nuovo si chiede solo all'indirizzo dell'account.
+- «Amministrazione» apre la plancia web sull'indirizzo interno del server. Il pulsante guarda la VPN in quel momento, non l'ultimo elenco: con la VPN spenta è spento, il suggerimento dice «Si apre solo con la VPN accesa», e se lo si preme lo stesso non chiede il codice e non apre niente.
+- Linux: la scheda di WireGuard, che non dice se è collegata, conta come accesa finché esiste.
 - La cartella marshmelloVPN non cambia con la VPN spenta: nel registro c'è il motivo. L'indirizzo del server nella sua rete si legge lo stesso dall'indirizzo pubblico, così un PC nella stessa casa del server lo segue anche col tunnel giù.
 - Il nome di questo PC nella VPN, che serve per i file, non dipende più dall'elenco: si cerca fra i PC dell'account, riconoscendo questo PC dall'indirizzo del profilo della VPN o da quelli delle sue schede.
 - Va bene anche con il server 1.5.0, che dà l'elenco a tutti: con la VPN accesa tutto come prima.

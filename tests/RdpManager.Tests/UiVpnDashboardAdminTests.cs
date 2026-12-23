@@ -48,6 +48,7 @@ public sealed class UiVpnDashboardAdminTests
         {
             ThisPcAddresses = () => [],
             OpenAdmin = admin,
+            VpnUp = () => true,
         };
 
     private static Button AdminButton(Form form) => All(form).OfType<Button>().Single(b => b.Text == "Amministrazione");

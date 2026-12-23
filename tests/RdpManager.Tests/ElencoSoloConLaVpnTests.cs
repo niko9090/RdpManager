@@ -56,7 +56,10 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
     /// <summary>Vero: il server vede le richieste arrivare da un PC nella VPN (10.66.0.20); falso: da 127.0.0.1, cioè da fuori.</summary>
     private volatile bool _inside;
 
-    private int _overviews, _accountDevices, _links;
+    private int _overviews, _accountDevices, _links, _logins;
+
+    /// <summary>Vero: l'elenco risponde 401, come un token rifiutato (o un falso server su 10.66.0.1).</summary>
+    private volatile bool _overview401;
 
     public Task InitializeAsync()
     {
@@ -76,7 +79,16 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
         _app.Use(async (HttpContext ctx, RequestDelegate next) =>
         {
             if (ctx.Request.Path.Equals("/v1/vpn/overview", StringComparison.OrdinalIgnoreCase))
+            {
                 Interlocked.Increment(ref _overviews);
+                if (_overview401)
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return;
+                }
+            }
+            if (ctx.Request.Path.Equals("/v1/login", StringComparison.OrdinalIgnoreCase))
+                Interlocked.Increment(ref _logins);
             if (HttpMethods.IsGet(ctx.Request.Method) && ctx.Request.Path.Equals("/v1/vpn/devices", StringComparison.OrdinalIgnoreCase))
                 Interlocked.Increment(ref _accountDevices);
             if (ctx.Request.Path.Equals("/v1/web/link", StringComparison.OrdinalIgnoreCase))
@@ -120,7 +132,11 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
     }
 
     /// <summary>Un PC con l'accesso fatto e il PC «Ufficio» (10.66.0.2) registrato nella VPN dell'account.</summary>
-    private async Task<SyncService> SignedInAsync(string insideUrl)
+    /// <param name="vpn">
+    /// Vero: una scheda di questo PC ha 10.66.0.20 (tunnel su) e l'indirizzo interno si chiama senza legare il socket, perché
+    /// sul PC delle prove 10.66.0.20 non c'è. Falso: nessuna scheda nella VPN (tunnel giù).
+    /// </param>
+    private async Task<SyncService> SignedInAsync(string insideUrl, bool vpn = true)
     {
         using (var http = new HttpClient { BaseAddress = new Uri(_url) })
         {
@@ -135,7 +151,8 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
         {
             VpnInsideUrl = insideUrl,
             VpnListLog = line => { lock (_log) _log.Add(line); },
-            LocalAddresses = () => [],
+            LocalAddresses = vpn ? () => ["192.0.2.33", "10.66.0.20"] : () => ["192.0.2.33"],
+            InsideHandler = _ => new SocketsHttpHandler { UseProxy = false },
             ProfileVpnAddress = () => null,
         };
         _services.Add(s);
@@ -166,10 +183,37 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Senza_scheda_nella_VPN_l_indirizzo_interno_non_riceve_nessuna_richiesta()
+    {
+        _inside = true; // anche se rispondesse: il token non deve partire
+        var sync = await SignedInAsync(_url, vpn: false);
+        var browser = new FakeBrowser();
+
+        var ex = await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
+        var admin = await sync.OpenVpnWebAdminAsync(browser);
+
+        Assert.Equal(VpnListProblem.NoVpn, ex.Problem);
+        Assert.Equal("L'elenco dei PC si vede solo con la VPN accesa.", ex.Message);
+        Assert.Equal(0, _overviews);
+        Assert.False(sync.VpnUp);
+        Assert.Equal(VpnWebAdminOutcome.Failed, admin.Outcome);
+        Assert.Equal(VpnWebAdmin.VpnOffMessage, admin.Message);
+        Assert.Equal(0, _links);
+        Assert.Empty(browser.Urls);
+
+        // un indirizzo interno qualunque: nessuno ci si collega
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        sync.VpnInsideUrl = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
+        Assert.False(listener.Pending());
+    }
+
+    [Fact]
     public async Task Con_la_VPN_spenta_niente_elenco_e_mai_quello_dell_indirizzo_pubblico()
     {
         _inside = true; // anche se l'indirizzo pubblico desse l'elenco (un server di prima), non si usa
-        var sync = await SignedInAsync(Closed);
+        var sync = await SignedInAsync(Closed, vpn: false);
 
         var ex = await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
 
@@ -183,10 +227,45 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Con_la_scheda_nella_VPN_ma_senza_risposta_il_server_non_risponde()
+    {
+        var sync = await SignedInAsync(Closed);
+
+        var ex = await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
+
+        Assert.Equal(VpnListProblem.NoAnswer, ex.Problem);
+        Assert.Equal("Il server non risponde dentro la VPN: riprova fra poco.", ex.Message);
+        var view = VpnDashboardModel.FromError(ex);
+        Assert.Equal(VpnDashboardStatus.Unreachable, view.Status);
+        Assert.Equal(ex.Message, view.Message);
+        // la VPN c'è: «Amministrazione» resta acceso
+        Assert.True(sync.VpnUp);
+        Assert.True(VpnWebAdmin.CanOpen(signedIn: true, sync.VpnUp));
+    }
+
+    [Fact]
+    public async Task Un_401_dall_indirizzo_interno_non_fa_rifare_l_accesso()
+    {
+        _inside = true;
+        var sync = await SignedInAsync(_url);
+        _overview401 = true;
+        var logins = _logins;
+
+        var ex = await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
+        await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
+
+        Assert.Equal(VpnListProblem.Refused, ex.Problem);
+        Assert.True(ex.ServerRefused);
+        Assert.Equal(logins, _logins); // nessun accesso nuovo, quindi nessun token nuovo a chi ha risposto
+        Assert.Equal(2, _overviews);   // una richiesta per lettura, senza ripetizioni
+        Assert.Contains("401", Assert.Single(Log()));
+    }
+
+    [Fact]
     public async Task Con_la_VPN_spenta_l_indirizzo_di_casa_del_server_si_legge_lo_stesso()
     {
         _inside = false; // server 1.6.0 da fuori: elenco vuoto, indirizzo di casa sì
-        var sync = await SignedInAsync(Closed);
+        var sync = await SignedInAsync(Closed, vpn: false);
 
         await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
 
@@ -204,8 +283,9 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
         await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
 
         Assert.True(ex.ServerRefused);
-        Assert.Equal("L'elenco dei PC si vede solo con la VPN accesa.", ex.Message);
-        Assert.Equal(VpnDashboardStatus.VpnOff, VpnDashboardModel.FromError(ex).Status);
+        Assert.Equal(VpnListProblem.Refused, ex.Problem);
+        Assert.Equal("Il server non riconosce la VPN di questo PC: riprova fra poco.", ex.Message);
+        Assert.Equal(VpnDashboardStatus.Error, VpnDashboardModel.FromError(ex).Status);
         var line = Assert.Single(Log()); // una riga sola, non una a ogni lettura
         Assert.Contains("il server non riconosce la VPN", line);
 
@@ -229,7 +309,7 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
         var started = System.Diagnostics.Stopwatch.StartNew();
         var ex = await Assert.ThrowsAsync<VpnListNeedsVpnException>(() => sync.GetVpnDevicesAsync());
 
-        Assert.False(ex.ServerRefused);
+        Assert.Equal(VpnListProblem.NoAnswer, ex.Problem);
         Assert.True(started.Elapsed < TimeSpan.FromSeconds(30), $"durata {started.Elapsed}");
     }
 
@@ -237,7 +317,7 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
     public async Task Il_nome_di_questo_PC_viene_dai_PC_dell_account_senza_l_elenco()
     {
         _inside = false;
-        var sync = await SignedInAsync(Closed);
+        var sync = await SignedInAsync(Closed, vpn: false);
         sync.ProfileVpnAddress = () => "10.66.0.2/32";
 
         await sync.GetIncomingFilesAsync();
@@ -251,7 +331,7 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
     public async Task Il_nome_di_questo_PC_si_riconosce_anche_dagli_indirizzi_delle_schede()
     {
         _inside = false;
-        var sync = await SignedInAsync(Closed);
+        var sync = await SignedInAsync(Closed, vpn: false);
         sync.LocalAddresses = () => ["192.0.2.33", "10.66.0.2"];
 
         await sync.GetIncomingFilesAsync();
@@ -277,7 +357,7 @@ public sealed class ElencoSoloConLaVpnTests : IAsyncLifetime
     public async Task La_cartella_marshmelloVPN_con_la_VPN_spenta_non_cambia_e_dice_perche()
     {
         _inside = true;
-        var sync = await SignedInAsync(Closed);
+        var sync = await SignedInAsync(Closed, vpn: false);
         var access = new FakeAccess();
         access.Doc.Connections.Add(new RdpConnection { Name = "Casa", Host = "10.66.0.5", AutoVpnDevice = "Casa", Group = VpnFolder.FolderName });
 
@@ -349,12 +429,68 @@ public sealed class ElencoSoloConLaVpnSenzaServerTests
     public void Amministrazione_spenta_senza_VPN_col_suggerimento()
     {
         Assert.Equal("Si apre solo con la VPN accesa", VpnWebAdmin.VpnOffHint);
-        Assert.False(VpnWebAdmin.CanOpen(signedIn: true, VpnDashboardStatus.VpnOff));
-        Assert.Equal(VpnWebAdmin.VpnOffHint, VpnWebAdmin.Hint(signedIn: true, VpnDashboardStatus.VpnOff));
-        Assert.True(VpnWebAdmin.CanOpen(signedIn: true, VpnDashboardStatus.Ok));
-        Assert.Equal(VpnWebAdmin.SignedInHint, VpnWebAdmin.Hint(signedIn: true, VpnDashboardStatus.Ok));
-        Assert.False(VpnWebAdmin.CanOpen(signedIn: false, VpnDashboardStatus.Ok));
-        Assert.Equal(VpnWebAdmin.SignedOutHint, VpnWebAdmin.Hint(signedIn: false, VpnDashboardStatus.VpnOff));
+        Assert.False(VpnWebAdmin.CanOpen(signedIn: true, vpnUp: false));
+        Assert.Equal(VpnWebAdmin.VpnOffHint, VpnWebAdmin.Hint(signedIn: true, vpnUp: false));
+        Assert.True(VpnWebAdmin.CanOpen(signedIn: true, vpnUp: true));
+        Assert.Equal(VpnWebAdmin.SignedInHint, VpnWebAdmin.Hint(signedIn: true, vpnUp: true));
+        Assert.False(VpnWebAdmin.CanOpen(signedIn: false, vpnUp: true));
+        Assert.Equal(VpnWebAdmin.SignedOutHint, VpnWebAdmin.Hint(signedIn: false, vpnUp: false));
+    }
+
+    // ---------- la VPN di questo PC, dal vivo, e il socket legato ----------
+
+    [Theory]
+    [InlineData(new string[0], null)]
+    [InlineData(new[] { "192.0.2.33" }, null)]
+    [InlineData(new[] { "192.0.2.33", "10.66.0.2" }, "10.66.0.2")]
+    [InlineData(new[] { "10.66.1.5", "198.51.100.7" }, null)]
+    [InlineData(new[] { "non-un-indirizzo", "10.66.0.254" }, "10.66.0.254")]
+    public void L_indirizzo_di_questo_PC_nella_VPN(string[] local, string? expected) =>
+        Assert.Equal(expected, VpnInsideServer.LocalVpnAddress(local)?.ToString());
+
+    [Fact]
+    public async Task L_indirizzo_interno_si_chiama_senza_proxy_e_dall_indirizzo_della_VPN()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var from = IPAddress.Parse("127.0.0.2"); // al posto di 10.66.0.N, che sul PC delle prove non c'è
+        using var handler = VpnInsideServer.CreateHandler(from);
+        Assert.False(handler.UseProxy);
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+
+        var request = http.GetAsync($"http://127.0.0.1:{port}/v1/vpn/overview");
+        using (var accepted = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(10)))
+            Assert.Equal(from, ((IPEndPoint)accepted.Client.RemoteEndPoint!).Address);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => request); // chiusa senza risposta
+    }
+
+    [Fact]
+    public async Task Senza_quell_indirizzo_sul_PC_la_connessione_non_parte()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var handler = VpnInsideServer.CreateHandler(IPAddress.Parse("192.0.2.123"));
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => http.GetAsync($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/"));
+
+        Assert.False(listener.Pending());
+    }
+
+    [Fact]
+    public void Verso_un_indirizzo_della_VPN_ogni_client_lega_il_socket_e_non_usa_il_proxy()
+    {
+        Assert.Null(VpnInsideServer.HandlerFor("https://server.example.com:8443"));
+        Assert.Null(VpnInsideServer.HandlerFor("http://192.0.2.10:8787"));
+        using var inside = Assert.IsType<SocketsHttpHandler>(VpnInsideServer.HandlerFor("http://10.66.0.1:8787"));
+        Assert.False(inside.UseProxy);
+        Assert.NotNull(inside.ConnectCallback);
+        // senza una scheda nella VPN non si crea nemmeno il socket
+        var ex = Assert.Throws<IOException>(() => VpnInsideServer.BindAddress(() => ["192.0.2.33"]));
+        Assert.Contains("VPN", ex.Message);
+        Assert.Equal(IPAddress.Parse("10.66.0.9"), VpnInsideServer.BindAddress(() => ["192.0.2.33", "10.66.0.9"]));
     }
 
     // ---------- urlInterno nel file di configurazione del client ----------

@@ -42,6 +42,7 @@ public sealed partial class MainForm
             IsOwn = row => _sync.IsOwnVpnDevice(row.Owner),
             RenameOnServer = RenameVpnPcOnServerAsync,
             OpenAdmin = ct => _sync.OpenVpnWebAdminAsync(VpnWebAdminBrowser, ct),
+            VpnUp = () => _sync.VpnUp,
         };
         _vpnDashboard.FormClosed += (_, _) => _vpnDashboard = null;
         _vpnDashboard.Show(this);

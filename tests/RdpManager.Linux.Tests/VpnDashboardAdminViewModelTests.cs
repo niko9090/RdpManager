@@ -11,7 +11,7 @@ public class VpnDashboardAdminViewModelTests
     private static readonly DateTimeOffset Now = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
 
     private static VpnDashboardViewModel Make(Func<bool> signedIn, Func<CancellationToken, Task<VpnWebAdminResult>>? admin) =>
-        new(signedIn, _ => Task.FromResult<IReadOnlyList<VpnDashboardDevice>>([]), () => Now, openAdmin: admin);
+        new(signedIn, _ => Task.FromResult<IReadOnlyList<VpnDashboardDevice>>([]), () => Now, openAdmin: admin, vpnUp: () => true);
 
     private static Func<CancellationToken, Task<VpnWebAdminResult>> Returns(VpnWebAdminOutcome outcome, string message) =>
         _ => Task.FromResult(new VpnWebAdminResult(outcome, message));

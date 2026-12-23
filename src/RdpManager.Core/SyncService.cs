@@ -260,44 +260,77 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
     }
 
     /// <summary>
-    /// Legge i PC della VPN con l'account attuale (rifà il login se il token è scaduto), sempre e solo dall'indirizzo
-    /// interno del server (<see cref="VpnInsideUrl"/>, con lo stesso token): rdpm-sync 1.6.0 dà l'elenco solo a chi arriva
-    /// dalla VPN. Se l'indirizzo interno non risponde entro <see cref="VpnInsideServer.Timeout"/>, o risponde
-    /// <c>vpnRequired</c>, lancia <see cref="VpnListNeedsVpnException"/>: niente elenco, mai quello dell'indirizzo pubblico.
-    /// Con la VPN spenta l'indirizzo del server nella sua rete si legge lo stesso dall'indirizzo dell'account (vedi
-    /// <see cref="VpnServerLanEndpoint"/>). Un server di prima, che non dice <c>vpnRequired</c>, va bene come sempre.
-    /// Senza account lancia <see cref="InvalidOperationException"/>.
+    /// Legge i PC della VPN con l'account attuale, sempre e solo dall'indirizzo interno del server
+    /// (<see cref="VpnInsideUrl"/>, con lo stesso token): rdpm-sync 1.6.0 dà l'elenco solo a chi arriva dalla VPN.
+    /// <list type="bullet">
+    /// <item>Prima si guarda dal vivo se una scheda di questo PC è nella VPN (<see cref="VpnUp"/>): se no, nessuna richiesta
+    /// all'indirizzo interno (fuori dal tunnel il token andrebbe in chiaro a chi risponde) e <see cref="VpnListProblem.NoVpn"/>.</item>
+    /// <item>La richiesta parte dall'indirizzo di questo PC nella VPN, senza proxy (<see cref="InsideHandler"/>). Se non risponde
+    /// entro <see cref="VpnInsideServer.Timeout"/>: <see cref="VpnListProblem.NoAnswer"/>.</item>
+    /// <item>Un 401 o <c>vpnRequired</c> dall'indirizzo interno: <see cref="VpnListProblem.Refused"/>, senza rifare l'accesso
+    /// (il token si rinnova solo dalle chiamate all'indirizzo dell'account).</item>
+    /// </list>
+    /// Mai l'elenco dell'indirizzo pubblico. Con la VPN spenta o muta l'indirizzo del server nella sua rete si legge lo stesso
+    /// dall'indirizzo dell'account (vedi <see cref="VpnServerLanEndpoint"/>). Un server di prima, che non dice
+    /// <c>vpnRequired</c>, va bene come sempre. Senza account lancia <see cref="InvalidOperationException"/>.
     /// </summary>
     public async Task<IReadOnlyList<VpnDashboardDevice>> GetVpnDevicesAsync(CancellationToken ct = default)
     {
         var inside = VpnInsideUrl;
+        if (VpnInsideServer.LocalVpnAddress(LocalAddresses()) is not { } local)
+        {
+            if (!SignedIn)
+                throw new InvalidOperationException("Serve prima l'accesso all'account.");
+            await ReadLanEndpointOutsideAsync(inside, ct);
+            throw new VpnListNeedsVpnException(VpnListProblem.NoVpn, "nessuna scheda di questo PC nella VPN, nessuna richiesta all'indirizzo interno");
+        }
         VpnDashboardOverview overview;
         try
         {
-            overview = await WithTokenAsync(async (_, token) =>
+            overview = await WithSavedTokenAsync(async token =>
             {
-                using var client = new VpnDashboardClient(inside, timeout: VpnInsideTimeout);
-                return await client.GetOverviewAsync(token, ct);
-            }, ct, holdGate: false);
+                using var handler = InsideHandler(local);
+                using var client = new VpnDashboardClient(inside, handler, VpnInsideTimeout);
+                try
+                {
+                    return await client.GetOverviewAsync(token, ct);
+                }
+                catch (SyncServerException ex) when (ex.Status == HttpStatusCode.Unauthorized)
+                {
+                    throw Refused(inside, "risponde 401 dall'indirizzo interno: non si rifà l'accesso", ex);
+                }
+            }, ct);
         }
         catch (SyncUnreachableException ex)
         {
             await ReadLanEndpointOutsideAsync(inside, ct);
-            throw new VpnListNeedsVpnException(false, "l'indirizzo interno del server non risponde: " + ex.Message, ex);
+            throw new VpnListNeedsVpnException(VpnListProblem.NoAnswer, "l'indirizzo interno del server non risponde: " + ex.Message, ex);
         }
         VpnServerLanEndpoint = overview.LanEndpoint;
         if (overview.VpnRequired)
-        {
-            if (!_vpnRefusalLogged)
-                VpnListLog("Elenco dei PC: il server non riconosce la VPN (risponde dall'indirizzo interno " +
-                           new Uri(inside).Authority + " ma non vede arrivare la richiesta dal tunnel)");
-            _vpnRefusalLogged = true;
-            throw new VpnListNeedsVpnException(true, "il server non riconosce la VPN");
-        }
+            throw Refused(inside, "risponde dall'indirizzo interno ma non vede arrivare la richiesta dal tunnel");
         _vpnRefusalLogged = false;
         LearnVpnDeviceName(overview.Devices);
         return overview.Devices;
     }
+
+    /// <summary>Il server non riconosce la VPN: una riga nel registro (una volta, fino al prossimo elenco letto bene).</summary>
+    private VpnListNeedsVpnException Refused(string inside, string why, Exception? inner = null)
+    {
+        if (!_vpnRefusalLogged)
+            VpnListLog("Elenco dei PC: il server non riconosce la VPN (" + new Uri(inside).Authority + " " + why + ")");
+        _vpnRefusalLogged = true;
+        return new VpnListNeedsVpnException(VpnListProblem.Refused, "il server non riconosce la VPN: " + why, inner);
+    }
+
+    /// <summary>Una scheda di questo PC è nella VPN adesso (10.66.0.N): guardato dal vivo, non dall'ultimo elenco.</summary>
+    public bool VpnUp => VpnInsideServer.LocalVpnAddress(LocalAddresses()) is not null;
+
+    /// <summary>
+    /// Il gestore delle richieste all'indirizzo interno, legato all'indirizzo di questo PC nella VPN e senza proxy
+    /// (<see cref="VpnInsideServer.CreateHandler"/>). Le prove lo sostituiscono: sul loro PC 10.66.0.N non c'è.
+    /// </summary>
+    internal Func<IPAddress, HttpMessageHandler> InsideHandler { get; set; } = VpnInsideServer.CreateHandler;
 
     /// <summary>
     /// Con la VPN spenta: l'indirizzo del server nella sua rete (<c>lanEndpoint</c>) si legge dall'indirizzo dell'account,
@@ -413,7 +446,7 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
     public Task<VpnWebAdminResult> OpenVpnWebAdminAsync(IUrlOpener opener, CancellationToken ct = default)
     {
         var inside = SignedIn ? VpnInsideUrl : null;
-        return VpnWebAdmin.OpenAsync(inside, linkCt => WithTokenAsync(async (url, token) =>
+        return VpnWebAdmin.OpenAsync(inside, () => VpnUp, linkCt => WithTokenAsync(async (url, token) =>
         {
             using var client = new VpnDashboardClient(url);
             var link = await client.CreateWebLinkAsync(token, VpnDeviceName, linkCt);
@@ -448,7 +481,9 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
         }
         catch (VpnListNeedsVpnException ex)
         {
-            return new VpnFolderRefresh(false, "VPN spenta, l'elenco dei PC si legge solo con la VPN accesa (" + ex.Detail + ")");
+            return new VpnFolderRefresh(false, ex.Problem == VpnListProblem.NoVpn
+                ? "VPN spenta, l'elenco dei PC si legge solo con la VPN accesa (" + ex.Detail + ")"
+                : ex.Message + " (" + ex.Detail + ")");
         }
         catch (SyncServerException ex)
         {
@@ -579,6 +614,21 @@ public sealed class SyncService : IDisposable, IVpnFileCaller
             await client.RejectAsync(token, file, ct);
             return true;
         }, ct, holdGate: false);
+
+    /// <summary>
+    /// Per l'indirizzo interno: il token salvato (o un accesso nuovo all'indirizzo dell'account, se non ce n'è uno) e una
+    /// chiamata sola. Mai un accesso nuovo su 401: chi risponde su 10.66.0.1 non deve poter chiedere un token appena fatto.
+    /// </summary>
+    private async Task<T> WithSavedTokenAsync<T>(Func<string, Task<T>> call, CancellationToken ct)
+    {
+        if (!SignedIn)
+            throw new InvalidOperationException("Serve prima l'accesso all'account.");
+        await EnterAsync(ct);
+        string token;
+        try { (_, token) = await CredentialsAsync(false, ct); }
+        finally { _gate.Release(); }
+        return await call(token);
+    }
 
     /// <summary>
     /// Esegue una chiamata col token salvato; se è scaduto rifà il login e riprova una volta. Con

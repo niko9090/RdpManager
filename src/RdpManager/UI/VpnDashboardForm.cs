@@ -72,6 +72,12 @@ internal sealed class VpnDashboardForm : TouchForm
     /// <summary>«Amministrazione»: apre la plancia web del server nel browser e dice com'è andata; null = niente pulsante.</summary>
     internal Func<CancellationToken, Task<VpnWebAdminResult>>? OpenAdmin { get; init; }
 
+    /// <summary>
+    /// Una scheda di questo PC è nella VPN adesso (<see cref="SyncService.VpnUp"/>): «Amministrazione» lo guarda dal vivo,
+    /// non dall'ultimo elenco. Senza, il pulsante resta spento.
+    /// </summary>
+    internal Func<bool> VpnUp { get; init; } = () => false;
+
     /// <summary>Il suggerimento del pulsante «Amministrazione» (spiega perché è spento senza account).</summary>
     internal string AdminHint => _tips.GetToolTip(_admin) ?? "";
 
@@ -223,15 +229,17 @@ internal sealed class VpnDashboardForm : TouchForm
     }
 
     /// <summary>
-    /// «Amministrazione»: c'è se MainForm la collega, si usa solo con l'account, con la VPN accesa (l'ultimo elenco non ha
-    /// detto «VPN spenta») e non mentre si sta aprendo.
+    /// «Amministrazione»: c'è se MainForm la collega, si usa solo con l'account, con una scheda di questo PC nella VPN
+    /// (<see cref="VpnUp"/>, guardata adesso) e non mentre si sta aprendo. Con la VPN su e il server che non risponde
+    /// resta acceso.
     /// </summary>
     private void UpdateAdmin()
     {
         var signedIn = _signedIn();
+        var vpnUp = VpnUp();
         _admin.Visible = OpenAdmin is not null;
-        _admin.Enabled = OpenAdmin is not null && VpnWebAdmin.CanOpen(signedIn, Current.Status) && !_openingAdmin;
-        _tips.SetToolTip(_admin, VpnWebAdmin.Hint(signedIn, Current.Status));
+        _admin.Enabled = OpenAdmin is not null && VpnWebAdmin.CanOpen(signedIn, vpnUp) && !_openingAdmin;
+        _tips.SetToolTip(_admin, VpnWebAdmin.Hint(signedIn, vpnUp));
     }
 
     private void ShowDisabledAdminHint(Control panel, Point at)
@@ -260,8 +268,11 @@ internal sealed class VpnDashboardForm : TouchForm
     /// <summary>«Amministrazione»: la plancia web si apre nel browser; l'esito (anche un errore) va sotto l'elenco.</summary>
     private async Task OpenAdminAsync()
     {
-        if (OpenAdmin is null || _openingAdmin || !VpnWebAdmin.CanOpen(_signedIn(), Current.Status))
+        if (OpenAdmin is null || _openingAdmin || !VpnWebAdmin.CanOpen(_signedIn(), VpnUp()))
+        {
+            UpdateAdmin();
             return;
+        }
         _openingAdmin = true;
         UpdateAdmin();
         try

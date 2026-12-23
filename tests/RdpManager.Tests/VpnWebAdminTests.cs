@@ -88,7 +88,11 @@ public sealed class VpnWebAdminTests : IAsyncLifetime
 
     private SyncService NewService()
     {
-        var s = new SyncService(Path.Combine(_dir, "pc-" + Guid.NewGuid().ToString("N"), "sync.json"), Iterations);
+        // una scheda nella VPN, come col tunnel su: «Amministrazione» la controlla dal vivo prima di aprire
+        var s = new SyncService(Path.Combine(_dir, "pc-" + Guid.NewGuid().ToString("N"), "sync.json"), Iterations)
+        {
+            LocalAddresses = () => ["10.66.0.7"],
+        };
         _services.Add(s);
         return s;
     }
@@ -111,6 +115,21 @@ public sealed class VpnWebAdminTests : IAsyncLifetime
 
     /// <summary>L'indirizzo del server come lo scrive l'account, senza la barra finale.</summary>
     private string Server => SyncHttp.NormalizeUrl(_url).TrimEnd('/');
+
+    [Fact]
+    public async Task Senza_scheda_nella_VPN_non_chiede_il_codice_e_non_apre_niente()
+    {
+        var sync = await SignedInAsync();
+        sync.LocalAddresses = () => ["192.0.2.33"];
+        var browser = new FakeBrowser();
+
+        var result = await sync.OpenVpnWebAdminAsync(browser);
+
+        Assert.Equal(VpnWebAdminOutcome.Failed, result.Outcome);
+        Assert.Equal("La plancia web si apre solo con la VPN accesa.", result.Message);
+        Assert.Equal(0, _links);
+        Assert.Empty(browser.Urls);
+    }
 
     [Fact]
     public async Task L_indirizzo_e_quello_dell_account_piu_il_percorso_e_apre_la_plancia_con_l_accesso_fatto()

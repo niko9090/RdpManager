@@ -279,9 +279,17 @@ Una richiesta arriva **dalla VPN** se l'indirizzo della connessione TCP (quello 
 - Uguale da dentro e da fuori: login, registrazione, sessione, uscita, password, documento, `GET`/`POST`/`DELETE` e
   rinomina/sposta di `/v1/vpn/devices` (solo i PC dell'account), `POST /v1/web/link`, file, relay, `/health`.
 - L'app legge l'elenco sempre e solo da `http://10.66.0.1:8787` (o da `urlInterno` del file di configurazione), con lo
-  stesso token: se lì non risponde nessuno in pochi secondi la VPN di quel PC è spenta, e l'app non mostra l'elenco
-  («L'elenco dei PC si vede solo con la VPN accesa.»), senza mai ripiegare sull'indirizzo pubblico. Se risponde ma con
-  `vpnRequired: true` mostra lo stesso messaggio e scrive nel registro che il server non riconosce la VPN.
+  stesso token, senza mai ripiegare sull'indirizzo pubblico:
+  - prima guarda se una scheda di quel PC ha un indirizzo `10.66.0.N`. Se no, non manda niente (né richiesta né token) e
+    mostra «L'elenco dei PC si vede solo con la VPN accesa.»;
+  - la richiesta parte da quell'indirizzo, legata al socket, e mai attraverso un proxy. Vale per ogni chiamata dell'app
+    verso un indirizzo `10.66.0.N`;
+  - se non risponde nessuno in pochi secondi: «Il server non risponde dentro la VPN: riprova fra poco.»;
+  - se risponde `401`, o `vpnRequired: true`: «Il server non riconosce la VPN di questo PC: riprova fra poco.», e una riga
+    nel registro. Su `401` dall'indirizzo interno l'app non rifà l'accesso: un token nuovo lo chiede solo all'indirizzo
+    dell'account.
+- «Amministrazione» nell'app si apre solo se in quel momento una scheda del PC ha un indirizzo `10.66.0.N`; altrimenti non
+  chiede nemmeno il codice di `POST /v1/web/link`.
 
 ### VPN via HTTPS: `GET /v1/vpn/relay` (WebSocket, senza login; dalla 1.3)
 Collegamento di riserva per le reti che bloccano WireGuard in UDP (protocollo «relay» versione 1): il client manda gli stessi

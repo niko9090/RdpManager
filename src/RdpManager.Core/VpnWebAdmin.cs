@@ -41,6 +41,8 @@ public static class VpnWebAdmin
     public const string SignedOutHint = "Accedi all'account per aprire l'amministrazione";
     /// <summary>Il suggerimento del pulsante spento perché la VPN è spenta: la plancia web si apre solo dalla VPN.</summary>
     public const string VpnOffHint = "Si apre solo con la VPN accesa";
+    /// <summary>«Amministrazione» premuto senza una scheda di questo PC nella VPN: non si apre niente.</summary>
+    public const string VpnOffMessage = "La plancia web si apre solo con la VPN accesa.";
     public const string OpenedMessage = "Plancia web aperta nel browser.";
     public const string OldServerMessage = "Il server è vecchio: accedi con utente e password";
     public const string UnreachableMessage = "Non riesco a raggiungere il server: riprova fra poco";
@@ -51,29 +53,32 @@ public static class VpnWebAdmin
     public static string Hint(bool signedIn) => signedIn ? SignedInHint : SignedOutHint;
 
     /// <summary>
-    /// Il suggerimento del pulsante nella Plancia, che sa com'è andato l'ultimo elenco: senza account o senza VPN
-    /// (<see cref="VpnDashboardStatus.VpnOff"/>) dice perché è spento.
+    /// Il suggerimento del pulsante nella Plancia: senza account o senza VPN (<paramref name="vpnUp"/>, guardata dal vivo)
+    /// dice perché è spento.
     /// </summary>
-    public static string Hint(bool signedIn, VpnDashboardStatus status) =>
-        !signedIn ? SignedOutHint : status == VpnDashboardStatus.VpnOff ? VpnOffHint : SignedInHint;
+    public static string Hint(bool signedIn, bool vpnUp) => !signedIn ? SignedOutHint : !vpnUp ? VpnOffHint : SignedInHint;
 
     /// <summary>
-    /// Il pulsante si usa con l'account e senza che l'ultimo elenco abbia detto «VPN spenta»: la pagina si apre
-    /// sull'indirizzo interno del server, che senza VPN non risponde.
+    /// Il pulsante si usa con l'account e con una scheda di questo PC nella VPN, guardata dal vivo
+    /// (<see cref="SyncService.VpnUp"/>), non dall'ultimo elenco: il tunnel può essere caduto dopo. La pagina si apre
+    /// sull'indirizzo interno del server, in HTTP: fuori dal tunnel password e cookie andrebbero in chiaro.
     /// </summary>
-    public static bool CanOpen(bool signedIn, VpnDashboardStatus status) => signedIn && status != VpnDashboardStatus.VpnOff;
+    public static bool CanOpen(bool signedIn, bool vpnUp) => signedIn && vpnUp;
 
     /// <summary>Indirizzo del server dell'account (normalizzato, senza barra finale) più il percorso, che comincia con «/».</summary>
     public static string PageUrl(string serverUrl, string path) => SyncHttp.NormalizeUrl(serverUrl).TrimEnd('/') + path;
 
     /// <param name="serverUrl">Indirizzo del server dell'account; null o vuoto = nessun account.</param>
+    /// <param name="vpnUp">Una scheda di questo PC è nella VPN, adesso: senza, non si chiede il codice e non si apre niente.</param>
     /// <param name="link">Chiede il codice al server (con il rinnovo del token su 401) e dà l'indirizzo completo da aprire.</param>
     /// <param name="log">Una riga per volta, mai con l'indirizzo o il codice.</param>
-    public static async Task<VpnWebAdminResult> OpenAsync(string? serverUrl, Func<CancellationToken, Task<string>> link,
+    public static async Task<VpnWebAdminResult> OpenAsync(string? serverUrl, Func<bool> vpnUp, Func<CancellationToken, Task<string>> link,
         IUrlOpener opener, Action<string> log, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(serverUrl))
             return Fail(log, "Amministrazione: nessun account", SignedOutHint);
+        if (!vpnUp())
+            return Fail(log, "Amministrazione: nessuna scheda di questo PC nella VPN, la plancia web non si apre", VpnOffMessage);
 
         string url;
         try

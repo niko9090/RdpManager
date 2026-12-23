@@ -14,8 +14,9 @@ public class VpnDashboardSenzaVpnViewModelTests
         bool vpnOn = false;
         var vm = new VpnDashboardViewModel(() => true, _ => vpnOn
                 ? Task.FromResult<IReadOnlyList<VpnDashboardDevice>>([new VpnDashboardDevice("Ufficio", "10.66.0.2", true, null)])
-                : Task.FromException<IReadOnlyList<VpnDashboardDevice>>(new VpnListNeedsVpnException(true, "prova")),
-            () => Now, openAdmin: _ => Task.FromResult(new VpnWebAdminResult(VpnWebAdminOutcome.Opened, VpnWebAdmin.OpenedMessage)));
+                : Task.FromException<IReadOnlyList<VpnDashboardDevice>>(new VpnListNeedsVpnException(VpnListProblem.NoVpn, "prova")),
+            () => Now, openAdmin: _ => Task.FromResult(new VpnWebAdminResult(VpnWebAdminOutcome.Opened, VpnWebAdmin.OpenedMessage)),
+            vpnUp: () => vpnOn);
 
         await vm.RefreshAsync();
 
@@ -35,6 +36,22 @@ public class VpnDashboardSenzaVpnViewModelTests
         Assert.Single(vm.Rows);
         Assert.Equal("", vm.InfoText);
         Assert.True(vm.OpenAdminCommand.CanExecute(null));
+        Assert.Equal(VpnWebAdmin.Hint(signedIn: true), vm.AdminHint);
+    }
+
+    [Fact]
+    public async Task Con_la_VPN_su_e_il_server_che_non_risponde_amministrazione_resta_accesa()
+    {
+        var vm = new VpnDashboardViewModel(() => true,
+            _ => Task.FromException<IReadOnlyList<VpnDashboardDevice>>(new VpnListNeedsVpnException(VpnListProblem.NoAnswer, "prova")),
+            () => Now, openAdmin: _ => Task.FromResult(new VpnWebAdminResult(VpnWebAdminOutcome.Opened, VpnWebAdmin.OpenedMessage)),
+            vpnUp: () => true);
+
+        await vm.RefreshAsync();
+
+        Assert.Equal(VpnDashboardStatus.Unreachable, vm.Current.Status);
+        Assert.Equal("Il server non risponde dentro la VPN: riprova fra poco.", vm.ErrorText);
+        Assert.True(vm.CanOpenAdmin);
         Assert.Equal(VpnWebAdmin.Hint(signedIn: true), vm.AdminHint);
     }
 }

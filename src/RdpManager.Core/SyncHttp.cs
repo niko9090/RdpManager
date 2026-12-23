@@ -47,7 +47,11 @@ public sealed class SyncHttp : IDisposable
 
     public SyncHttp(string baseUrl, TimeSpan? timeout = null)
     {
-        _http = new HttpClient { BaseAddress = new Uri(NormalizeUrl(baseUrl)), Timeout = timeout ?? TimeSpan.FromSeconds(20) };
+        var url = NormalizeUrl(baseUrl);
+        // un indirizzo della VPN si chiama solo dalla VPN, senza proxy (VpnInsideServer.HandlerFor)
+        _http = VpnInsideServer.HandlerFor(url) is { } inside ? new HttpClient(inside, disposeHandler: true) : new HttpClient();
+        _http.BaseAddress = new Uri(url);
+        _http.Timeout = timeout ?? TimeSpan.FromSeconds(20);
     }
 
     /// <summary>Rende buono l'indirizzo scritto a mano: senza schema aggiunge «https://» (solo per IP e nomi di rete

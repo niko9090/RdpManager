@@ -50,11 +50,12 @@ public sealed class UiVpnDashboardSenzaVpnTests
             bool vpnOn = false;
             using var form = new VpnDashboardForm(() => true, _ => vpnOn
                     ? Task.FromResult<IReadOnlyList<VpnDashboardDevice>>([new VpnDashboardDevice("Ufficio", "10.66.0.2", true, null)])
-                    : Task.FromException<IReadOnlyList<VpnDashboardDevice>>(new VpnListNeedsVpnException(false, "prova")),
+                    : Task.FromException<IReadOnlyList<VpnDashboardDevice>>(new VpnListNeedsVpnException(VpnListProblem.NoVpn, "prova")),
                 (_, _) => { })
             {
                 ThisPcAddresses = () => [],
                 OpenAdmin = _ => Task.FromResult(new VpnWebAdminResult(VpnWebAdminOutcome.Opened, VpnWebAdmin.OpenedMessage)),
+                VpnUp = () => vpnOn,
             };
             form.Show();
             PumpUntil(() => form.Current.Status == VpnDashboardStatus.VpnOff);
@@ -73,6 +74,29 @@ public sealed class UiVpnDashboardSenzaVpnTests
             PumpUntil(() => form.Current.Status == VpnDashboardStatus.Ok);
             Assert.Equal(1, list.Items.Count);
             Assert.True(admin.Enabled);
+            Assert.Equal(VpnWebAdmin.Hint(signedIn: true), form.AdminHint);
+        });
+    }
+
+    [Fact]
+    public void Con_la_VPN_su_e_il_server_che_non_risponde_amministrazione_resta_accesa()
+    {
+        OnSta(() =>
+        {
+            using var form = new VpnDashboardForm(() => true,
+                _ => Task.FromException<IReadOnlyList<VpnDashboardDevice>>(new VpnListNeedsVpnException(VpnListProblem.NoAnswer, "prova")),
+                (_, _) => { })
+            {
+                ThisPcAddresses = () => [],
+                OpenAdmin = _ => Task.FromResult(new VpnWebAdminResult(VpnWebAdminOutcome.Opened, VpnWebAdmin.OpenedMessage)),
+                VpnUp = () => true,
+            };
+            form.Show();
+            PumpUntil(() => form.Current.Status == VpnDashboardStatus.Unreachable);
+
+            var message = All(form).OfType<Label>().Single(l => l.Text == "Il server non risponde dentro la VPN: riprova fra poco.");
+            Assert.True(message.Visible);
+            Assert.True(All(form).OfType<Button>().Single(b => b.Text == "Amministrazione").Enabled);
             Assert.Equal(VpnWebAdmin.Hint(signedIn: true), form.AdminHint);
         });
     }

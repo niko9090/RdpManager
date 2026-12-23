@@ -49,6 +49,7 @@ public sealed class VpnDashboardViewModel : ViewModelBase
     private string _sendInfo = "";
     private string? _sendError;
     private readonly Func<CancellationToken, Task<VpnWebAdminResult>>? _openAdmin;
+    private readonly Func<bool> _vpnUp;
     private bool _openingAdmin;
 
     /// <param name="send">Invia il file (nome del PC, percorso): senza, «Invia file…» non c'è.</param>
@@ -57,14 +58,20 @@ public sealed class VpnDashboardViewModel : ViewModelBase
     /// «Trasferimenti»: con questo «Invia file…» comincia un invio a pezzi (con pausa e ripresa) al posto di <paramref name="send"/>.
     /// </param>
     /// <param name="openAdmin">«Amministrazione»: apre la plancia web nel browser e dice com'è andata; senza, il pulsante non c'è.</param>
+    /// <param name="vpnUp">
+    /// Una scheda di questo PC è nella VPN adesso (<see cref="SyncService.VpnUp"/>): «Amministrazione» lo guarda dal vivo, non
+    /// dall'ultimo elenco. Senza, il comando resta spento.
+    /// </param>
     public VpnDashboardViewModel(Func<bool> signedIn, Func<CancellationToken, Task<IReadOnlyList<VpnDashboardDevice>>> load,
         Func<DateTimeOffset>? now = null, Func<string, string, CancellationToken, Task>? send = null,
         Func<string, Task<string?>>? pickFile = null, Func<IReadOnlyDictionary<string, string>>? names = null,
         Func<VpnDashboardRow, string, bool>? rename = null, Func<string, string, Task<string?>>? askName = null,
-        VpnTransfersViewModel? transfers = null, Func<CancellationToken, Task<VpnWebAdminResult>>? openAdmin = null)
+        VpnTransfersViewModel? transfers = null, Func<CancellationToken, Task<VpnWebAdminResult>>? openAdmin = null,
+        Func<bool>? vpnUp = null)
     {
         Transfers = transfers;
         _openAdmin = openAdmin;
+        _vpnUp = vpnUp ?? (() => false);
         OpenAdminCommand = new RelayCommand(() => _ = OpenAdminAsync(), () => CanOpenAdmin);
         send ??= transfers is null ? null : (_, _, _) => Task.CompletedTask;
         _names = names ?? (() => new Dictionary<string, string>());
@@ -90,11 +97,14 @@ public sealed class VpnDashboardViewModel : ViewModelBase
     /// <summary>La Plancia ha il pulsante «Amministrazione».</summary>
     public bool HasAdminFeature => _openAdmin is not null;
 
-    /// <summary>Si può aprire l'amministrazione: c'è l'account, la VPN non è spenta e non si sta già aprendo.</summary>
-    public bool CanOpenAdmin => _openAdmin is not null && !_openingAdmin && VpnWebAdmin.CanOpen(_signedIn(), _view.Status);
+    /// <summary>
+    /// Si può aprire l'amministrazione: c'è l'account, una scheda di questo PC è nella VPN adesso e non si sta già aprendo.
+    /// Con la VPN su e il server che non risponde resta acceso.
+    /// </summary>
+    public bool CanOpenAdmin => _openAdmin is not null && !_openingAdmin && VpnWebAdmin.CanOpen(_signedIn(), _vpnUp());
 
     /// <summary>Il suggerimento del pulsante: senza account dice di accedere, con la VPN spenta che serve la VPN.</summary>
-    public string AdminHint => VpnWebAdmin.Hint(_signedIn(), _view.Status);
+    public string AdminHint => VpnWebAdmin.Hint(_signedIn(), _vpnUp());
 
     /// <summary>«Amministrazione»: apre la plancia web nel browser; l'esito (anche un errore) va nei messaggi della Plancia.</summary>
     public async Task OpenAdminAsync()

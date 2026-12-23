@@ -34,7 +34,10 @@ public sealed partial class VpnFileTransferClient : IDisposable
     public VpnFileTransferClient(string baseUrl, string deviceName, HttpMessageHandler? handler = null,
         TimeSpan? timeout = null, TimeSpan? idleTimeout = null, TimeSpan? completeTimeout = null, TimeProvider? time = null)
     {
-        _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+        // un indirizzo della VPN si chiama solo dalla VPN, senza proxy (VpnInsideServer.HandlerFor)
+        _http = handler is not null ? new HttpClient(handler, disposeHandler: false)
+            : VpnInsideServer.HandlerFor(SyncHttp.NormalizeUrl(baseUrl)) is { } inside ? new HttpClient(inside, disposeHandler: true)
+            : new HttpClient();
         _http.BaseAddress = new Uri(SyncHttp.NormalizeUrl(baseUrl));
         _http.Timeout = Timeout.InfiniteTimeSpan; // i limiti sono per chiamata (sotto)
         _device = deviceName;

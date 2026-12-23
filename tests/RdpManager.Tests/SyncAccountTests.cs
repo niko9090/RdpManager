@@ -39,7 +39,12 @@ public sealed class SyncAccountTests : IAsyncLifetime
 
         public Pc()
         {
-            Service = new SyncService(StatePath, Iterations);
+            // una scheda nella VPN (tunnel su): l'elenco dei PC si chiede all'indirizzo interno, senza legare il socket
+            Service = new SyncService(StatePath, Iterations)
+            {
+                LocalAddresses = () => ["10.66.0.7"],
+                InsideHandler = _ => new SocketsHttpHandler { UseProxy = false },
+            };
             Access = new DocAccess(Doc);
         }
 

@@ -32,7 +32,10 @@ public sealed class VpnDashboardClient : IDisposable
 
     public VpnDashboardClient(string baseUrl, HttpMessageHandler? handler = null, TimeSpan? timeout = null)
     {
-        _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+        // un indirizzo della VPN si chiama solo dalla VPN, senza proxy (VpnInsideServer.HandlerFor)
+        _http = handler is not null ? new HttpClient(handler, disposeHandler: false)
+            : VpnInsideServer.HandlerFor(SyncHttp.NormalizeUrl(baseUrl)) is { } inside ? new HttpClient(inside, disposeHandler: true)
+            : new HttpClient();
         _http.BaseAddress = new Uri(SyncHttp.NormalizeUrl(baseUrl));
         _http.Timeout = timeout ?? TimeSpan.FromSeconds(15);
     }
@@ -209,7 +212,10 @@ public sealed class VpnDashboardClient : IDisposable
     public void Dispose() => _http.Dispose();
 }
 
-/// <summary><see cref="VpnOff"/>: l'elenco si vede solo con la VPN accesa (<see cref="VpnListNeedsVpnException"/>).</summary>
+/// <summary>
+/// <see cref="VpnOff"/>: nessuna scheda di questo PC nella VPN, l'elenco si vede solo con la VPN accesa
+/// (<see cref="VpnListProblem.NoVpn"/>). Con la VPN su e l'indirizzo interno che non risponde: <see cref="Unreachable"/>.
+/// </summary>
 public enum VpnDashboardStatus { NotSignedIn, Ok, Empty, Unauthorized, Unreachable, Disabled, Error, VpnOff }
 
 /// <summary>Una riga della plancia, già in testo italiano.</summary>
@@ -385,7 +391,9 @@ public static class VpnDashboardModel
 
     public static VpnDashboardView FromError(Exception ex) => ex switch
     {
-        VpnListNeedsVpnException => Fail(VpnDashboardStatus.VpnOff, VpnInsideServer.VpnOffMessage),
+        VpnListNeedsVpnException { Problem: VpnListProblem.NoVpn } => Fail(VpnDashboardStatus.VpnOff, VpnInsideServer.VpnOffMessage),
+        VpnListNeedsVpnException { Problem: VpnListProblem.NoAnswer } => Fail(VpnDashboardStatus.Unreachable, VpnInsideServer.NoAnswerMessage),
+        VpnListNeedsVpnException v => Fail(VpnDashboardStatus.Error, v.Message),
         SyncUnreachableException { ServerDown: true } => Fail(VpnDashboardStatus.Unreachable,
             "Il server di sincronizzazione è spento o si sta riavviando. Riprova tra poco."),
         SyncUnreachableException => Fail(VpnDashboardStatus.Unreachable,
